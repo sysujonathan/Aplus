@@ -1,4 +1,4 @@
-"""Read-only Binance spot data for the desktop watch chart."""
+"""Read-only external instruments for the desktop watch chart."""
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -6,6 +6,9 @@ from urllib.request import urlopen
 
 BTC_CODE = 'binance.btcusdt'
 BTC_NAME = 'BTC/USDT 现货'
+ES_CODE = 'cme.es'
+ES_NAME = 'E-mini 标普500期货主连'
+EXTERNAL_WATCH_NAMES = {BTC_CODE: BTC_NAME, ES_CODE: ES_NAME}
 PERIODS = {'1m': 'm1', '5m': 'm5'}
 TIMEOUT = 6
 LIMIT = 300
@@ -15,10 +18,11 @@ DISPLAY_ZONE = timezone(timedelta(hours=8))
 
 
 def watch_code(value):
-    if isinstance(value, str) and value.strip().upper() in {
-        'BTC', 'BTCUSDT', 'BTC/USDT', 'BINANCE:BTCUSDT', BTC_CODE.upper(),
-    }:
+    symbol = value.strip().upper() if isinstance(value, str) else ''
+    if symbol in {'BTC', 'BTCUSDT', 'BTC/USDT', 'BINANCE:BTCUSDT', BTC_CODE.upper()}:
         return BTC_CODE
+    if symbol in {'ES', 'ESMAIN', 'ESMAIN-US', ES_CODE.upper()}:
+        return ES_CODE
     from .market import code_of
     return code_of(value)
 

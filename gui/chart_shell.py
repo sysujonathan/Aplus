@@ -173,6 +173,10 @@ def run_session(session_path):
     token = None
     try:
         payload = json.loads(session.read_text(encoding="utf-8"))
+        if payload.get('es_watch') is True:
+            from .es_watch_chart import run_es_view
+            run_es_view(session, payload['parent_hwnd'])
+            return
         token = payload.get('token', 0)
         if payload.get('parent_hwnd'):
             from .chart_embed import adopt_parent_dpi

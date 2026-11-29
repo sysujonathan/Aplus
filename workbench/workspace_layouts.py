@@ -59,6 +59,7 @@ def validate_layout(value):
             raise ValueError('图格周期无效')
         item = pane.get('item')
         if item is not None:
+            from .external_quotes import EXTERNAL_WATCH_NAMES
             from .market import code_of
             if not isinstance(item, dict):
                 raise ValueError('图格标的无效')
@@ -67,9 +68,13 @@ def validate_layout(value):
                 optional = {'strategy', 'timeframe', 'market_dataset_id', 'market_asof', 'anchor_asof', 'manual', 'shape'}
                 if not required <= item.keys() or item.keys() - required - optional:
                     raise ValueError('图格标的设置不完整')
-                if code_of(item['code']) != item['code'] or item['mode'] not in ('candidate', 'watch'):
-                    raise ValueError('图格标的无效')
                 shape = item.get('shape')
+                if item['code'] in EXTERNAL_WATCH_NAMES:
+                    if (item['mode'] != 'watch' or item.get('manual') is not True or shape is not None
+                            or item['observation_id'] is not None or item.get('market_dataset_id') is not None):
+                        raise ValueError('境外标的只支持手动关注图格')
+                elif code_of(item['code']) != item['code'] or item['mode'] not in ('candidate', 'watch'):
+                    raise ValueError('图格标的无效')
                 if shape is not None:
                     from datetime import date
                     import math
