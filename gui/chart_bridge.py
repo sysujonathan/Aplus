@@ -282,12 +282,13 @@ def workspace_boot(store, context):
         and history_start and history_start < rows[0]["date"] else None
     )
     from workbench.prices import tick_size
+    external_series = context.get("external_series")
     try:
-        price_step = tick_size(str(context['code']), latest['close'],
-                               instrument_type=context.get('instrument_type'))
+        price_step = (context.get("price_step") if external_series else
+                      tick_size(str(context['code']), latest['close'], instrument_type=context.get('instrument_type')))
     except ValueError:
         price_step = None  # Unknown instruments cannot borrow a stock tick.
-    series = {timeframe: rows}
+    series = dict(external_series) if external_series else {timeframe: rows}
     if timeframe == "daily":
         for unit, rule in HISTORY_PERIOD_RULES.items():
             aggregated = _bars(_resample(frame, rule))
@@ -331,9 +332,11 @@ def workspace_boot(store, context):
         live = {"interval": int(context.get("minute_interval") or 8),
                 "source": str(context.get("minute_source") or "腾讯分钟行情"),
                 "note": "盘中实时读取；不写入正式行情、不参与策略和账本。"}
+        if external_series:
+            live.update(adjustment=adjustment, stale=True)
     from workbench.holding_quotes import china_now
     bar_clock = (_bar_close_calendar(store.root, china_now().date())
-                 if context_kind in ('candidate', 'watch', 'holding') else None)
+                 if not external_series and context_kind in ('candidate', 'watch', 'holding') else None)
     try:
         favorites = load_period_favorites(store)
     except (AttributeError, ValueError, OSError):
@@ -362,6 +365,8 @@ def workspace_boot(store, context):
         "tradeEvents": _native(context.get("replay_events") or ()),
         "latest": latest,
         "priceStep": price_step,
+        "quoteCurrency": context.get("quote_currency"),
+        "marketLabel": context.get("market_label"),
     }
 
 

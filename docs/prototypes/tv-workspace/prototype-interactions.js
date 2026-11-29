@@ -73,7 +73,7 @@ let preReplayView = null;
 let replayCutoffDate = null;
 let objectSettingsSnapshot = null;
 let objectSettingsHistory = null;
-let replayCalendarCursor = new Date(`${bars[Math.max(0, bars.length - 35)].date}T00:00:00`);
+let replayCalendarCursor = new Date(`${bars[Math.max(0, bars.length - 35)].date.slice(0, 10)}T00:00:00`);
 const initialPrototypeState = loadPrototypeState();
 let replayBookmarkDate = initialPrototypeState.replayDate || null;
 let drawingTemplates = structuredClone(initialPrototypeState.templates || {});
@@ -2826,7 +2826,8 @@ function applyProductionContext() {
   document.body.classList.add('chart-production');
   const latest = chartBoot.latest || bars.at(-1);
   const display = chartBoot.displaySymbol || chartBoot.symbol;
-  const market = String(chartBoot.symbol || '').startsWith('sh.') ? '沪' : '深';
+  const market = chartBoot.marketLabel || (String(chartBoot.symbol || '').startsWith('sh.') ? '沪' : '深');
+  if (chartBoot.quoteCurrency) document.querySelector('.currency').textContent = chartBoot.quoteCurrency;
   document.title = `A++ 图表工作区 · ${chartBoot.name} ${display}`;
   document.querySelector('.symbol-pill b').textContent = display;
   document.querySelector('.instrument-title b').textContent = `${chartBoot.name} · ${periodLabel(chartBoot.timeframe)} · ${market === '沪' ? 'SSE' : 'SZSE'}`;

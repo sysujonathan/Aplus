@@ -301,8 +301,9 @@ class ChartPanel(native_ttk.Frame):
         self._update_tile_header()
 
     def _update_tile_header(self):
+        from workbench.external_quotes import ES_CODE
         host=self._embedded
-        if getattr(self,'_workspace_multi',False) and host and host.ready():
+        if self._code != ES_CODE and getattr(self,'_workspace_multi',False) and host and host.ready():
             self.header.grid_remove()
         else:
             self.header.grid()
@@ -374,7 +375,8 @@ class ChartPanel(native_ttk.Frame):
         reader, so a late answer for the previous symbol is discarded instead
         of being drawn on the new one.
         """
-        if _shape_selected(self):
+        from workbench.external_quotes import EXTERNAL_WATCH_NAMES
+        if _shape_selected(self) or getattr(self, '_code', None) in EXTERNAL_WATCH_NAMES:
             on = False
         if not on:
             if getattr(self, '_minute_display', None) is not None:
@@ -407,7 +409,8 @@ class ChartPanel(native_ttk.Frame):
 
     def _intraday_tick(self):
         self._intraday_after = None
-        if _shape_selected(self):
+        from workbench.external_quotes import EXTERNAL_WATCH_NAMES
+        if _shape_selected(self) or getattr(self, '_code', None) in EXTERNAL_WATCH_NAMES:
             return  # Saved dated research must not silently advance to live bars.
         if not self._intraday_on or not self.winfo_exists():
             return
@@ -507,7 +510,7 @@ class ChartPanel(native_ttk.Frame):
         self._workspace_request = None
         self._title_var.set(title)
         self.chart_label.configure(image="", text="拖入关注标的或切换候选页")
-        self._tv_btn.configure(state=tk.DISABLED)
+        self._tv_btn.configure(text='TV ↗', state=tk.DISABLED)
         if hasattr(self, '_cases_btn'): self._cases_btn.configure(state=tk.DISABLED)
         self._analysis_btn.configure(state=tk.DISABLED)
         if self._embedded is not None and not self._embedded.closed():
@@ -543,7 +546,7 @@ class ChartPanel(native_ttk.Frame):
         if hasattr(self, 'readout'):
             self.readout.set('移到 K 线上查看开、高、低、收')
         self.chart_label.configure(image="", text="正在生成 K 线…")
-        self._tv_btn.configure(state=tk.DISABLED)
+        self._tv_btn.configure(text='TV ↗', state=tk.DISABLED)
         if hasattr(self, '_cases_btn'): self._cases_btn.configure(state=tk.DISABLED)
         self._analysis_btn.configure(state=tk.DISABLED)
         if store is None or observation_id is None:
@@ -643,6 +646,23 @@ class ChartPanel(native_ttk.Frame):
     def show_manual(self, store, item):
         self.show_placeholder(item.name or item.code)
         self.store, self._code, self._tf = store, item.code, item.timeframe or self._tf
+        from workbench.external_quotes import BTC_CODE, ES_CODE
+        if item.code == ES_CODE:
+            from .es_watch_chart import ESChartController
+            self._accept_intraday(False)
+            self._intraday_code = self._intraday_frame = None
+            self._update_tile_header()
+            self._history_btn.pack(side=tk.RIGHT, fill=tk.Y)
+            self._tv_btn.configure(text='富途 ↗', state=tk.NORMAL)
+            self._manual_controller = ESChartController(self)
+            return
+        if item.code == BTC_CODE:
+            self._accept_intraday(False)
+            self._intraday_code = self._intraday_frame = None
+            self._history_btn.pack(side=tk.RIGHT, fill=tk.Y)
+            from .external_watch_chart import BTCChartController
+            self._manual_controller = BTCChartController(self, item)
+            return
         self._title_var.set(f'{item.code} {item.name} · 手动关注 · K图准备中…')
         self.chart_label.configure(text='正在读取本地K图；没有缓存时仅获取这一只标的…')
         self._tv_btn.configure(state=tk.NORMAL)
@@ -703,6 +723,11 @@ class ChartPanel(native_ttk.Frame):
     def _open_tv(self):
         if self._code:
             import webbrowser
+            from workbench.external_quotes import ES_CODE
+            if self._code == ES_CODE:
+                from .es_watch_chart import ES_URL
+                webbrowser.open(ES_URL)
+                return
             from .tv import tv_link
             webbrowser.open(tv_link(self._code, self._tf))
 

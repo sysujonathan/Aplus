@@ -5,7 +5,7 @@ import io
 import uuid
 import math
 
-from .market import code_of
+from .external_quotes import watch_code
 
 FLAGS = {'red': '#F36C79', 'blue': '#7BB4FF', 'green': '#59CEAA',
          'yellow': '#F3CD6C', 'purple': '#BDA0FF', 'cyan': '#76DDE3', 'pink': '#F1A1D4'}
@@ -54,7 +54,7 @@ class WatchViews:
             identities.add(item['id'])
             WatchViews._name(item.get('name'))
             codes = item.get('codes')
-            if not isinstance(codes, list) or len(codes) > 5000 or any(code_of(code) != code for code in codes):
+            if not isinstance(codes, list) or len(codes) > 5000 or any(watch_code(code) != code for code in codes):
                 raise ValueError('自选表代码无效')
         if not isinstance(data.get('active', 'all'), str):
             raise ValueError('当前自选表无效')
@@ -62,7 +62,7 @@ class WatchViews:
         if not isinstance(columns, list) or any(c not in COLUMNS for c in columns):
             raise ValueError('自选表列设置无效')
         flags = data.get('flags', {})
-        if not isinstance(flags, dict) or any(code_of(c) != c or v not in FLAGS for c, v in flags.items()):
+        if not isinstance(flags, dict) or any(watch_code(c) != c or v not in FLAGS for c, v in flags.items()):
             raise ValueError('标记设置无效')
         for key in ('order', 'sections'):
             values = data.get(key, {})
@@ -71,7 +71,7 @@ class WatchViews:
             for identity, members in values.items():
                 if not isinstance(identity, str) or not isinstance(members, list if key == 'order' else dict):
                     raise ValueError('排序或分组设置无效')
-                if len(members) > 5000 or any(code_of(c) != c for c in members):
+                if len(members) > 5000 or any(watch_code(c) != c for c in members):
                     raise ValueError('排序或分组代码无效')
                 if key == 'sections' and any(not isinstance(v, str) or len(v) > 40 for v in members.values()):
                     raise ValueError('分组名称无效')
@@ -115,7 +115,7 @@ class WatchViews:
         self.save()  # Deleting a view never ends a watch or deletes a drawing.
 
     def add(self, code, list_id=None):
-        code = code_of(code)
+        code = watch_code(code)
         item = self.collection(list_id)
         if item is not None and code not in item['codes']:
             item['codes'].append(code)
@@ -128,7 +128,7 @@ class WatchViews:
             self.save()
 
     def flag(self, code, color):
-        code = code_of(code)
+        code = watch_code(code)
         if color and color not in FLAGS:
             raise ValueError('未知标记颜色')
         if color:
@@ -166,7 +166,7 @@ def import_codes(text):
         value = row[0].strip()
         if n == 0 and value.casefold() in ('code', '代码', 'symbol'):
             continue
-        codes.append(code_of(value))
+        codes.append(watch_code(value))
         if len(codes) > 5000:
             raise ValueError('一次最多导入 5000 个标的')
     return list(dict.fromkeys(codes))

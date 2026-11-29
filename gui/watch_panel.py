@@ -189,7 +189,8 @@ class WatchPanel(ttk.Frame):
             return
         from .data import code_names, latest_market_dataset
 
-        names = code_names(self.store)
+        from workbench.external_quotes import EXTERNAL_WATCH_NAMES
+        names = {**code_names(self.store), **EXTERNAL_WATCH_NAMES}
         names = {**{r['key'][len('watch_name:'):]: r['value'] for r in self.store.rows(
             "SELECT key,value FROM meta WHERE key LIKE 'watch_name:%'")}, **names}
         held = {r['code'] for r in self.store.rows("SELECT DISTINCT code FROM positions WHERE status='OPEN'")}
@@ -202,7 +203,8 @@ class WatchPanel(ttk.Frame):
             from workbench.watch_history import chart_source
             manual = not r['observation_id']
             source = chart_source(self.store, code) if manual else None
-            market = latest_market_dataset(self.store, code, timeframe=timeframe, source=source)
+            market = (latest_market_dataset(self.store, code, timeframe=timeframe, source=source)
+                      if code not in EXTERNAL_WATCH_NAMES else None)
             item = {
                 "code": code,
                 "name": names.get(code, ""),
@@ -238,6 +240,10 @@ class WatchPanel(ttk.Frame):
         self._all_rows = rows
         self.hint.set('自选表设置无法读取，原设置已保留；暂用全部关注' if self.views.error else '拖动排序 · 拖出列表放入图格')
         self._render_rows();self._request_quotes()
+        added = getattr(self, '_pending_added', None)
+        self._pending_added = None
+        if added:
+            self._select_added(added)
         record('watch.ready',rows=len(rows))
 
     def _render_rows(self):
@@ -332,7 +338,8 @@ class WatchPanel(ttk.Frame):
         self._quote_busy = True
         self._quote_generation += 1
         generation = self._quote_generation
-        codes = [row['code'] for row in self._all_rows]
+        from workbench.external_quotes import EXTERNAL_WATCH_NAMES
+        codes = [row['code'] for row in self._all_rows if row['code'] not in EXTERNAL_WATCH_NAMES]
         def read():
             from workbench.holding_quotes import saved_quotes
             try:
@@ -356,7 +363,10 @@ class WatchPanel(ttk.Frame):
             pass
         enabled = bool(self._auto_quotes() if callable(self._auto_quotes) else self._auto_quotes)
         price_columns = set(self.views.columns()) & {'price','change','percent','asof'}
-        wanted = tuple(sorted(r['code'] for r in self._display_rows[:80])) if enabled and price_columns and self.winfo_ismapped() else ()
+        from workbench.external_quotes import EXTERNAL_WATCH_NAMES
+        wanted = ()
+        if enabled and price_columns and self.winfo_ismapped():
+            wanted = tuple(sorted(r['code'] for r in self._display_rows[:80] if r['code'] not in EXTERNAL_WATCH_NAMES))
         if wanted != self._live_codes:
             self._live_codes = wanted
             self._live_poller.invalidate()
@@ -379,7 +389,8 @@ class WatchPanel(ttk.Frame):
 
     def _select_quote_display(self, failed=()):
         from workbench.holding_quotes import select_quotes, china_now
-        codes = [r['code'] for r in getattr(self, '_all_rows', [])]
+        from workbench.external_quotes import EXTERNAL_WATCH_NAMES
+        codes = [r['code'] for r in getattr(self, '_all_rows', []) if r['code'] not in EXTERNAL_WATCH_NAMES]
         self._quotes = select_quotes(self._history_quotes, self._live_quotes, codes, failed, china_now(), None)
 
     def _destroyed(self, event):
@@ -405,8 +416,11 @@ class WatchPanel(ttk.Frame):
                 height = box[3]
                 width = max(32, round(height * 1.1))
                 self._remove_hover.place(x=max(0, self.tree.winfo_width() - width - 4), y=box[1], width=width, height=height)
-                if self.on_alert:
+                from workbench.external_quotes import EXTERNAL_WATCH_NAMES
+                if self.on_alert and code not in EXTERNAL_WATCH_NAMES:
                     self._alert_hover.place(x=max(0, self.tree.winfo_width() - 2 * width - 4), y=box[1], width=width, height=height)
+                else:
+                    self._alert_hover.place_forget()
         else:
             self._remove_hover.place_forget()
             self._alert_hover.place_forget()
@@ -515,13 +529,13 @@ class WatchPanel(ttk.Frame):
             self._request_quotes()
 
     def _quick_add(self, _event=None):
-        from .data import StockNameLookup, code_names
-        from workbench.market import code_of
+        from .data import code_names
+        from workbench.external_quotes import EXTERNAL_WATCH_NAMES, watch_code
         query = self.query.get().strip()
         try:
-            names = code_names(self.store)
+            names = {**code_names(self.store), **EXTERNAL_WATCH_NAMES}
             exact = [c for c, name in names.items() if name == query]
-            code = exact[0] if len(exact) == 1 else code_of(query.split()[0] if query else '')
+            code = exact[0] if len(exact) == 1 else watch_code(query.split()[0] if query else '')
             self.store.add_manual_watch(code, names.get(code, ''))
             self._manual_added(code)
         except Exception as exc:
@@ -590,8 +604,13 @@ class WatchPanel(ttk.Frame):
         self.views.add(code)
         self.query.set('')
         self.reload()
-        self.select_code(code)
-        if self.on_select:
+        if self._loading:
+            self._pending_added = code
+        else:
+            self._select_added(code)
+
+    def _select_added(self, code):
+        if self.select_code(code) and self.on_select:
             row = next(r for r in self._display_rows if r['code'] == code)
             self.on_select(code, row['observation_id'])
 
@@ -720,10 +739,12 @@ class WatchPanel(ttk.Frame):
         menu.add_cascade(label='添加到自选表', menu=lists)
         menu.add_command(label="修改备注", command=lambda: self._edit_notes(code))
         menu.add_command(label='分组标签…', command=lambda:self._set_section(code))
-        menu.add_command(label='添加到当前图比较', command=lambda: self.on_compare(code) if self.on_compare else None,
-                         state=tk.NORMAL if self.on_compare else tk.DISABLED)
-        if self.on_alert:
-            menu.add_command(label='添加提醒', command=lambda: self.on_alert(code))
+        from workbench.external_quotes import EXTERNAL_WATCH_NAMES
+        if code not in EXTERNAL_WATCH_NAMES:
+            menu.add_command(label='添加到当前图比较', command=lambda: self.on_compare(code) if self.on_compare else None,
+                             state=tk.NORMAL if self.on_compare else tk.DISABLED)
+            if self.on_alert:
+                menu.add_command(label='添加提醒', command=lambda: self.on_alert(code))
         state_menu = tk.Menu(menu, tearoff=0)
         for st in _PLAN_STATES:
             state_menu.add_command(
@@ -852,7 +873,8 @@ class ManualWatchDialog(tk.Toplevel):
         super().__init__(parent)
         from .data import StockNameLookup, code_names
         self.store, self.on_added = store, on_added
-        self.lookup = StockNameLookup(code_names(store))
+        from workbench.external_quotes import EXTERNAL_WATCH_NAMES
+        self.lookup = StockNameLookup({**code_names(store), **EXTERNAL_WATCH_NAMES})
         self.title('添加关注')
         self.transient(parent.winfo_toplevel())
         self.resizable(False, False)
@@ -860,7 +882,7 @@ class ManualWatchDialog(tk.Toplevel):
         self.notes = tk.StringVar()
         body = ttk.Frame(self, padding=16)
         body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(body, text='输入股票 / ETF 代码或名称').pack(anchor=tk.W)
+        ttk.Label(body, text='输入股票 / ETF 代码、名称或 BTC / ES').pack(anchor=tk.W)
         self.entry = ttk.Entry(body, textvariable=self.query, width=38)
         self.entry.pack(fill=tk.X, pady=8)
         self.matches = tk.Listbox(body, height=5, exportselection=False)
@@ -898,15 +920,15 @@ class ManualWatchDialog(tk.Toplevel):
             self.query.set(code + ' ' + name)
 
     def _save(self):
-        from workbench.market import code_of
+        from workbench.external_quotes import watch_code
         query = self.query.get().strip()
         try:
             try:
-                code = code_of(query.split()[0] if query else '')
+                code = watch_code(query.split()[0] if query else '')
             except ValueError:
                 exact = [(c, n) for c, n in self.lookup.names.items() if n == query]
                 if len(exact) != 1:
-                    raise ValueError('请输入六位代码，或从匹配列表中选择一个标的')
+                    raise ValueError('请输入六位代码、BTC 或 ES，也可从匹配列表选择')
                 code = exact[0][0]
             code = self.store.add_manual_watch(code, self.lookup.names.get(code, ''), self.notes.get())
         except ValueError as exc:

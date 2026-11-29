@@ -65,6 +65,7 @@ def latest_for_keys(view, keys):
 
 def watch_rows(root, check=lambda: None):
     from .data import code_names
+    from workbench.external_quotes import EXTERNAL_WATCH_NAMES
     from workbench.sources import market_source
     from workbench.watch_history import chart_source
     with span('watch.prepare'), ReadSession(root, check) as view:
@@ -74,12 +75,12 @@ def watch_rows(root, check=lambda: None):
             'LEFT JOIN datasets d ON d.id=o.dataset_id LEFT JOIN plans p ON p.observation_id=o.id '
             'WHERE w.active=1 ORDER BY w.updated DESC')
         names = {**{r['key'][len('watch_name:'):]:r['value'] for r in view.rows(
-            "SELECT key,value FROM meta WHERE key LIKE 'watch_name:%'")}, **code_names(view)}
+            "SELECT key,value FROM meta WHERE key LIKE 'watch_name:%'")}, **code_names(view), **EXTERNAL_WATCH_NAMES}
         held = {r['code'] for r in view.rows("SELECT DISTINCT code FROM positions WHERE status='OPEN'")}
         source = market_source(view)
         keys = [(chart_source(view,r['code']) if not r['observation_id'] else source,
                  r['timeframe'] or 'daily',r['code']) for r in rows]
-        latest = latest_for_keys(view, keys)
+        latest = latest_for_keys(view, (key for key in keys if key[2] not in EXTERNAL_WATCH_NAMES))
         result = []
         for row,key in zip(rows,keys):
             check(); market = latest.get(key) or {}
