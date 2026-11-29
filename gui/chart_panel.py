@@ -374,7 +374,8 @@ class ChartPanel(native_ttk.Frame):
         reader, so a late answer for the previous symbol is discarded instead
         of being drawn on the new one.
         """
-        if _shape_selected(self):
+        from workbench.external_quotes import BTC_CODE
+        if _shape_selected(self) or getattr(self, '_code', None) == BTC_CODE:
             on = False
         if not on:
             if getattr(self, '_minute_display', None) is not None:
@@ -407,7 +408,8 @@ class ChartPanel(native_ttk.Frame):
 
     def _intraday_tick(self):
         self._intraday_after = None
-        if _shape_selected(self):
+        from workbench.external_quotes import BTC_CODE
+        if _shape_selected(self) or getattr(self, '_code', None) == BTC_CODE:
             return  # Saved dated research must not silently advance to live bars.
         if not self._intraday_on or not self.winfo_exists():
             return
@@ -643,6 +645,14 @@ class ChartPanel(native_ttk.Frame):
     def show_manual(self, store, item):
         self.show_placeholder(item.name or item.code)
         self.store, self._code, self._tf = store, item.code, item.timeframe or self._tf
+        from workbench.external_quotes import BTC_CODE
+        if item.code == BTC_CODE:
+            self._accept_intraday(False)
+            self._intraday_code = self._intraday_frame = None
+            self._history_btn.pack(side=tk.RIGHT, fill=tk.Y)
+            from .external_watch_chart import BTCChartController
+            self._manual_controller = BTCChartController(self, item)
+            return
         self._title_var.set(f'{item.code} {item.name} · 手动关注 · K图准备中…')
         self.chart_label.configure(text='正在读取本地K图；没有缓存时仅获取这一只标的…')
         self._tv_btn.configure(state=tk.NORMAL)

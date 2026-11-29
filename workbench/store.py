@@ -757,8 +757,8 @@ class Store:
 
     def add_manual_watch(self, code, name='', notes=''):
         """Watch a security without inventing an observation or a trade plan."""
-        from .market import code_of
-        code = code_of(code)
+        from .external_quotes import watch_code
+        code = watch_code(code)
         if any(not isinstance(v, str) or len(v) > limit or any(ord(c) < 32 for c in v)
                for v, limit in ((name, 80), (notes, 500))):
             raise ValueError('名称或备注过长，或含不可见字符')
@@ -775,9 +775,9 @@ class Store:
 
     def import_manual_watches(self, codes, view_data, expected_revision):
         """CSV codes and view membership commit together; preserve existing notes/plans."""
-        from .market import code_of
+        from .external_quotes import watch_code
         from .watch_views import WatchViews
-        codes = list(dict.fromkeys(code_of(code) for code in codes))
+        codes = list(dict.fromkeys(watch_code(code) for code in codes))
         if len(codes) > 5000:
             raise ValueError('一次最多导入 5000 个标的')
         WatchViews._validate(view_data)

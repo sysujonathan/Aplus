@@ -55,6 +55,9 @@ def _request_gap(cancelled, duration=1.5, *, clock=time.monotonic, wait=time.sle
 
 
 def chart_source(store, code):
+    from .external_quotes import BTC_CODE
+    if code == BTC_CODE:
+        return 'binance'
     code = code_of(code)
     # The stock directory contract does not certify ETF support in TickFlow.
     # ETF charting uses the existing BaoStock unadjusted on-demand route.
