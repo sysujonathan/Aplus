@@ -109,7 +109,7 @@ def test_prototype_is_offline_and_contains_reviewed_states():
     } <= parser.ids
     # Every intraday period is a real button; none of them is a dead label.
     assert parser.minute_buttons == []
-    assert parser.timeframe_buttons == ['m1', 'm5', 'm15', 'm30', 'm60', 'daily', 'weekly', 'monthly']
+    assert parser.timeframe_buttons == ['m1', 'm5', 'm15', 'm30', 'm60', 'm240', 'daily', 'weekly', 'monthly']
 
 
 def test_prototype_embeds_public_daily_bars_and_gap_visual_contract():
