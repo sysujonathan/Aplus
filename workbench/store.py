@@ -368,7 +368,11 @@ class Store:
         rows = self.rows('SELECT value FROM meta WHERE key=?', ('chart_workspace:'+identity,))
         return validate_document(json.loads(rows[0]['value'])) if rows else document()
 
-    def save_chart_document(self, identity, value, expected_revision):
+    def chart_strategy_visibility(self, scope):
+        rows = self.rows('SELECT value FROM meta WHERE key=?', ('chart_strategy_visibility:' + scope,))
+        return json.loads(rows[0]['value']) if rows else None
+
+    def save_chart_document(self, identity, value, expected_revision, *, strategy_visibility=None):
         """Analysis only. Optimistic concurrency protects other chart windows."""
         from .chart_workspace import validate_document
         value = validate_document(value)
@@ -381,6 +385,12 @@ class Store:
             value['revision'] = revision+1
             db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                        ('chart_workspace:'+identity, dumps(value)))
+            if strategy_visibility is not None:
+                # An untouched legacy value can seed the scope, but cannot
+                # overwrite a preference another window already created.
+                scope, visible, changed = strategy_visibility
+                db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE ?',
+                           ('chart_strategy_visibility:' + scope, dumps(visible), changed))
         return value['revision']
 
     def save_chart_series(self, identity, timeframe, frame, *, label='手工导入真实分钟行情'):

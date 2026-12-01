@@ -108,7 +108,7 @@
       <section class="chart-column">
         <div class="instrument-row">
           <div class="instrument-title"><span class="exchange-dot">深</span><b>升达林业 · 1天 · SZSE</b></div>
-          <span class="status-dot"></span><span class="session">D</span>
+          <button type="button" class="strategy-toggle" id="strategyVisibility" role="switch" aria-checked="true"><span aria-hidden="true"></span>策略标注</button><span class="session">D</span>
           <div class="ohlc"><span id="readoutDate"></span> 开=<b id="openValue">4.99</b>&nbsp; 高=<b id="highValue">5.19</b>&nbsp; 低=<b id="lowValue">4.88</b>&nbsp; 收=<b id="closeValue">5.01</b>&nbsp; <b class="positive">+0.12 (+2.45%)</b></div>
           <button class="replay-mode-badge" id="replayModeBadge">回放模式</button>
           <div class="currency">CNY⌄</div>
@@ -319,7 +319,7 @@
     </section>
   </div>
 
-  <div class="chart-context-menu" id="visibilityMenu"><button data-hide-scope="drawings">隐藏／显示所有图形</button><button data-hide-scope="indicators">隐藏／显示所有指标</button><button data-hide-scope="strategy">隐藏／显示策略证据</button><button data-hide-scope="all">隐藏／显示全部</button></div>
+  <div class="chart-context-menu" id="visibilityMenu"><button data-hide-scope="drawings">隐藏／显示所有图形</button><button data-hide-scope="indicators">隐藏／显示所有指标</button><button data-hide-scope="strategy" aria-pressed="true">策略证据</button><button data-hide-scope="all">隐藏／显示全部</button></div>
   <div class="chart-context-menu remove-menu" id="removeModal" role="menu" aria-label="移除对象">
     <button class="remove-option" data-remove-scope="drawings">移除绘图</button>
     <button class="remove-option" data-remove-scope="indicators">移除指标</button>

@@ -108,6 +108,10 @@ class ReadView:
         from workbench.store import Store
         return Store.chart_document(self, identity)
 
+    def chart_strategy_visibility(self, scope):
+        from workbench.store import Store
+        return Store.chart_strategy_visibility(self, scope)
+
     def load_ui_preferences(self, namespace):
         from workbench.store import Store
         return Store.load_ui_preferences(self, namespace)
