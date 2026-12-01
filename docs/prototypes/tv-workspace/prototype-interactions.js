@@ -11,7 +11,13 @@ const tvStateKey = chartBoot.production
   ? `aplus-tv-${chartBoot.identity}`
   : 'aplus-tv-prototype-002259-v3';
 const DEFAULT_VISIBLE_BARS = 204;
-const RIGHT_MARGIN_BARS = 12;
+const DEFAULT_RIGHT_MARGIN_BARS = 12;
+let RIGHT_MARGIN_BARS = DEFAULT_RIGHT_MARGIN_BARS;
+const PAN_MIN_SPEED = .25; // CSS pixels per millisecond
+const PAN_FRICTION = .006; // exponential decay per millisecond
+let panAnimation = null;
+let panInertiaEnabled = true;
+try { panInertiaEnabled = localStorage.getItem(tvStateKey+'-pan-inertia') !== 'off'; } catch (_) {}
 let activeTimeframeUnit = 'daily';
 const focusDate = chartBoot.evidence?.bo_date || '2026-06-22';
 const focusStartIndex = Math.max(0, bars.findIndex(row => row.date === focusDate));
@@ -283,7 +289,7 @@ function panLimits() {
   return {min:-Math.min(Math.floor(viewCount*.8),future),max:Math.max(0,maxEnd-viewCount)};
 }
 
-let readingOlderHistory = false;
+let readingOlderHistory = null;
 const historyEnd = new Map();
 const historyEndNotice = new Map();
 
@@ -305,9 +311,10 @@ function prependChartHistory(unit, rows, closeDates) {
   repaintCurrentSeries({ prepend: true, axisDates: dates });
 }
 
-async function loadOlderHistoryNearEdge() {
+async function loadOlderHistoryNearEdge(targetDate = null) {
   if (!chartBoot.embedded || replayActive || draftAnchor || gesture || closingWorkspace ||
-      readingOlderHistory || visibleWindow().begin > 36) return;
+      (!targetDate && visibleWindow().begin > 36)) return;
+  if (readingOlderHistory) return targetDate ? readingOlderHistory : undefined;
   const unit = activeTimeframeUnit;
   const before = bars[0].date;
   if (/^m\d+$/.test(unit)) {
@@ -324,8 +331,7 @@ async function loadOlderHistoryNearEdge() {
     showHistoryEnd(unit, before);
     return;
   }
-  readingOlderHistory = true;
-  try {
+  readingOlderHistory = Promise.resolve().then(async () => {
     const { rows, closeDates } = await api.read_older_history(unit, before, chartBoot.sessionToken);
     if (activeTimeframeUnit !== unit || replayActive || draftAnchor || gesture || closingWorkspace ||
         chartBoot.series[unit][0].date !== before) return;
@@ -334,10 +340,13 @@ async function loadOlderHistoryNearEdge() {
       historyEnd.set(unit, before);
       showHistoryEnd(unit, before);
     }
-  } catch (_) {
-    if (!closingWorkspace && activeTimeframeUnit === unit) showToast('暂时无法补载早期K线，向左再试');
+  }).catch(() => {
+    if (!closingWorkspace && activeTimeframeUnit === unit) showToast('暂时无法补载早期K线');
+  });
+  try {
+    await readingOlderHistory;
   } finally {
-    readingOlderHistory = false;
+    readingOlderHistory = null;
   }
 }
 
@@ -441,34 +450,42 @@ function drawingVisibleInWorkspace(object) {
 
 function timeAxisTicks(view) {
   const candidates=[];
-  const intradayMode=/^m\d+$/.test(activeTimeframeUnit);
-  const stride=[1,2,5,10,20,50,100].find(step=>step>=72/view.candleWidth)||100;
+  const {begin, candleWidth, xGlobal, width, right} = view;
+  const unit = activeTimeframeUnit;
+  const series = bars;
+  const intradayMode=/^m\d+$/.test(unit);
+  const showMinor = candleWidth >= 9 && (intradayMode || unit === 'daily');
+  const stride = showMinor ? [1,2,5,10,20,50,100].find(step=>step>=72/candleWidth)||100 : 0;
+  const periodLength = intradayMode ? 10 : 7;
   let previous=null;
-  try{previous=chartCoordinates.dateAt(bars,view.begin-1,activeTimeframeUnit);}catch(_error){/* Start of verified dates. */}
-  for(let offset=0;offset<Math.ceil(viewCount+RIGHT_MARGIN_BARS);offset++){
-    const index=view.begin+offset;
-    let day;
-    try{day=chartCoordinates.dateAt(bars,index,activeTimeframeUnit);}catch(_error){break;}
-    const x=view.xGlobal(index);
-    if(x>view.width-view.right-28)break;
-    const newYear=previous&&day.slice(0,4)!==previous.slice(0,4);
-    const newMonth=!previous||day.slice(0,7)!==previous.slice(0,7);
-    const newDay=!previous||day.slice(0,10)!==previous.slice(0,10);
+  try{previous=chartCoordinates.dateAt(series,begin-1,unit).slice(0,periodLength);}catch(_error){/* Start of verified dates. */}
+  const limit = Math.ceil(viewCount + RIGHT_MARGIN_BARS);
+  const rightLimit = width - right - 28;
+  for(let offset=0;offset<limit;offset++){
+    const index=begin+offset;
+    const x=xGlobal(index);
+    if(x>rightLimit)break;
+    let day = series[index]?.date;
+    if (!day) {
+      try{day=chartCoordinates.dateAt(series,index,unit);}catch(_error){break;}
+    }
+    const period = day.slice(0, periodLength);
+    const boundary = period !== previous;
     let label=null,priority=0;
     if(intradayMode){
       // A minute axis marks each session boundary with its date, so a bar can
       // never be read as belonging to the wrong trading day.
-      if(newDay||offset===0){label=day.slice(5,10);priority=3;}
-      else if(view.candleWidth>=9&&index%stride===0){label=day.slice(11,16);priority=1;}
+      if(boundary||offset===0){label=day.slice(5,10);priority=3;}
+      else if(showMinor&&index%stride===0){label=day.slice(11,16);priority=1;}
     }
-    else if(newYear || (offset===0&&activeTimeframeUnit==='monthly')){label=day.slice(0,4);priority=3;}
-    else if((newMonth||offset===0)&&(activeTimeframeUnit!=='monthly'||view.candleWidth>=36)){
+    else if((boundary&&previous&&period.slice(0,4)!==previous.slice(0,4)) || (offset===0&&unit==='monthly')){label=day.slice(0,4);priority=3;}
+    else if((boundary||offset===0)&&(unit!=='monthly'||candleWidth>=36)){
       label=`${Number(day.slice(5,7))}月`;priority=2;
-    }else if(activeTimeframeUnit==='daily'&&view.candleWidth>=9&&index%stride===0){
+    }else if(showMinor&&index%stride===0){
       label=String(Number(day.slice(8,10)));priority=1;
     }
     if(label)candidates.push({index,x,label,priority,date:day});
-    previous=day;
+    previous=period;
   }
   const selected=[];
   candidates.sort((a,b)=>b.priority-a.priority||a.index-b.index).forEach(tick=>{
@@ -525,8 +542,12 @@ function renderWorkspace(mode = 'all') {
     canvas._view=null;background._view=null;if(foreground)foreground._view=null;staticHitRegions=[];hitRegions=[];
     return;
   }
-  const priceLow = Math.min(...rows.map(row => row.low));
-  const priceHigh = Math.max(...rows.map(row => row.high));
+  const {min, max} = Math;
+  let priceLow = Infinity, priceHigh = -Infinity;
+  for (const row of rows) {
+    priceLow = min(priceLow, row.low);
+    priceHigh = max(priceHigh, row.high);
+  }
   const pricePadding = Math.max(priceHigh - priceLow, Math.abs(priceHigh) * .02, .01) * .08;
   const rawLow = priceLow - pricePadding;
   const rawHigh = priceHigh + pricePadding;
@@ -537,8 +558,11 @@ function renderWorkspace(mode = 'all') {
   const y = value => top + (high - value) / (high - low) * plotHeight;
   const futureSpace = Math.max(0, RIGHT_MARGIN_BARS - viewOffset);
   const candleWidth = plotWidth / Math.max(1, viewCount + RIGHT_MARGIN_BARS);
-  const xGlobal = globalIndex => xFor(globalIndex - visible.begin, left, candleWidth);
-  canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, y, low, high, candleWidth, xGlobal, futureSpace };
+  // Keep the rendered row indexes integral without rounding the wheel anchor.
+  const exactBegin = Math.max(0, Math.min(replayIndex + 1, bars.length) - viewCount - viewOffset);
+  const candleLeft = left + (visible.begin - exactBegin) * candleWidth;
+  const xGlobal = globalIndex => xFor(globalIndex - visible.begin, candleLeft, candleWidth);
+  canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, y, low, high, candleWidth, candleLeft, xGlobal, futureSpace };
   background._view = canvas._view;
   if(foreground)foreground._view = canvas._view;
 
@@ -578,7 +602,7 @@ function renderWorkspace(mode = 'all') {
   ctx.lineWidth = Number(indicatorSettings.ema_width || 1.5);
   ctx.beginPath();
   if (indicatorSettings.indicators_visible !== false && indicatorSettings.ema && indicatorSettings['ema_' + activeTimeframeUnit] !== false) rows.forEach((row, index) => {
-    const px = xFor(index, left, candleWidth);
+    const px = xFor(index, candleLeft, candleWidth);
     const emaIndex = visible.begin + index - Number(indicatorSettings.ema_offset);
     const value = emaIndex <= replayIndex ? ema[emaIndex] : undefined;
     if (!Number.isFinite(value)) return;
@@ -601,7 +625,7 @@ function renderWorkspace(mode = 'all') {
       rows.forEach((row,index)=>{const at=visible.begin+index-Number(indicatorSettings.ema_offset);
         const up=at<=replayIndex?emaSmoothing.upper[at]:null,down=emaSmoothing.lower[at];
         if(!Number.isFinite(up)||!Number.isFinite(down)){fillBand();return;}
-        polygon.push([xFor(index,left,candleWidth),y(up),y(down)]);});fillBand();ctx.restore();
+        polygon.push([xFor(index,candleLeft,candleWidth),y(up),y(down)]);});fillBand();ctx.restore();
     }
     for (const [series,color,enabled,alpha] of seriesStyles) {
       if(!enabled)continue;ctx.strokeStyle=color;ctx.globalAlpha=alpha;
@@ -609,25 +633,28 @@ function renderWorkspace(mode = 'all') {
       rows.forEach((row,index)=>{const sourceIndex=visible.begin+index-Number(indicatorSettings.ema_offset);
         const value=sourceIndex<=replayIndex?series[sourceIndex]:null;
         if(!Number.isFinite(value)){started=false;return;}
-        const px=xFor(index,left,candleWidth);started?ctx.lineTo(px,y(value)):ctx.moveTo(px,y(value));started=true;});
+        const px=xFor(index,candleLeft,candleWidth);started?ctx.lineTo(px,y(value)):ctx.moveTo(px,y(value));started=true;});
       ctx.stroke();
     }ctx.restore();
   }
   if (indicatorSettings.chart_type === 'line') {
     ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 2; ctx.beginPath();
-    rows.forEach((row, index) => index ? ctx.lineTo(xFor(index,left,candleWidth),y(row.close))
-      : ctx.moveTo(xFor(index,left,candleWidth),y(row.close)));
+    rows.forEach((row, index) => index ? ctx.lineTo(xFor(index,candleLeft,candleWidth),y(row.close))
+      : ctx.moveTo(xFor(index,candleLeft,candleWidth),y(row.close)));
     ctx.stroke();
-  } else rows.forEach((row, index) => {
-    const px = xFor(index, left, candleWidth);
-    const color = row.close >= row.open ? '#f5f5f5' : '#2962ff';
-    const bodyWidth = Math.max(1, candleWidth * .62);
-    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.moveTo(px, y(row.high)); ctx.lineTo(px, y(row.low)); ctx.stroke();
-    const bodyTop = y(Math.max(row.open, row.close));
-    const bodyBottom = y(Math.min(row.open, row.close));
-    ctx.fillRect(px - bodyWidth / 2, bodyTop, bodyWidth, Math.max(2, bodyBottom - bodyTop));
-  });
+  } else {
+    const bodyWidth = max(1, candleWidth * .62);
+    ctx.lineWidth = 1.2;
+    rows.forEach((row, index) => {
+      const px = xFor(index, candleLeft, candleWidth);
+      const color = row.close >= row.open ? '#f5f5f5' : '#2962ff';
+      ctx.strokeStyle = color; ctx.fillStyle = color;
+      ctx.beginPath(); ctx.moveTo(px, y(row.high)); ctx.lineTo(px, y(row.low)); ctx.stroke();
+      const bodyTop = y(max(row.open, row.close));
+      const bodyBottom = y(min(row.open, row.close));
+      ctx.fillRect(px - bodyWidth / 2, bodyTop, bodyWidth, max(2, bodyBottom - bodyTop));
+    });
+  }
 
   // Strategy evidence is a daily-structure conclusion. It must not be redrawn
   // on an intraday axis where its dates do not exist as bars.
@@ -1043,7 +1070,7 @@ function eventPoint(event) {
   const rect = canvas.getBoundingClientRect();
   const x = event.clientX - rect.left;
   const yPx = event.clientY - rect.top;
-  const index = view.begin + (x - view.left) / view.candleWidth - .5;
+  const index = view.begin + (x - (view.candleLeft ?? view.left)) / view.candleWidth - .5;
   const value = view.high - (yPx - view.top) / view.plotHeight * (view.high - view.low);
   return { x, y: yPx, index, value };
 }
@@ -1097,7 +1124,7 @@ function startTool(type, button) {
     button.classList.toggle('on', magnetEnabled);
     button.setAttribute('aria-pressed', String(magnetEnabled));
     indicatorSettings.magnet = magnetEnabled; savePrototypeState();
-    showToast(magnetEnabled ? '磁铁模式已开启：端点吸附最近K线的OHLC' : '磁铁模式已关闭');
+    showToast(magnetEnabled ? '磁铁模式已开启：十字线靠近OHLC时吸附，绘图端点可吸附' : '磁铁模式已关闭');
     return;
   }
   if (type === 'lock') {
@@ -1231,18 +1258,21 @@ function finishPath(point = null) {
   selectObject(object.id, point?.x || 0, point?.y || 0);showToast('多段折线已保存到当前标的');return true;
 }
 
-function zoomAround(factor, ratio, deferred = false) {
+function zoomAround(factor, ratio, deferred = false, precise = false) {
   const view = canvas._view;
   if (!view) return;
-  const current = visibleWindow();
-  const anchorIndex = current.begin + ratio * (viewCount + RIGHT_MARGIN_BARS) - .5;
   const maxCount = Math.min(bars.length, replayIndex + 1);
+  const anchorIndex = Math.max(0, maxCount - viewCount - viewOffset) +
+    ratio * (viewCount + RIGHT_MARGIN_BARS) - .5;
   const nextCount = clamp(Math.round(viewCount * factor), 18, maxCount);
   const maxEnd = Math.min(bars.length,replayIndex+1);
   const begin = anchorIndex-ratio*(nextCount+RIGHT_MARGIN_BARS)+.5;
   viewCount = nextCount;
-  const limits=panLimits();
-  viewOffset = clamp(Math.round(maxEnd-nextCount-begin),limits.min,limits.max);
+  const rawOffset = maxEnd - nextCount - begin;
+  const offset = precise ? rawOffset : Math.round(rawOffset);
+  // History-side zoom has no need to resolve the future calendar bound.
+  const min = offset < 0 ? panLimits().min : 0;
+  viewOffset = clamp(offset, min, Math.max(0, maxEnd - nextCount));
   if (deferred) { scheduleWorkspaceRender('all'); scheduleViewStateSave(); }
   else { renderWorkspace(); saveViewState(); }
   if (factor > 1) loadOlderHistoryNearEdge();
@@ -1279,19 +1309,71 @@ function panChart(barDelta, deferred = false) {
   if (barDelta > 0) loadOlderHistoryNearEdge();
 }
 
+function stopPanInertia() {
+  if (panAnimation === null) return;
+  cancelAnimationFrame(panAnimation);
+  panAnimation = null;
+  saveViewState();
+}
+
+function startPanInertia(state, releasedAt) {
+  let velocity = state.velocity || 0;
+  if (releasedAt - state.sampleTime > 65 || Math.abs(velocity) < PAN_MIN_SPEED) return false;
+  velocity = clamp(velocity, -2.5, 2.5);
+  const candleWidth = canvas._view.candleWidth;
+  const limits = panLimits();
+  const unit = activeTimeframeUnit;
+  const first = bars[0], last = bars.at(-1), cutoff = replayIndex;
+  let previous = releasedAt;
+  let offset = viewOffset;
+  const advance = now => {
+    panAnimation = null;
+    if (closingWorkspace || gesture || unit !== activeTimeframeUnit || cutoff !== replayIndex ||
+        first !== bars[0] || last !== bars.at(-1) || offset !== viewOffset) {
+      saveViewState();
+      return;
+    }
+    const elapsed = now - previous;
+    if (elapsed <= 0) {
+      panAnimation = requestAnimationFrame(advance);
+      return;
+    }
+    previous = now;
+    const decay = Math.exp(-PAN_FRICTION * elapsed);
+    const next = clamp(offset + velocity * (1 - decay) / (PAN_FRICTION * candleWidth), limits.min, limits.max);
+    velocity *= decay;
+    if (next !== offset) {
+      viewOffset = offset = next;
+      flushWorkspaceRender('all');
+      if (Math.abs(velocity) >= .035 && next > limits.min && next < limits.max) {
+        panAnimation = requestAnimationFrame(advance);
+        return;
+      }
+    }
+    saveViewState();
+    if (velocity > 0) loadOlderHistoryNearEdge();
+  };
+  panAnimation = requestAnimationFrame(advance);
+  return true;
+}
+
 function resetChartView() {
+  RIGHT_MARGIN_BARS = DEFAULT_RIGHT_MARGIN_BARS;
   viewCount = Math.min(DEFAULT_VISIBLE_BARS, replayIndex + 1, bars.length);
   viewOffset = 0;
   priceZoom = 1;
   priceCenterOffset = 0;
   renderWorkspace(); saveViewState();
-  showToast(`已重置：${viewCount}根K线，右侧保留${RIGHT_MARGIN_BARS}根K线宽度`);
+  showToast(`已重置：${viewCount}根K线，右侧留白已恢复默认`);
 }
 
 function updateCrosshair(point) {
   const view = canvas._view;
   const inPlot = point.x >= view.left && point.x <= view.width - view.right && point.y >= view.top && point.y <= view.height - view.bottom;
   hoverPoint=inPlot?point:null;
+  const canResizeMargin = inPlot && !activeDrawingTool && cursorMode !== 'eraser';
+  canvas.classList.toggle('right-margin-edge', gesture?.mode === 'right-margin' ||
+    (canResizeMargin && point.x >= view.width - view.right - 8));
   canvas.classList.toggle('price-scale', point.x > view.width - view.right && point.y < view.height - 39);
   canvas.classList.toggle('time-scale', point.y > view.height - view.bottom && point.y < view.height - 39 && point.x < view.width - view.right);
   if (!inPlot) { crosshair.classList.remove('show');const indicator=document.querySelector('#cursorIndicator');if(indicator)indicator.hidden=true;return; }
@@ -1300,8 +1382,21 @@ function updateCrosshair(point) {
   let date;
   try{date=chartCoordinates.dateAt(bars,index,activeTimeframeUnit);}catch(_error){date='交易日历未覆盖';}
   crosshair.style.setProperty('--cx', `${view.xGlobal(index)}px`);
-  crosshair.style.setProperty('--cy', `${point.y}px`);
-  document.querySelector('#crossPrice').textContent = chartPrice(point.value);
+  let price = point.value, cursorY = point.y;
+  if (magnetEnabled && row && cursorMode === 'cross' && !activeDrawingTool && !gesture) {
+    let distance = 6; // CSS pixels, independent of the price scale and screen DPI.
+    for (const field of ['open', 'high', 'low', 'close']) {
+      const y = view.y(row[field]);
+      const delta = Math.abs(y - point.y);
+      if (delta <= distance) {
+        distance = delta;
+        price = row[field];
+        cursorY = y;
+      }
+    }
+  }
+  crosshair.style.setProperty('--cy', `${cursorY}px`);
+  document.querySelector('#crossPrice').textContent = chartPrice(price);
   document.querySelector('#crossDate').textContent = date;
   crosshair.classList.toggle('show',cursorMode==='cross'||Boolean(activeDrawingTool));
   const indicator=document.querySelector('#cursorIndicator');
@@ -1448,6 +1543,10 @@ canvas.addEventListener('pointerdown', event => {
     const id=hitObject(point.x,point.y);
     if(userObjects.some(item=>item.id===id&&!item.locked)&&!indicatorSettings.lock_drawings){selectedId=id;deleteSelectedDrawing();}
     gesture=null;return;
+  } else if (!activeDrawingTool && point.x >= view.width - view.right - 8 &&
+      point.x <= view.width - view.right && point.y >= view.top && point.y <= view.height - view.bottom) {
+    gesture = {mode:'right-margin', startX:event.clientX, startY:event.clientY, moved:false,
+      startMargin:RIGHT_MARGIN_BARS, startOffset:viewOffset, candleWidth:view.candleWidth};
   } else if (point.x > view.width - view.right && point.y < view.height - 39) {
     gesture = { mode: 'price-scale', startX: event.clientX, startY: event.clientY, startZoom: priceZoom, moved: false };
   } else if (point.y > view.height - view.bottom && point.y < view.height - 39 && point.x < view.width - view.right) {
@@ -1474,7 +1573,8 @@ canvas.addEventListener('pointerdown', event => {
     } else {
       gesture = { mode: region ? 'select' : 'pan', objectId: region?.id || null, startX: event.clientX, startY: event.clientY,
         startOffset: viewOffset, startPriceCenterOffset: priceCenterOffset,
-        startPriceSpan: view.high-view.low, plotHeight:view.plotHeight, moved: false };
+        startPriceSpan: view.high-view.low, plotHeight:view.plotHeight, moved: false,
+        sampleX:event.clientX, sampleTime:event.timeStamp };
     }
   } else {
     gesture = { mode: 'draw', startX: event.clientX, startY: event.clientY, moved: false };
@@ -1498,7 +1598,18 @@ canvas.addEventListener('pointermove', event => {
   } else if (gesture.mode === 'time-scale') {
     const next = clamp(Math.round(gesture.startCount * Math.exp(dx / 230)), 18, replayIndex + 1);
     viewCount = next;const limits=panLimits();viewOffset=clamp(viewOffset,limits.min,limits.max);scheduleWorkspaceRender('all');
+  } else if (gesture.mode === 'right-margin' && gesture.moved) {
+    RIGHT_MARGIN_BARS = clamp(Math.round(gesture.startMargin - dx / gesture.candleWidth), 2, Math.max(24, viewCount));
+    const limits = panLimits();
+    viewOffset = clamp(gesture.startOffset, limits.min, limits.max);
+    scheduleWorkspaceRender('all');
   } else if (gesture.mode === 'pan' && gesture.moved) {
+    if (panInertiaEnabled && event.timeStamp > gesture.sampleTime) {
+      const elapsed = event.timeStamp - gesture.sampleTime;
+      gesture.velocity = (event.clientX - gesture.sampleX) / elapsed;
+      gesture.sampleX = event.clientX;
+      gesture.sampleTime = event.timeStamp;
+    }
     panViewFromGesture(gesture,dx,dy);
     scheduleWorkspaceRender('all');
   } else if (gesture.mode === 'zoom-box') {
@@ -1522,7 +1633,7 @@ canvas.addEventListener('pointerup', event => {
     exitDrawingMode();flushWorkspaceRender('overlay');
   } else if (gesture.mode === 'draw' && !gesture.moved) placeDrawing(point);
   else if (gesture.mode === 'select' && !gesture.moved) selectObject(gesture.objectId, point.x, point.y);
-  else if (gesture.mode === 'pan' && !gesture.moved) selectObject(hitObject(point.x, point.y), point.x, point.y);
+  else if (['pan', 'right-margin'].includes(gesture.mode) && !gesture.moved) selectObject(hitObject(point.x, point.y), point.x, point.y);
   else if (gesture.mode === 'zoom-box') {
     if (gesture.moved) applyZoomSelection(gesture.start, point, gesture.zoomOut);
     else { hideZoomSelection(); showToast('拖框选择需要放大或缩小的区域'); }
@@ -1533,9 +1644,13 @@ canvas.addEventListener('pointerup', event => {
     redoStack = [];indicatorRedoStack=[]; updateUndoButtons(); flushWorkspaceRender('overlay'); savePrototypeState(); updateObjectTree();
     showToast(gesture.mode === 'object-handle' ? '结构端点已调整并保存' : '图形位置已移动并保存');
   } else if ((gesture.mode === 'object-move' || gesture.mode === 'object-handle') && !gesture.moved) selectObject(gesture.objectId, point.x, point.y);
-  if (gesture.moved && ['price-scale', 'time-scale', 'pan'].includes(gesture.mode)) saveViewState();
+  const finished = gesture;
   gesture = null;
-  if (seriesRefreshPending) repaintCurrentSeries();
+  const refreshing = seriesRefreshPending;
+  if (refreshing) repaintCurrentSeries();
+  if (panInertiaEnabled && !refreshing && finished.mode === 'pan' && finished.moved &&
+      startPanInertia(finished, event.timeStamp)) return;
+  if (finished.moved && ['price-scale', 'time-scale', 'pan', 'right-margin'].includes(finished.mode)) saveViewState();
   if (pannedToOlder) loadOlderHistoryNearEdge();
 });
 
@@ -1545,6 +1660,10 @@ function cancelChartGesture() {
   if(gesture?.before)userObjects=gesture.before;
   if(gesture?.mode==='price-scale')priceZoom=gesture.startZoom;
   if(gesture?.mode==='time-scale')viewCount=gesture.startCount;
+  if (gesture?.mode === 'right-margin') {
+    RIGHT_MARGIN_BARS = gesture.startMargin;
+    viewOffset = gesture.startOffset;
+  }
   if(gesture?.mode==='pan'){viewOffset=gesture.startOffset;priceCenterOffset=gesture.startPriceCenterOffset;}
   gesture=null;hideZoomSelection();flushWorkspaceRender(overlayOnly?'overlay':'all');
   if (typeof seriesRefreshPending !== 'undefined' && seriesRefreshPending) repaintCurrentSeries();
@@ -1575,11 +1694,27 @@ canvas.addEventListener('wheel', event => {
     zoomPriceAround(Math.exp(event.deltaY*.0016),(y-view.top)/view.plotHeight,true);return;
   }
   if(event.shiftKey){panChart(Math.sign(event.deltaY)*Math.max(1,Math.round(viewCount*.08)),true);return;}
-  // TV's ordinary wheel keeps the right edge; Ctrl/Meta focuses the cursor.
   const ratio = event.ctrlKey || event.metaKey
-    ? clamp((event.clientX - rect.left - view.left) / view.plotWidth, 0, 1) : 1;
-  zoomAround(Math.exp(event.deltaY * .0016), ratio, true);
+    ? 1 : clamp((x - view.left) / view.plotWidth, 0, 1);
+  zoomAround(Math.exp(event.deltaY * .0016), ratio, true, !event.ctrlKey && !event.metaKey);
 }, { passive: false });
+
+for (const type of ['pointerdown', 'keydown', 'wheel', 'click']) {
+  document.addEventListener(type, stopPanInertia, {capture:true, passive:true});
+}
+window.addEventListener('blur', stopPanInertia);
+const inertiaButton = document.querySelector('#panInertia');
+function syncPanInertiaButton() {
+  inertiaButton.setAttribute('aria-pressed', String(panInertiaEnabled));
+  inertiaButton.title = panInertiaEnabled ? '惯性平移已开启' : '惯性平移已关闭';
+}
+syncPanInertiaButton();
+inertiaButton.addEventListener('click', () => {
+  panInertiaEnabled = !panInertiaEnabled;
+  syncPanInertiaButton();
+  try { localStorage.setItem(tvStateKey+'-pan-inertia', panInertiaEnabled ? 'on' : 'off'); } catch (_) {}
+  showToast(inertiaButton.title);
+});
 
 const chartNavControls = document.querySelector('#chartNavControls');
 wrap.addEventListener('pointermove', event => {
@@ -1607,7 +1742,7 @@ canvas.addEventListener('dblclick', event => {
   if (point.x > view.width - view.right) {
     priceZoom = 1; priceCenterOffset = 0; renderWorkspace();saveViewState();showToast('价格轴已恢复自动刻度'); return;
   }
-  if(point.y>view.height-view.bottom){viewCount=Math.min(DEFAULT_VISIBLE_BARS,replayIndex+1);viewOffset=0;renderWorkspace();saveViewState();return;}
+  if(point.y>view.height-view.bottom){RIGHT_MARGIN_BARS=DEFAULT_RIGHT_MARGIN_BARS;viewCount=Math.min(DEFAULT_VISIBLE_BARS,replayIndex+1);viewOffset=0;renderWorkspace();saveViewState();return;}
   const id = hitObject(point.x, point.y);
   if (id === 'strategy-evidence') { showToast('策略证据为只读'); return; }
   if (id) { selectObject(id, point.x, point.y); openObjectSettings(); }
@@ -1658,6 +1793,81 @@ function openWorkspaceModal(id) {
   document.querySelector('#modalBackdrop').classList.add('show');
 }
 function closeWorkspaceModal() { document.querySelector('#modalBackdrop').classList.remove('show'); }
+
+const goToDateModal = document.querySelector('#goToDateModal');
+const goToDateInput = document.querySelector('#goToDateInput');
+const goToDateStatus = document.querySelector('#goToDateStatus');
+const confirmGoToDate = document.querySelector('#confirmGoToDate');
+let datePickerGeneration = 0;
+
+function openGoToDate() {
+  datePickerGeneration++;
+  goToDateStatus.textContent = '';
+  goToDateInput.value = bars[replayIndex].date.slice(0, 10);
+  openWorkspaceModal('goToDateModal');
+  goToDateInput.focus();
+}
+
+async function jumpToChartDate() {
+  const date = goToDateInput.value;
+  const stamp = new Date(`${date}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(stamp.getTime()) ||
+      stamp.toISOString().slice(0, 10) !== date) {
+    goToDateStatus.textContent = '请输入有效日期';
+    return;
+  }
+  if (date > bars[replayIndex].date.slice(0, 10)) {
+    goToDateStatus.textContent = '该日期晚于当前可见行情';
+    return;
+  }
+  const unit = activeTimeframeUnit;
+  const generation = datePickerGeneration;
+  const stillOpen = () => generation === datePickerGeneration && goToDateModal.classList.contains('show') &&
+    document.querySelector('#modalBackdrop').classList.contains('show');
+  confirmGoToDate.disabled = true;
+  try {
+    if (!replayActive && date < bars[0].date.slice(0, 10)) {
+      goToDateStatus.textContent = '正在查找早期K线…';
+      while (date < bars[0].date.slice(0, 10)) {
+        const before = bars[0].date;
+        await loadOlderHistoryNearEdge(date);
+        if (!stillOpen() || activeTimeframeUnit !== unit || closingWorkspace) return;
+        if (bars[0].date === before) break;
+      }
+    }
+    const periodIndex = ['weekly', 'monthly'].includes(unit) ? chartCoordinates.indexForDate(bars, date, unit) : -1;
+    if (periodIndex > replayIndex || (periodIndex < 0 && date < bars[0].date.slice(0, 10))) {
+      goToDateStatus.textContent = '当前周期无该日期附近的可用行情';
+      return;
+    }
+    // Use the first bar of the requested session, or the next available session.
+    let low = 0, high = replayIndex;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (bars[middle].date < date) low = middle + 1;
+      else high = middle;
+    }
+    const index = periodIndex >= 0 ? periodIndex : low;
+    const limits = panLimits();
+    viewOffset = clamp(replayIndex + 1 - viewCount - index + Math.floor(viewCount / 2), limits.min, limits.max);
+    priceCenterOffset = 0;
+    flushWorkspaceRender('all');
+    saveViewState();
+    closeWorkspaceModal();
+    showToast(`已跳转至 ${bars[index].date.slice(0, 10)} 附近`);
+  } finally {
+    confirmGoToDate.disabled = false;
+  }
+}
+
+document.querySelector('#goToDate').addEventListener('click', openGoToDate);
+confirmGoToDate.addEventListener('click', jumpToChartDate);
+goToDateInput.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    confirmGoToDate.click();
+  }
+});
 
 function fitWorkspaceModal(modal) {
   if(modal.style.position!=='fixed')return;
@@ -2901,6 +3111,7 @@ function applyProductionContext() {
   }
 }
 
+const drawingToolShortcuts = new Map([['t','trend'], ['h','ray'], ['f','fib'], ['r','rectangle']]);
 window.addEventListener('keydown', event => {
   const editingText=event.target.matches?.('input,textarea,select,[contenteditable="true"]');
   const modalOpen=document.querySelector('#modalBackdrop').classList.contains('show') || Boolean(document.querySelector('dialog[open]'));
@@ -2916,6 +3127,7 @@ window.addEventListener('keydown', event => {
         if(shortcut!=='leaveFullscreen'){event.preventDefault();return;}
       }
     }
+    if(event.altKey&&event.key.toLowerCase()==='g'){event.preventDefault();openGoToDate();return;}
     if(event.altKey&&event.key.toLowerCase()==='r'){event.preventDefault();resetChartView();return;}
     if(event.altKey&&event.key.toLowerCase()==='a'){event.preventDefault();document.querySelector('#openAlert').click();return;}
     if(control&&event.shiftKey&&event.key.toLowerCase()==='s'){event.preventDefault();document.querySelector('#snapshot').click();return;}
@@ -2934,6 +3146,15 @@ window.addEventListener('keydown', event => {
   if((event.ctrlKey||event.metaKey)&&!editingText&&!modalOpen){
     if(event.key.toLowerCase()==='z'){event.preventDefault();document.querySelector(event.shiftKey?'#redoAction':'#undoAction').click();return;}
     if(event.key.toLowerCase()==='y'){event.preventDefault();document.querySelector('#redoAction').click();return;}
+  }
+  const tool = drawingToolShortcuts.get(event.key.toLowerCase());
+  if (tool && !editingText && !event.target.isContentEditable && !modalOpen && !gesture &&
+      !event.defaultPrevented && !event.isComposing && !event.repeat &&
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+      !document.querySelector('.chart-context-menu.show')) {
+    event.preventDefault();
+    startTool(tool, document.querySelector(`[data-tool="${tool}"]`));
+    return;
   }
   if (replayActive && event.shiftKey && (event.key === '+' || event.key === '=')) {
     event.preventDefault(); replayPlaying ? stopReplayTimer() : startReplayTimer(); return;

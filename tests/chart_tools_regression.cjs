@@ -532,12 +532,29 @@ vm.runInContext('async '+extract('loadOlderHistoryNearEdge')+'\n'+['zoomAround',
 vm.runInContext('calculateEma();renderWorkspace()',context);
 for(const ratio of [.2,.5,.8]){
   const before=context.canvas._view;
-  const anchor=before.begin+ratio*(context.viewCount+context.RIGHT_MARGIN_BARS)-.5;
-  vm.runInContext(`zoomAround(.75,${ratio})`,context);
+  const anchor=before.begin+(before.left+ratio*before.plotWidth-(before.candleLeft ?? before.left))/before.candleWidth-.5;
+  vm.runInContext(`zoomAround(.75,${ratio},false,true)`,context);
   const after=context.canvas._view;
-  const projected=after.begin+ratio*(context.viewCount+context.RIGHT_MARGIN_BARS)-.5;
-  assert.ok(Math.abs(projected-anchor)<.6,'zoom cannot lose the hovered bar through right-margin drift');
+  const projected=after.begin+(after.left+ratio*after.plotWidth-(after.candleLeft ?? after.left))/after.candleWidth-.5;
+  assert.ok(Math.abs(projected-anchor)<1e-9,'zoom cannot lose the hovered bar through right-margin drift');
 }
+Object.assign(context,{viewCount:101,viewOffset:20});
+vm.runInContext('renderWorkspace()',context);
+const halfBarAnchor = context.canvas._view.xGlobal(235);
+vm.runInContext('zoomAround(.99,.5,false,true)',context);
+assert.equal(context.viewOffset,20.5);
+assert.ok(Math.abs(context.canvas._view.xGlobal(235)-halfBarAnchor)<1e-9,'half-bar rounding must keep the rendered candle fixed');
+Object.assign(context,{viewCount:100,viewOffset:0});
+const latestGap = () => {
+  vm.runInContext('renderWorkspace()',context);
+  const view = context.canvas._view;
+  return view.width - view.right - view.xGlobal(context.replayIndex);
+};
+const defaultGap = latestGap();
+context.RIGHT_MARGIN_BARS = 22;
+assert.ok(latestGap() > defaultGap,'wider margin must move the latest candle away from the price axis');
+context.RIGHT_MARGIN_BARS = 12;
+assert.equal(latestGap(),defaultGap,'restoring the margin must restore the original candle position');
 Object.assign(context,{replayIndex:49,replayActive:true,viewCount:18,viewOffset:0});
 vm.runInContext('renderWorkspace();panChart(5)',context);
 assert.equal(context.canvas._view.end,50);assert.equal(context.canvas._view.begin,27);
@@ -570,20 +587,22 @@ vm.runInContext("toggleChartVisibility('all')",context);
 assert.equal(context.drawingsVisible,false);assert.equal(context.indicatorSettings.strategy_visible,false);
 vm.runInContext("toggleChartVisibility('all')",context);
 assert.equal(context.drawingsVisible,true);assert.equal(context.indicatorSettings.strategy_visible,true);
-// Real wheel dispatch: ordinary zoom is right anchored; Ctrl focuses the cursor.
-let wheelHandler,zoomCall,panCall;
+// Real wheel dispatch: ordinary zoom focuses the cursor; Ctrl anchors the right edge.
+let wheelHandler,zoomCall,panCall,priceCall;
 const wheelContext=vm.createContext({Math,viewCount:200,clamp:(n,a,b)=>Math.max(a,Math.min(b,n)),
-  zoomAround:(factor,ratio,deferred)=>{zoomCall={factor,ratio,deferred};},panChart:(n,deferred)=>{panCall={n,deferred};},
-  canvas:{_view:{left:8,plotWidth:1000},getBoundingClientRect:()=>({left:20}),
+  zoomAround:(factor,ratio,deferred,precise)=>{zoomCall={factor,ratio,deferred,precise};},panChart:(n,deferred)=>{panCall={n,deferred};},
+  zoomPriceAround:(factor,ratio,deferred)=>{priceCall={factor,ratio,deferred};},
+  canvas:{_view:{left:8,plotWidth:1000,width:1068,right:60,top:10,height:500,plotHeight:400},getBoundingClientRect:()=>({left:20,top:0}),
     addEventListener:(_name,handler)=>{wheelHandler=handler;}}});
 const wheelStart=source.indexOf("canvas.addEventListener('wheel', event => {");
 const wheelEnd=source.indexOf('}, { passive: false });',wheelStart)+'}, { passive: false });'.length;
 vm.runInContext(source.slice(wheelStart,wheelEnd),wheelContext);
-const wheel={preventDefault(){},clientX:228,deltaY:-120};
-wheelHandler(wheel);assert.equal(zoomCall.ratio,1);assert.ok(zoomCall.factor<1);
-assert.equal(zoomCall.deferred,true);
-wheelHandler({...wheel,ctrlKey:true});assert.equal(zoomCall.ratio,.2);assert.equal(zoomCall.deferred,true);
+const wheel={preventDefault(){},clientX:228,clientY:210,deltaY:-120};
+wheelHandler(wheel);assert.equal(zoomCall.ratio,.2);assert.ok(zoomCall.factor<1);
+assert.equal(zoomCall.deferred,true);assert.equal(zoomCall.precise,true);
+wheelHandler({...wheel,ctrlKey:true});assert.equal(zoomCall.ratio,1);assert.equal(zoomCall.deferred,true);assert.equal(zoomCall.precise,false);
 wheelHandler({...wheel,shiftKey:true});assert.deepEqual(panCall,{n:-16,deferred:true});
+wheelHandler({...wheel,clientX:1050,shiftKey:true});assert.deepEqual(priceCall,{factor:zoomCall.factor,ratio:.5,deferred:true});
 // A wheel event during the first paint is ignored until chart geometry exists.
 wheelContext.canvas._view=null;zoomCall=null;panCall=null;
 assert.doesNotThrow(()=>wheelHandler(wheel));assert.equal(zoomCall,null);assert.equal(panCall,null);
