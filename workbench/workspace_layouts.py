@@ -2,7 +2,7 @@
 from copy import deepcopy
 import uuid
 
-PERIODS = ('m1', 'm5', 'm15', 'm30', 'm60', 'daily', 'weekly', 'monthly')
+PERIODS = ('m1', 'm5', 'm15', 'm30', 'm60', 'm240', 'daily', 'weekly', 'monthly')
 DEFAULT_PERIOD_FAVORITES = ('m5', 'm60', 'daily', 'weekly', 'monthly')
 SYNC_KEYS = ('symbol', 'timeframe', 'crosshair', 'time', 'range')
 SHAPES = {1: (1, 1), 4: (2, 2), 6: (2, 3), 8: (2, 4), 9: (3, 3)}
@@ -53,13 +53,13 @@ def validate_layout(value):
     if not isinstance(panes, list) or len(panes) > rows * columns:
         raise ValueError('图格设置无效')
     for pane in panes:
-        if isinstance(pane, dict) and pane.get('timeframe') == 'm240':
-            pane['timeframe'] = 'm60'
         if not isinstance(pane, dict) or pane.get('timeframe', 'daily') not in PERIODS:
             raise ValueError('图格周期无效')
         item = pane.get('item')
+        from .external_quotes import BTC_CODE, EXTERNAL_WATCH_NAMES
+        if pane.get('timeframe') == 'm240' and (not isinstance(item, dict) or item.get('code') != BTC_CODE):
+            pane['timeframe'] = 'm60'
         if item is not None:
-            from .external_quotes import EXTERNAL_WATCH_NAMES
             from .market import code_of
             if not isinstance(item, dict):
                 raise ValueError('图格标的无效')

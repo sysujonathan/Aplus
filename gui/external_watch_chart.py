@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from workbench.external_quotes import BTC_CODE, BTC_NAME, STREAM, TIMEOUT, history, merge_candle, stream_update
+from workbench.external_quotes import BTC_CODE, BTC_NAME, PERIODS, STREAM, TIMEOUT, history, merge_candle, stream_update
 
 from .background_status import display_store
 from .chart_bridge import workspace_boot
@@ -15,7 +15,7 @@ class BTCChartController:
         self.panel = panel
         self.workspace = getattr(panel, '_workspace_descriptor', None)
         self.store = panel.store
-        self.period = item.timeframe if item.timeframe in ('m1', 'm5') else 'm1'
+        self.period = item.timeframe if item.timeframe in PERIODS.values() and item.timeframe != 'daily' else 'm1'
         self.cancel = threading.Event()
         self.latest = self.shown = None
         self.timer = None
@@ -24,7 +24,7 @@ class BTCChartController:
     def refresh(self):
         self.cancel.set()
         self.cancel = threading.Event()
-        self.panel._title_var.set('Binance · BTC/USDT 现货 · 正在读取分钟行情')
+        self.panel._title_var.set('Binance · BTC/USDT 现货 · 正在读取K线')
         enabled = self.panel._auto_quotes_enabled()
         self.enabled = enabled
         threading.Thread(target=self._run, args=(self.cancel, enabled), daemon=True,
@@ -44,8 +44,8 @@ class BTCChartController:
         def load_history():
             series = history(check)
             context = dict(
-                frame=pd.DataFrame(series[self.period]), code=BTC_CODE, name=BTC_NAME,
-                timeframe=self.period, display_timeframe=self.period, context_kind='watch',
+                frame=pd.DataFrame(series['m1']), code=BTC_CODE, name=BTC_NAME,
+                timeframe='m1', display_timeframe=self.period, context_kind='watch',
                 record={'source': 'Binance', 'adjustment': '现货'}, workspace=self.workspace,
                 external_series=series, minute_source='Binance', embedded=True,
                 market_label='BTC', quote_currency='USDT',
@@ -100,7 +100,7 @@ class BTCChartController:
                 panel._embedded.push_live(dict(series=series, live=dict(
                     source='Binance', adjustment='现货', stale=phase != '实时',
                     quote={'quote_time': stamp} if phase == '实时' else None)))
-            suffix = f' · {payload[1][11:19]}（UTC+8）' if payload else ''
+            suffix = f' · {payload[1][11:19]}（UTC+8）' if payload and phase == '实时' else ''
             panel._title_var.set(f'Binance · BTC/USDT 现货 · {phase}{suffix}')
             if not prepared and panel._workspace_context is None:
                 panel.chart_label.configure(text='BTC 行情暂不可用，可点击“更新K线”重试。')

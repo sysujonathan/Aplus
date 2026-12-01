@@ -6,7 +6,8 @@ if(!chartBoot.production){
     series:{daily:structuredClone(bars),weekly:AplusChartIndicators.aggregate(bars,'weekly'),monthly:AplusChartIndicators.aggregate(bars,'monthly')},
     seriesCloseDates:window.AplusPrototypeCalendar?.closeDates||{}});
 }
-chartCoordinates.configure(chartBoot.production?chartBoot.axisDates:window.AplusPrototypeCalendar?.axisDates);
+chartCoordinates.configure(chartBoot.production?chartBoot.axisDates:window.AplusPrototypeCalendar?.axisDates,
+  chartBoot.externalMarket);
 const tvStateKey = chartBoot.production
   ? `aplus-tv-${chartBoot.identity}`
   : 'aplus-tv-prototype-002259-v3';
@@ -2215,12 +2216,14 @@ function refreshSeriesTitle(unit = activeTimeframeUnit) {
   const source = minute ? chartBoot.live?.source || '分钟来源待确认' : reference ?
     `${chartBoot.source}历史＋腾讯实时参考` : chartBoot.source || '来源待确认';
   const adjustment = minute ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment || '口径待确认';
-  const asof = reference ? chartBoot.dailyReference.quote_time : minute ? rows.at(-1)?.date :
+  const asof = reference ? chartBoot.dailyReference.quote_time : minute || chartBoot.externalMarket ? rows.at(-1)?.date :
     chartBoot.latest?.date || rows.at(-1)?.date;
-  const lag = minute && (chartBoot.live?.stale || (unit === 'm1' && chartBoot.live?.minute1Stale)) ? ' · 数据待刷新' : '';
+  const lag = (minute || chartBoot.externalMarket) &&
+    (chartBoot.live?.stale || (unit === 'm1' && chartBoot.live?.minute1Stale)) ? ' · 数据待刷新' : '';
   const blocked = !minute && chartBoot.dailyReferenceStatus?.includes('未核对') ? ' · 实时口径待核对' : '';
-  const label = minute ? '分钟数据末柱标签' : reference ? '最新参考报价时间' : '历史截至';
-  const quoteTime = minute && chartBoot.live?.quote?.quote_time ? ` · 报价 ${chartBoot.live.quote.quote_time}` : '';
+  const label = chartBoot.externalMarket ? '末根K线' : minute ? '分钟数据末柱标签' : reference ? '最新参考报价时间' : '历史截至';
+  const quoteTime = (minute || chartBoot.externalMarket) && chartBoot.live?.quote?.quote_time ?
+    ` · 报价 ${chartBoot.live.quote.quote_time}` : '';
   const title = document.querySelector('.instrument-title b');
   title.textContent =
     `${chartBoot.name} · ${periodLabel(unit)} · ${source} / ${adjustment} · ${label} ${asof || '未知'}${quoteTime}${lag}${blocked}`;
@@ -2311,7 +2314,7 @@ function repaintCurrentSeries({ prepend = false, axisDates = null } = {}) {
   userObjects.forEach(object => chartCoordinates.capture(object, bars, activeTimeframeUnit));
   if (axisDates) {
     chartBoot.axisDates[activeTimeframeUnit] = axisDates;
-    chartCoordinates.configure(chartBoot.axisDates);
+    chartCoordinates.configure(chartBoot.axisDates, chartBoot.externalMarket);
   }
   bars.splice(0, bars.length, ...structuredClone(current));
   userObjects.forEach(object => chartCoordinates.projectObject(object, bars, activeTimeframeUnit));
@@ -2395,13 +2398,15 @@ window.aplusApplyLiveBars = payload => {
       displayed = retained.slice(keepFrom < 0 ? recentFrom : Math.min(keepFrom, recentFrom));
       chartBoot.minuteHistory[unit] = retained;
     }
-    chartBoot.seriesCloseDates[unit] = Object.fromEntries(displayed.map(row => [row.date, row.date]));
+    chartBoot.seriesCloseDates[unit] = Object.fromEntries(displayed.map(row =>
+      [row.date, chartBoot.externalMarket ? row.closeDate || row.date : row.date]));
     chartBoot.series[unit] = displayed;
   });
   if (payload.live) chartBoot.live = {...(chartBoot.live || {}), ...payload.live,
     minute1Stale: !payload.series.m1?.length};
   if (typeof refreshPeriodChoices === 'function') refreshPeriodChoices();
-  const dailyChanged = typeof applyDailyReference === 'function' && applyDailyReference(payload.live?.quote);
+  const dailyChanged = chartBoot.externalMarket ? Boolean(payload.series.daily?.length) :
+    typeof applyDailyReference === 'function' && applyDailyReference(payload.live?.quote);
   if (typeof refreshSeriesTitle === 'function') refreshSeriesTitle();
   if (!/^m\d+$/.test(String(activeTimeframeUnit || '')) && !dailyChanged) {
     // Prepare the minute choices without taking over the trader's daily view.
@@ -2424,7 +2429,8 @@ else try {
 } catch (_) { /* Keep the default favorites. */ }
 
 function paintPeriodFavorites() {
-  for (const button of periodButtons) button.hidden = !favoritePeriods.has(button.dataset.timeframe);
+  for (const button of periodButtons) button.hidden = !favoritePeriods.has(button.dataset.timeframe) ||
+    (button.dataset.timeframe === 'm240' && !chartBoot.series?.m240?.length);
   periodPickerButton?.classList.toggle('active', !favoritePeriods.has(activeTimeframeUnit));
 }
 
@@ -2454,6 +2460,7 @@ function setPeriodPicker(open) {
   periodPicker.replaceChildren();
   for (const button of periodButtons) {
     const unit = button.dataset.timeframe, label = periodLabel(unit);
+    if (unit === 'm240' && !chartBoot.series?.m240?.length) continue;
     const row = document.createElement('div');
     row.className = 'period-picker-row';
     const choice = document.createElement('button');
@@ -2719,6 +2726,11 @@ document.querySelectorAll('[data-remove-scope]').forEach(button=>button.addEvent
 const replaySpeeds = [10, 7, 5, 3, 1, .5, .3, .2, .1];
 
 function dateAtOrBefore(value) {
+  if (chartBoot.externalMarket && value?.length === 10) {
+    const latestClosed = bars.findLastIndex(row => row.date.slice(0, 10) <= value &&
+      Date.parse(row.closeDate) <= Date.now());
+    return Math.max(0, latestClosed);
+  }
   let index = bars.findIndex(row => row.date === value);
   if (index >= 0) return index;
   index = bars.findLastIndex(row => row.date <= value);
@@ -2757,7 +2769,7 @@ function openReplayDatePicker() {
   const preferredIndex = replayActive ? replayIndex : savedDate ? dateAtOrBefore(savedDate) : Number.isFinite(savedIndex) && savedIndex >= 0 ? savedIndex : bars.length - 1;
   const source=chartBoot.series?.daily||bars;
   const preferred=replayActive ? replayCutoffDate || bars[replayIndex].date : savedDate || bars[clamp(preferredIndex, 0, bars.length - 1)].date;
-  const date=preferred<source[0].date?source[0].date:preferred>source.at(-1).date?source.at(-1).date:preferred;
+  const date=(preferred<source[0].date?source[0].date:preferred>source.at(-1).date?source.at(-1).date:preferred).slice(0,10);
   document.querySelector('#replayStartDate').min = source[0].date;
   document.querySelector('#replayStartDate').max = source.at(-1).date;
   document.querySelector('#replayStartDate').value = date;
@@ -2809,7 +2821,11 @@ function enterReplay(index, date = null) {
   replayActive = true; replayIndex = clamp(index, 0, bars.length - 1); replayPlaying = false; viewOffset = 0;
   replayCutoffDate = chartBoot.seriesCloseDates?.[activeTimeframeUnit]?.[bars[replayIndex].date] || bars[replayIndex].date;
   const daily=chartBoot.series?.daily;
-  if(daily?.length){
+  if (chartBoot.externalMarket) {
+    const lastClosed = bars.findLastIndex(row => Date.parse(row.closeDate) <= Date.now());
+    if (lastClosed >= 0) replayIndex = Math.min(replayIndex, lastClosed);
+    replayCutoffDate = bars[replayIndex].closeDate || bars[replayIndex].date;
+  } else if(daily?.length){
     const requested=date||replayCutoffDate;
     replayCutoffDate=(daily.findLast(row=>row.date<=requested)||daily[0]).date;
     const frame=AplusChartIndicators.replayFrame(chartBoot.series,activeTimeframeUnit,replayCutoffDate,chartBoot.seriesCloseDates);
@@ -2872,7 +2888,12 @@ document.querySelector('#replayToLatest').addEventListener('click', () => {
   stopReplayTimer();replayIndex = bars.length - 1;
   if(chartBoot.series?.[activeTimeframeUnit])bars.splice(0,bars.length,...structuredClone(chartBoot.series[activeTimeframeUnit]));
   replayIndex=bars.length-1;
-  replayCutoffDate = chartBoot.series?.daily?.at(-1).date || chartBoot.seriesCloseDates?.[activeTimeframeUnit]?.[bars[replayIndex].date] || bars[replayIndex].date;
+  if (chartBoot.externalMarket) {
+    const lastClosed = bars.findLastIndex(row => Date.parse(row.closeDate) <= Date.now());
+    if (lastClosed >= 0) replayIndex = lastClosed;
+  }
+  replayCutoffDate = (chartBoot.externalMarket ? bars[replayIndex].closeDate : chartBoot.series?.daily?.at(-1).date)
+    || chartBoot.seriesCloseDates?.[activeTimeframeUnit]?.[bars[replayIndex].date] || bars[replayIndex].date;
   viewOffset = 0;calculateEma();updateReplayUi();renderWorkspace();showToast('已更新到最后一根K线');
 });
 const replayIntervalMenu=document.querySelector('#replayIntervalMenu');
