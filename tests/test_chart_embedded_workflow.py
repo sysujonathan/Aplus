@@ -492,3 +492,52 @@ def test_strategy_visibility_keeps_current_pane_preference_across_symbols(
     assert ChartSessionBridge(display_store(store), legacy_off, lambda _: None).bootstrap()['state']['indicators'] == {
         'strategy_visible': True, 'ema_length': 44,
     }
+
+
+def test_copy_layout_reopens_with_each_panes_saved_indicators(tmp_path, monkeypatch):
+    from workbench.workspace_layouts import new_layout
+
+    store, frame, _ = setup(tmp_path)
+    source, target = new_layout('原布局', 2, 2), new_layout('复制布局', 2, 2)
+
+    def boot(store, layout, pane):
+        return workspace_boot(store, dict(
+            frame=frame, record={'source': 'test', 'adjustment': 'qfq'},
+            code='sz.000001', timeframe='daily', workspace={'layout': layout['id'], 'pane': pane},
+        ))
+
+    expected = [
+        {'strategy_visible': False, 'ema_length': 33},
+        {'strategy_visible': True, 'ema_length': 44},
+    ]
+    for pane, indicators in enumerate(expected):
+        original = boot(store, source, str(pane))
+        ChartBridge(store, original).save_state({'indicators': indicators}, original['revision'])
+        assert boot(store, source, str(pane))['state']['indicators'] == indicators
+
+    store.save_ui_preferences('chart_layouts', {'layouts': [source], 'active': source['id']}, 0)
+    data = {'layouts': [source, target], 'active': target['id']}
+    copy = (source['id'], target['id'], [original['identity']])
+    write = store.execute
+
+    def interrupt(sql, args=()):
+        if args and args[0] == 'ui:chart_layouts':
+            raise OSError('模拟设置保存失败')
+        return write(sql, args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, 'execute', interrupt)
+        with pytest.raises(OSError, match='模拟设置保存失败'):
+            store.save_ui_preferences('chart_layouts', data, 1, layout_copy=copy)
+    assert store.load_ui_preferences('chart_layouts')['data']['active'] == source['id']
+    assert boot(store, target, '0')['state']['indicators'] == {}
+
+    store.save_ui_preferences('chart_layouts', data, 1, layout_copy=copy)
+    reopened = Store(tmp_path)
+    assert reopened.load_ui_preferences('chart_layouts')['data']['active'] == target['id']
+    for pane, indicators in enumerate(expected):
+        actual = boot(reopened, target, str(pane))['state']['indicators']
+        assert actual['ema_length'] == indicators['ema_length']
+        assert actual.get('strategy_visible', True) is indicators['strategy_visible']
+        assert actual == indicators
+    assert boot(reopened, target, '2')['state']['indicators'] == {}

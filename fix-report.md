@@ -201,3 +201,29 @@ FAILED tests/test_store_restart_recovery.py::test_restart_preserves_future_versi
 | ⑤ 分钟 | 分钟周期来回拨动均无策略证据，绘图渲染仍执行，分钟与日线切换相关预检通过。 |
 
 前端新增回归在基线上因缺少标题行入口而失败。修后验证三个入口的即时同步，以及开关对 BO、H1、Gap、Gap Floor、缺口框、计划线与价签的控制。关时仍绘制 K 线、EMA、用户绘图、提醒线和持仓价签。Linux 预检使用合成样本与 DOM/Canvas 替身，Vance 桌面视觉、真实行情和长期使用待验。
+
+## 2026-12-01 PR #198 评审修改：复制布局继承策略标注
+
+「复制当前布局」后，打开副本时每格的策略标注保持源图格的开关状态，EMA 等图格设置继续继承。本次为 R2 持久化修复。
+
+- 修复前，在 `c245f87` 通过真实 `ChartBridge.save_state()` 关闭源布局首格标注并保存 EMA 33，经 `Store.save_ui_preferences(..., layout_copy=...)` 复制后新建 Store 打开副本。启动数据仅有 `{'ema_length': 33}`，页面按默认值重新显示标注，新增回归报 `True is False`。相同用例在 `1225bb8` 上通过。
+- `workbench/store.py` 在现有布局复制事务内用目标布局 ID 写入各图格标注偏好，保留图格编号和值。原有图格文档复制、切股及页面载入路径继续沿用。冻结区已逐字节比对，无新增轮询或定时器。
+- `tests/test_chart_embedded_workflow.py` 的 `test_copy_layout_reopens_with_each_panes_saved_indicators` 断言副本首格关闭并保留 EMA 33、第二格显式打开并保留 EMA 44、无源设置的格子继续用缺省值，模拟末尾布局保存失败时副本不残留设置。
+
+### 本地验证
+
+Linux 使用同一 Python 虚拟环境对照修后工作树和 `1225bb8`。Python 定向集复跑第三轮 10 个文件，并按 Store 相邻契约加入 `test_flows.py`。Linux 扩展集沿用第三轮的 Store 恢复、Workbench、PA 成长、盘前、启动和安装恢复测试。
+
+```bash
+python -m pytest -q tests/{test_chart_annotations,test_chart_evidence,test_chart_embedded_workflow,test_chart_switch_transport,test_tv_workspace_prototype,test_chart_review_round2,test_chart_review_round3,test_workspace_watchlist_ux,test_watch_history_refresh,test_store_update_compatibility,test_flows}.py
+python -m pytest -q tests/test_store_restart_recovery.py tests/test_workbench.py tests/test_pa_growth_store.py tests/test_premarket_*.py tests/test_startup_*.py tests/test_installed_data_recovery.py tests/test_installed_schema_bridge.py
+```
+
+Node 两边各 8 个脚本通过：`workspace_controls`、`switch_regression`、`tools_regression`、`readout_layout`、`timeframe_regression`、`mtr_regression`、`live_regression`、`intraday_drawings`（运行 `node tests/chart_<名称>.cjs`）。修后版 `tools_regression` 保留第三轮新增的三个入口共用状态和载入外观断言，Python 定向集保留独立图表和多图的真实切股链路断言。
+
+| 套件 | 基线 `1225bb8` | 修后工作树 | 对照 |
+| --- | --- | --- | --- |
+| Python 定向 | 207 通过、4 跳过、2 失败 | 212 通过、4 跳过、2 失败 | 新增 1 个副本回归通过，第三轮 4 个切股回归通过。失败集合逐项一致，均为 Tk 无显示会话。 |
+| Linux 扩展 | 266 通过、20 跳过、26 失败 | 266 通过、20 跳过、26 失败 | 失败集合逐项一致。2 项 Windows 运行目录、18 项 Tk 无显示会话、6 项 Linux 缺少 `ctypes.windll`。 |
+
+本地验证使用临时 Store、合成行情和前端替身。Windows 桌面真机、真实行情、长期使用与本轮 GitHub CI 待验。原工作树 Git 元数据只读，推送试探因 GitHub 代理不可达而失败。本轮改动保留在原工作树，并在临时克隆的同名分支提交，供 Lord 补推。

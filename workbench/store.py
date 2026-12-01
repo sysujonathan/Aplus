@@ -708,6 +708,14 @@ class Store:
                 origin, target, identities = layout_copy
                 if not any(v.get('id') == target for v in data.get('layouts', [])):
                     raise ValueError('目标布局不存在')
+                origin_prefix = 'chart_strategy_visibility:pane:' + origin + ':'
+                target_prefix = 'chart_strategy_visibility:pane:' + target + ':'
+                self.execute(
+                    'INSERT INTO meta(key, value) '
+                    'SELECT ? || substr(key, ?), value FROM meta WHERE substr(key, 1, ?) = ? '
+                    'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                    (target_prefix, len(origin_prefix) + 1, len(origin_prefix), origin_prefix),
+                )
                 for identity in set(identities):
                     value = self.chart_document(identity)
                     copied = copy_layout_document(value, origin, target)
