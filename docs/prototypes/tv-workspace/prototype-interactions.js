@@ -154,12 +154,17 @@ magnetEnabled = indicatorSettings.magnet !== false;
 drawingsVisible = indicatorSettings.drawings_visible !== false;
 viewCount = Math.min(DEFAULT_VISIBLE_BARS, bars.length);
 viewOffset = 0;
-if (initialPrototypeState.view) {
-  viewCount = clamp(Number(initialPrototypeState.view.count) || DEFAULT_VISIBLE_BARS, 18, bars.length);
-  const limits=panLimits();
-  viewOffset = clamp(Number(initialPrototypeState.view.offset) || 0, limits.min, limits.max);
-  priceZoom = clamp(Number(initialPrototypeState.view.priceZoom) || 1, .45, 7);
-  priceCenterOffset = Number(initialPrototypeState.view.priceCenterOffset) || 0;
+
+function restoreInitialView(timeframe) {
+  // The boot series still has its default view when switching to the saved period.
+  if (timeframe !== activeTimeframeUnit && !switchProductionTimeframe(timeframe, false)) return;
+  const view = initialPrototypeState.view;
+  if (!view) return;
+  viewCount = clamp(Number(view.count) || DEFAULT_VISIBLE_BARS, 18, bars.length);
+  const limits = panLimits();
+  viewOffset = clamp(Number(view.offset) || 0, limits.min, limits.max);
+  priceZoom = clamp(Number(view.priceZoom) || 1, .45, 7);
+  priceCenterOffset = Number(view.priceCenterOffset) || 0;
 }
 
 function loadPrototypeState() {
@@ -2931,14 +2936,7 @@ function applyProductionContext() {
   activeTimeframeUnit = chartBoot.timeframe;
   paintPeriodFavorites();
   userObjects.forEach(object=>chartCoordinates.projectObject(object,bars,activeTimeframeUnit));
-  const restoredTimeframe = initialPrototypeState.timeframe || chartBoot.timeframe;
-  if (restoredTimeframe !== chartBoot.timeframe && switchProductionTimeframe(restoredTimeframe, false)) {
-    const savedView = initialPrototypeState.view || {};
-    viewCount = clamp(Number(savedView.count) || DEFAULT_VISIBLE_BARS, 18, bars.length);
-    const limits=panLimits();viewOffset=clamp(Number(savedView.offset)||0,limits.min,limits.max);
-    priceZoom = clamp(Number(savedView.priceZoom) || 1, .45, 7);
-    priceCenterOffset = Number(savedView.priceCenterOffset) || 0;
-  }
+  restoreInitialView(initialPrototypeState.timeframe || chartBoot.timeframe);
 }
 
 window.addEventListener('keydown', event => {
@@ -3007,8 +3005,7 @@ const workspaceResize = new ResizeObserver(() => {fitFavoriteToolbar();fitSelect
 workspaceResize.observe(wrap);
 applyProductionContext();
 setChartCursor(preferredChartCursor(),false);
-if(!chartBoot.production && initialPrototypeState.timeframe && initialPrototypeState.timeframe!=='daily')
-  switchProductionTimeframe(initialPrototypeState.timeframe,false);
+if (!chartBoot.production) restoreInitialView(initialPrototypeState.timeframe || 'daily');
 // Start in the requested unit after applyProductionContext restored drawings.
 if(chartBoot.production && chartBoot.startTimeframe && chartBoot.series?.[chartBoot.startTimeframe]?.length)
   switchProductionTimeframe(chartBoot.startTimeframe,false);

@@ -173,5 +173,49 @@ if (process.env.APLUS_BENCHMARK === '1') {
     assert.equal(context.viewOffset, expected);
     assert.ok(lastX() <= midpoint());
   });
+  check('reopening a saved weekly view does not seed the daily view', () => {
+    const daily = bars.slice();
+    const weekly = daily.filter(bar => new Date(bar.date).getUTCDay() === 5);
+    const lastWeek = Date.parse(weekly.at(-1).date);
+    const futureWeeks = Array.from({ length: 48 }, (_, i) =>
+      new Date(lastWeek + (i + 1) * 7 * 86400000).toISOString().slice(0, 10));
+    context.chartCoordinates.configure({ daily: dates, weekly: futureWeeks });
+    const savedView = { count: 96, offset: -32, priceZoom: 1.7, priceCenterOffset: .35 };
+    Object.assign(context, {
+      bars: daily.slice(), bridgeRevision: 7, futureViewsByTimeframe: new Map(),
+      chartBoot: { production: true, name: 'Test', timeframe: 'daily', revision: 7,
+        series: { daily, weekly }, state: { timeframe: 'weekly' } },
+      undoStack: [], redoStack: [], calculateEma: noOp, updateReadout: noOp,
+      updateReferenceReadout: noOp, refreshSeriesTitle: noOp, paintPeriodFavorites: noOp,
+      periodLabel: unit => unit, savePrototypeState: noOp,
+    });
+    element.querySelector = () => element;
+    classList.add = noOp;
+    context.document.body = element;
+    context.document.querySelectorAll = () => [];
+
+    const view = () => ({
+      count: context.viewCount, offset: context.viewOffset,
+      priceZoom: context.priceZoom, priceCenterOffset: context.priceCenterOffset,
+    });
+    Object.assign(context, { viewCount: savedView.count, viewOffset: savedView.offset,
+      priceZoom: savedView.priceZoom, priceCenterOffset: savedView.priceCenterOffset });
+    context.saveViewState();
+    Object.assign(context, { priceZoom: 1, priceCenterOffset: 0 });
+    const initStart = source.indexOf('viewCount = Math.min(DEFAULT_VISIBLE_BARS, bars.length);');
+    const initEnd = source.indexOf('function loadPrototypeState()', initStart);
+    assert.ok(initStart >= 0 && initEnd > initStart);
+    vm.runInContext([
+      extract('applyProductionContext'), extract('switchProductionTimeframe'),
+      'const initialPrototypeState = loadPrototypeState();',
+      source.slice(initStart, initEnd), 'applyProductionContext();',
+    ].join('\n'), context);
+
+    assert.equal(context.activeTimeframeUnit, 'weekly');
+    assert.deepEqual(view(), savedView);
+    assert.equal(context.switchProductionTimeframe('daily'), true);
+    assert.equal(context.activeTimeframeUnit, 'daily');
+    assert.deepEqual(view(), { count: 204, offset: 0, priceZoom: 1, priceCenterOffset: 0 });
+  });
 }
 if (!process.exitCode && process.env.APLUS_BENCHMARK !== '1') console.log(JSON.stringify({ok:true}));
