@@ -3,7 +3,10 @@ window.AplusChartCoordinates = (() => {
   let axisDates = {};
   const extensionCache = new Map();
   const minuteCache = new Map();
-  const configure = dates => { axisDates = dates || {}; extensionCache.clear(); minuteCache.clear(); };
+  let continuous = false;
+  const configure = (dates, uninterrupted = false) => {
+    axisDates = dates || {}; continuous = uninterrupted; extensionCache.clear(); minuteCache.clear();
+  };
   const dayOf = value => String(value || '').slice(0, 10);
   // Intraday units are keyed by minute, not by day: two 5-minute bars on the
   // same session must never collapse to one coordinate.
@@ -32,6 +35,17 @@ window.AplusChartCoordinates = (() => {
     const key = `${timeframe}:${rows.map(row => row.date).join('|')}`;
     if (minuteCache.has(key)) return minuteCache.get(key);
     const size = Number(timeframe.slice(1));
+    if (continuous) {
+      const first = Date.parse(rows[0]?.date), span = size * 60000;
+      const position = date => {
+        const at = Math.floor((Date.parse(date) - first) / span);
+        return Number.isFinite(at) ? at : null;
+      };
+      const result = {before: [], after: [], position, positions: rows.map(row => position(row.date)),
+        limits: {min: 0, max: rows.length - 1}, dateForIndex: () => null};
+      minuteCache.clear(); minuteCache.set(key, result);
+      return result;
+    }
     // m240 is the existing half-day display. Session breaks consume no bars.
     const span = size === 240 ? 120 : size;
     if (!Number.isFinite(span) || span <= 0) throw new Error('分钟周期无效');

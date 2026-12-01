@@ -86,7 +86,7 @@
   function replayFrame(series, unit, cutoff, closeDates = {}) {
     const complete = series[unit] || [];
     const daily = series.daily || [];
-    if (!daily.length || /^m\d+$/.test(unit)) {
+    if (!daily.length || /^m\d+$/.test(unit) || complete[0]?.closeDate) {
       const index = complete.findLastIndex(row => (closeDates[unit]?.[row.date] || row.date) <= cutoff);
       return {rows: structuredClone(complete), index};
     }
@@ -102,8 +102,9 @@
   }
   function nextReplayDate(series, unit, cutoff, closeDates = {}) {
     const daily = series.daily || [];
-    if (!daily.length || /^m\d+$/.test(unit)) return (series[unit] || []).map(row => closeDates[unit]?.[row.date] || row.date)
-      .find(date => date > cutoff) || null;
+    const complete = series[unit] || [];
+    if (!daily.length || /^m\d+$/.test(unit) || complete[0]?.closeDate) return complete.map(row => closeDates[unit]?.[row.date] || row.date)
+      .find(date => date > cutoff && (!complete[0]?.closeDate || Date.parse(date) <= Date.now())) || null;
     const firstDailyPeriod = periodKey(daily[0].date, unit);
     const olderClose = (series[unit] || []).filter(row => periodKey(row.date, unit) < firstDailyPeriod)
       .map(row => closeDates[unit]?.[row.date] || row.date).find(date => date > cutoff);
