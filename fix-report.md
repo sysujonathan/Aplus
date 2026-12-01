@@ -272,3 +272,32 @@ Node 两边各 8 个脚本通过：`workspace_controls`、`switch_regression`、
 基线 `node tests/chart_timeframe_regression.cjs` 通过，覆盖已确认未来日期的跨周期锚定和超界抛错。期望修改后被替换的原断言是第 100 行对日线索引 16 的抛错检查；本轮未替换该断言。① 缩放、② 完整绘图保存重开及撤销重做、③ 回放、④ 切股与分钟、⑤ 视图状态恢复均未做改后验证。生产代码无变更，未做渲染耗时前后对比、真实标的验收或桌面验收。
 
 本地 HEAD 与缓存的 `origin/main` 均为 `1225bb8`。Git 元数据只读，无法更新引用或创建分支；本地 GitHub CLI 的代理连接也被沙箱禁止。本轮无提交、无 PR、无 GitHub CI。
+
+## 2026-12-01 看图区未来空间第三轮交付（Lord 补完验收）
+
+Codex 会话在第三轮执行中因虚拟机替换中断（09:16 CST），改动完整留在工作树；本节由 Lord 在工作树现状上补完验收、耗时对比与交付记录，前两轮核查节未动。
+
+### 轴位生成方式与上限
+
+`chart-coordinates.js` 新增 `futureAxis(last, timeframe)`：已确认日历（verified dates）仍是轴的第一段，日线已确认交易日到 2026-12-31 不变；超出已确认段之后，轴按显示周期步进外推——日线按工作日（周一至周五、每周 5 格）、周线按 7 天、月线按月末——计数上限到 9999 年，实际使用碰不到顶。`bounds()` 的 max 计入 `future.count`，拖拽上限不再由日历尽头决定；分钟轴同口径延伸。未来轴位只是坐标，不进 K 线数据、不参与 EMA20 与策略计算。
+
+### 端点锚定在行情到达后的对位方式
+
+画线端点按日期锚定保存。日期在已确认段内时走原有 rank 表对位；在未来段时由 `futureAxis` 的步进口径算出位置（日线 `offset(day)` 与已确认段连续衔接）。等那一天的真实 K 线到达、该日期进入已确认段后，同一日期改走 rank 表对位到那一天本身——锚的是日期，不是格子序号，所以线落在那一天上。
+
+### 两处定案（Lord 2026-12-01 定，依据已定成功标准）
+
+- 退化通道：跨周期聚合后两锚点落同一 K 线的通道没有可延伸的方向，保持现有两点线段渲染，不伸到右缘；有明确方向的趋势线/射线/通道线设了向右延伸的，伸进空白区画到绘图区右边缘（回归第 4 项实证到 exact plot edge）。
+- 拖拽深度：本轮做到最新 K 线落在左半屏、右侧至少半屏空白；末根 K 线完全拖出左缘（整屏空白）不在本轮，留作后续跟进。
+
+### 五种失败形态逐条
+
+新增回归 `tests/chart_future_pan_regression.cjs`（生产渲染器＋Canvas 桩）5/5 通过：①拖出状态下滚轮缩放保持指针下日期不跳变（wheel zoom retains the date under the pointer in future space）；②未来区拖拽、返回与日期往返一致，视图状态保存后按同一 revision 恢复未来偏移（drag, return and dates beyond the calendar；saveViewState restores the future offset）；③回放不渲染未来 K 线实体、不使用未来 OHLC（replay never renders future bodies or uses future OHLC）；④切周期（daily/weekly/monthly/m5 在同一回归内逐一走拖拽与日期往返）与右延画线到右边缘均通过；⑤深拖偏移下限实证（offset 可达 -163 量级、最新 K 线仍在左半屏内）。另：9 个 Node 图表回归脚本全过；六文件 pytest 工作树 103 通过、4 跳过，基线（origin/main 1225bb8 的 /tmp 对照树）102 通过、4 跳过，差 +1 为新增的未来状态重开断言，无回退。
+
+### 渲染耗时对比（同口径）
+
+用同一回归的 benchmark 模式（APLUS_BENCHMARK=1，合成 720 根日线、Canvas 桩渲染器，9 组×300 帧取中位数）在基线与工作树各跑一遍：偏移 0：基线 1.8344 ms/帧 → 新版 1.4265 ms/帧；偏移 -11：1.7362 → 1.3347；偏移 -163：0.5885 → 0.3793。三个偏移下新版均不慢于基线，无回退。口径说明：这是 Node 桩渲染的 JS 渲染路径计时（正是本次改动触及的部分）；`tests/chart_feedback_probe.py` 需要真实 WebView2 窗口、Linux 虚拟机跑不了，整窗耗时留待真机确认时一并看。
+
+### 交付状态
+
+分支 `lord/chart-future-pan-r2-report`（含前两轮核查报告提交 8cc9419 与本轮代码提交）；与 PR #198（标注开关，同改 prototype-interactions.js）的合并顺序：先合 #198，本分支随后 rebase。Windows 桌面真机手感（拖到半屏空白、画延长线、保存重开、切换周期）待 Vance 更新桌面版后确认。
