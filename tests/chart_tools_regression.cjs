@@ -188,12 +188,34 @@ Object.assign(context,{viewOffset:0,priceCenterOffset:0,panLimits:()=>({min:-12,
 vm.runInContext(extract('panViewFromGesture'),context);
 context.panViewFromGesture({startOffset:5,startPriceCenterOffset:1,startPriceSpan:20,plotHeight:100},20,-10);
 assert.equal(context.viewOffset,7);assert.equal(context.priceCenterOffset,-1);
+context.panViewFromGesture({startOffset:5,startPriceCenterOffset:1,startPriceSpan:20,plotHeight:100,inverted:true},20,-10);
+assert.equal(context.viewOffset,7);assert.equal(context.priceCenterOffset,3);
 // Price-axis wheel zooms around its cursor without changing time density.
 Object.assign(context,{priceZoom:1,priceCenterOffset:0,canvas:{_view:{low:0,high:100}},
   scheduleWorkspaceRender(){},scheduleViewStateSave(){},renderWorkspace(){},savePrototypeState(){}});
 vm.runInContext(extract('zoomPriceAround'),context);
 context.zoomPriceAround(.5,.25,true);
 assert.equal(context.priceZoom,2);assert.equal(context.priceCenterOffset,12.5);
+Object.assign(context,{priceZoom:1,priceCenterOffset:0,canvas:{_view:{low:0,high:100,inverted:true}}});
+context.zoomPriceAround(.5,.25,true);
+assert.equal(context.priceZoom,2);assert.equal(context.priceCenterOffset,-12.5);
+
+const sessionRows = [
+  {date:'2026-11-05 11:30:00'}, {date:'2026-11-05 13:05:00'},
+  {date:'2026-11-06 09:35:00'}, {date:'2026-11-09 09:35:00'}
+];
+const sessionLines = [];
+const scaleContext = vm.createContext({bars:sessionRows, activeTimeframeUnit:'m5', indicatorSettings:{session_breaks:true}});
+vm.runInContext(extract('drawSessionBreaks'),scaleContext);
+const sessionView = {rows:sessionRows.slice(1,3), begin:1, left:0, right:15, width:100,
+  top:10, bottom:20, height:100, xGlobal:index=>10 + index * 10, candleWidth:10};
+const sessionCtx = {save(){},restore(){},beginPath(){},stroke(){},setLineDash(){},
+  moveTo(x,y){sessionLines.push([x,y]);},lineTo(x,y){sessionLines.push([x,y]);}};
+scaleContext.drawSessionBreaks(sessionCtx,sessionView);
+assert.deepEqual(sessionLines,[[25.5,10],[25.5,80]],'omit lunch and dates beyond the visible replay window');
+scaleContext.activeTimeframeUnit='daily';
+scaleContext.drawSessionBreaks(sessionCtx,sessionView);
+assert.equal(sessionLines.length,2,'daily charts do not display intraday session dividers');
 // Undo keeps the settings object identity stable for already-bound controls.
 const indicatorSettingsBeforeRestore=context.indicatorSettings;
 Object.assign(context,{indicatorSettings:{ema:true,magnet:true,temporary:1}});
@@ -486,7 +508,8 @@ Object.assign(context,{wrap:{getBoundingClientRect:()=>({width:1000,height:600})
 context.canvas.getContext=()=>ctx;
 context.baseCanvas={width:0,height:0,getContext:()=>ctx};
 Object.assign(context.indicatorSettings,{ema:true,ema_daily:true,ema_width:1.5,ema_color:'#ff9800',ema_offset:-1});
-vm.runInContext([extract('sizeCanvas'),...['drawHoldingLevels','volumePaneFor','formatBarVolume','storedAlertPeriod','drawVolumePane','drawCloseSeries','logPriceBounds','renderWorkspace'].map(extract)].join('\n'),context);paths=[];
+vm.runInContext(['sizeCanvas','drawHoldingLevels','volumePaneFor','formatBarVolume','storedAlertPeriod','drawVolumePane',
+  'drawCloseSeries','logPriceBounds','priceScaleCoordinates','drawSessionBreaks','renderWorkspace'].map(extract).join('\n'),context);paths=[];
 vm.runInContext('calculateEma();renderWorkspace()',context);
 assert.equal(vm.runInContext('sizeCanvas({width:100,height:50},100,50,1)',context),false,
   'an unchanged backing store must not be reset');
@@ -566,6 +589,21 @@ context.bars=Array.from({length:300},(_,index)=>({date:new Date(Date.UTC(2025,0,
 Object.assign(context,{replayIndex:299,replayActive:false,viewCount:204,viewOffset:0,savePrototypeState(){}});
 vm.runInContext('async '+extract('loadOlderHistoryNearEdge')+'\n'+['zoomAround','panChart','panLimits'].map(extract).join('\n'),context);
 vm.runInContext('calculateEma();renderWorkspace()',context);
+for (const kind of ['linear', 'log']) {
+  context.indicatorSettings.price_scale = kind;
+  vm.runInContext('renderWorkspace()',context);
+  const normal = context.canvas._view;
+  context.indicatorSettings.inverted_scale = true;
+  vm.runInContext('renderWorkspace()',context);
+  const inverted = context.canvas._view;
+  assert.equal(inverted.logarithmic,kind==='log');
+  assert.ok(inverted.y(41)>inverted.y(39),'higher prices move down');
+  assert.ok(Math.abs(inverted.priceAtY(inverted.y(40.125))-40.125)<1e-10);
+  assert.ok(Math.abs(inverted.y(41)+normal.y(41)-2*normal.top-normal.plotHeight)<1e-10);
+  context.indicatorSettings.inverted_scale = false;
+}
+context.indicatorSettings.price_scale = 'linear';
+vm.runInContext('renderWorkspace()',context);
 for(const ratio of [.2,.5,.8]){
   const before=context.canvas._view;
   const anchor=before.begin+(before.left+ratio*before.plotWidth-(before.candleLeft ?? before.left))/before.candleWidth-.5;

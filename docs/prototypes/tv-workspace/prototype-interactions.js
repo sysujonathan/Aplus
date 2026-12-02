@@ -142,7 +142,7 @@ function sizeCanvas(target, width, height, ratio) {
 }
 const indicatorDefaults = {ema:true, ema_length:20, ema_source:'close', ema_offset:0, ema_width:1.5, ema_alpha:1,
   ema_color:'#ff9800', chart_type:'candles', magnet:true, strategy_visible:true, drawings_visible:true,
-  horizontal_grid:true, vertical_grid:true, cursor_mode:'cross',
+  horizontal_grid:true, vertical_grid:true, inverted_scale:false, session_breaks:false, cursor_mode:'cross',
   ema_daily:true, ema_weekly:true, ema_monthly:true, indicators_visible:true,
   lock_drawings:false, hide_scope:'drawings', favorites_visible:true, sidebar_open:false,
   ema_smoothing:'none', ema_smooth_length:14, ema_bb_deviation:2, ema_smooth_color:'#fdd835',
@@ -595,6 +595,46 @@ function logPriceBounds(low, high) {
   return {low:bottom - padding, high:top + padding};
 }
 
+function priceScaleCoordinates(low, high, top, height, inverted, toScale, fromScale) {
+  const start = inverted ? low : high;
+  const distance = inverted ? high - low : low - high;
+  return {
+    y: value => top + (toScale(value) - start) / distance * height,
+    priceAtY: pixel => fromScale(start + (pixel - top) / height * distance)
+  };
+}
+
+function drawSessionBreaks(ctx, view) {
+  if (!indicatorSettings.session_breaks || !/^m\d+$/.test(activeTimeframeUnit)) return;
+  const {rows, begin, left, right, width, top, bottom, height, xGlobal, candleWidth} = view;
+  let previous = bars[begin - 1]?.date?.slice(0, 10);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(70, 113, 195, .75)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  rows.forEach((row, offset) => {
+    const date = row.date?.slice(0, 10);
+    if (date && previous && date !== previous) {
+      const x = Math.round(xGlobal(begin + offset) - candleWidth / 2) + .5;
+      if (x >= left && x <= width - right) {
+        ctx.moveTo(x, top);
+        ctx.lineTo(x, height - bottom);
+      }
+    }
+    previous = date;
+  });
+  ctx.stroke();
+  ctx.restore();
+}
+
+function setChartDisplayOption(key, enabled) {
+  rememberObjects();
+  indicatorSettings[key] = enabled;
+  savePrototypeState();
+  renderWorkspace();
+}
+
 function toggleLogPriceScale() {
   if (!canvas._view) return;
   rememberObjects();
@@ -680,8 +720,9 @@ function renderWorkspace(mode = 'all') {
   const safeCenter = logarithmic ? clamp(center, -700 + span / 2, 700 - span / 2) : center;
   const scaleLow = safeCenter - span / 2, scaleHigh = safeCenter + span / 2;
   const low = fromScale(scaleLow), high = fromScale(scaleHigh);
-  const y = value => logarithmic && value <= 0 ? height : top + (scaleHigh - toScale(value)) / span * plotHeight;
-  const priceAtY = pixel => fromScale(scaleHigh - (pixel - top) / plotHeight * span);
+  const inverted = indicatorSettings.inverted_scale === true;
+  const coordinates = priceScaleCoordinates(scaleLow, scaleHigh, top, plotHeight, inverted, toScale, fromScale);
+  const y = value => logarithmic && value <= 0 ? (inverted ? -height : height) : coordinates.y(value);
   const logButton = document.querySelector('#logPriceScale');
   logButton?.setAttribute?.('aria-pressed', String(logarithmic));
   const futureSpace = Math.max(0, RIGHT_MARGIN_BARS - viewOffset);
@@ -691,7 +732,7 @@ function renderWorkspace(mode = 'all') {
   const candleLeft = left + (visible.begin - exactBegin) * candleWidth;
   const xGlobal = globalIndex => xFor(globalIndex - visible.begin, candleLeft, candleWidth);
   canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal, futureSpace };
-  Object.assign(canvas._view, {logarithmic, toScale, priceAtY, scaleLow, scaleHigh});
+  Object.assign(canvas._view, {logarithmic, inverted, toScale, priceAtY:coordinates.priceAtY, scaleLow, scaleHigh});
   background._view = canvas._view;
   if(foreground)foreground._view = canvas._view;
 
@@ -731,6 +772,7 @@ function renderWorkspace(mode = 'all') {
   });
 
   drawVolumePane(ctx, canvas._view);
+  drawSessionBreaks(ctx, canvas._view);
   ctx.save(); ctx.beginPath(); ctx.rect(left, top, plotWidth, plotHeight); ctx.clip();
   ctx.strokeStyle = indicatorSettings.ema_color;
   ctx.globalAlpha = indicatorSettings.ema_alpha ?? 1;
@@ -1522,7 +1564,8 @@ function zoomAround(factor, ratio, deferred = false, precise = false) {
 function zoomPriceAround(factor, ratio, deferred = false) {
   const view = canvas._view;
   if (!view) return;
-  const cursorRatio = clamp(ratio, 0, 1);
+  const visualRatio = clamp(ratio, 0, 1);
+  const cursorRatio = view.inverted ? 1 - visualRatio : visualRatio;
   const high = view.scaleHigh ?? view.high, low = view.scaleLow ?? view.low;
   const cursorValue = high - cursorRatio * (high - low);
   const nextZoom = clamp(priceZoom / factor, .45, 7);
@@ -1540,7 +1583,8 @@ function panViewFromGesture(state, dx, dy) {
   const candle = Math.max(.01, canvas._view.candleWidth);
   const limits = panLimits();
   viewOffset = clamp(state.startOffset + Math.round(dx / candle), limits.min, limits.max);
-  priceCenterOffset = state.startPriceCenterOffset + dy / Math.max(1, state.plotHeight) * state.startPriceSpan;
+  const direction = state.inverted ? -1 : 1;
+  priceCenterOffset = state.startPriceCenterOffset + direction * dy / Math.max(1, state.plotHeight) * state.startPriceSpan;
 }
 
 function panChart(barDelta, deferred = false) {
@@ -1829,7 +1873,8 @@ canvas.addEventListener('pointerdown', event => {
     } else {
       gesture = { mode: region ? 'select' : 'pan', objectId: region?.id || null, startX: event.clientX, startY: event.clientY,
         startOffset: viewOffset, startPriceCenterOffset: priceCenterOffset,
-        startPriceSpan: (view.scaleHigh ?? view.high)-(view.scaleLow ?? view.low), plotHeight:view.plotHeight, moved: false,
+        startPriceSpan: (view.scaleHigh ?? view.high)-(view.scaleLow ?? view.low), plotHeight:view.plotHeight,
+        inverted:view.inverted, moved:false,
         sampleX:event.clientX, sampleTime:event.timeStamp };
     }
   } else {
@@ -1955,6 +2000,20 @@ function openPlotMenu(event) {
   const view = canvas._view;
   if (!view) return;
   const point = eventPoint(event);
+  if (point.x > view.width - view.right && point.y >= view.top && point.y <= view.top + view.plotHeight) {
+    showPlotMenu(event, [
+      ['反转价格轴', () => setChartDisplayOption('inverted_scale', !view.inverted), view.inverted],
+      ['对数价格轴', toggleLogPriceScale, view.logarithmic]
+    ]);
+    return;
+  }
+  if (point.x >= view.left && point.x <= view.width - view.right &&
+      point.y >= view.height - view.bottom && point.y < view.height - 39) {
+    if (!/^m\d+$/.test(activeTimeframeUnit)) return;
+    const enabled = indicatorSettings.session_breaks === true;
+    showPlotMenu(event, [['交易日分隔线', () => setChartDisplayOption('session_breaks', !enabled), enabled]]);
+    return;
+  }
   if (point.x < view.left || point.x > view.width - view.right ||
       point.y < view.top || point.y > view.top + view.plotHeight) return;
   const objectId = hitObject(point.x, point.y);
@@ -1991,12 +2050,19 @@ function openPlotMenu(event) {
     }
   }
   choices.push(['重置视图', resetChartView]);
+  showPlotMenu(event, choices);
+}
+
+function showPlotMenu(event, choices) {
   const menu = document.querySelector('#plotContextMenu');
   menu.replaceChildren();
-  for (const [label, run] of choices) {
+  for (const [label, run, checked] of choices) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = label;
+    if (typeof checked === 'boolean') {
+      button.setAttribute('aria-pressed', String(checked));
+    }
     button.addEventListener('click', () => { menu.classList.remove('show'); run(); });
     menu.append(button);
   }
@@ -3559,6 +3625,11 @@ window.addEventListener('keydown', event => {
     }
     if(event.altKey&&event.key.toLowerCase()==='g'){event.preventDefault();openGoToDate();return;}
     if(event.altKey&&event.key.toLowerCase()==='l'){event.preventDefault();toggleLogPriceScale();return;}
+    if(event.altKey&&!control&&!event.shiftKey&&!gesture&&event.key.toLowerCase()==='i'){
+      event.preventDefault();
+      if(!event.repeat&&!event.isComposing)setChartDisplayOption('inverted_scale',!indicatorSettings.inverted_scale);
+      return;
+    }
     if(event.altKey&&event.key.toLowerCase()==='r'){event.preventDefault();resetChartView();return;}
     if(event.altKey&&event.key.toLowerCase()==='a'){event.preventDefault();document.querySelector('#openAlert').click();return;}
     if(control&&event.shiftKey&&event.key.toLowerCase()==='s'){event.preventDefault();document.querySelector('#snapshot').click();return;}
