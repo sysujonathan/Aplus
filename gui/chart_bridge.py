@@ -230,7 +230,7 @@ def drawing_from_frontend(value, rows):
         if not value.get("c"):
             raise ValueError("趋势型斐波那契扩展需要第三个锚点")
         points = [a, b, _store_point(value["c"], rows)]
-    elif kind in ("ray", "horizontal", "vertical", "up", "down", "text"):
+    elif kind in ("ray", "horizontal", "vertical", "up", "down", "text", "anchoredVwap"):
         points = [a]
     else:
         points = [a, b]

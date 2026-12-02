@@ -243,7 +243,14 @@ const prefix=mtfDaily.slice(0,3),prefixWeekly=indicators.aggregate(prefix,'weekl
 const blindMtf=indicators.mergeTimeframe(indicators.average(prefixWeekly.map(row=>row.close),2),prefixWeekly,prefix,
   'weekly','daily',mtfCloses,'2026-01-07',false);
 assert.deepEqual(Array.from(blindMtf),[null,null,30]);
-vm.runInContext(['dashPattern','drawUserObject','drawSelectionHandles','arrowMarkerPoints','drawArrowHead','calculateEma','clamp','visibleWindow','objectVisibleAtTimeframe','timeAxisTicks','registerPolygon','fibLevelPrice'].map(extract).join('\n'),context);
+vm.runInContext(['dashPattern','drawUserObject','drawSelectionHandles','arrowMarkerPoints','drawArrowHead','calculateEma','clamp','visibleWindow','objectVisibleAtTimeframe','timeAxisTicks','registerPolygon','fibLevelPrice','anchoredVwapPoints'].map(extract).join('\n'),context);
+const vwapBars = [10,20,15,30,40].map((close,index) =>
+  ({high:close+1,low:close-1,close,volume:[1,9,0,NaN,10][index]}));
+const anchored = context.anchoredVwapPoints(vwapBars,0,vwapBars.length);
+assert.deepEqual(Array.from(anchored,point=>point.value),[10,19,19]);
+assert.ok(Math.abs(anchored[1].deviation-3)<1e-12);
+assert.equal(context.anchoredVwapPoints(vwapBars,1,2)[0].value,20);
+assert.equal(context.anchoredVwapPoints(vwapBars,-1,5).length,0);
 assert.ok(Math.abs(context.fibLevelPrice({a:{value:16},b:{value:81},fibLog:true,fibReverse:true},
   {value:.25}) - 54) < 1e-9);
 const extensionAnchors={a:{value:10}, b:{value:15}, c:{value:12}, fibExtension:true};

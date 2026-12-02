@@ -8,9 +8,10 @@ window.AplusDrawingQuickbar = (() => {
     rectangle:['lineColor','backgroundColor','textColor','width','dash'],
     up:['lineColor','textColor'], down:['lineColor','textColor'],
     arrow:['fillColor','textColor'], path:['lineColor','width','dash'],
-    channel:['lineColor','backgroundColor','textColor','width']
+    channel:['lineColor','backgroundColor','textColor','width'],
+    anchoredVwap:['lineColor','width','dash']
   };
-  const alerts = new Set(['fib','long','ray','horizontal','trend','short','rectangle','channel']);
+  const alerts = new Set(['fib','long','ray','horizontal','trend','short','rectangle','channel','anchoredVwap']);
   function controls(object) {
     // Keep compatibility-only text/ruler objects on their existing minimal bar.
     if(!tools[object.type])return ['lineColor',...(object.type==='text'?[]:['width']),'settings','delete'];
@@ -143,7 +144,7 @@ function syncDrawingQuickbar(object) {
     controls.forEach(control=>{
       const button=document.createElement('button');button.type='button';button.dataset.quickControl=control;
       button.id=({lineColor:'quickColor',fillColor:'quickColor',width:'quickWidth',settings:'quickSettings',delete:'quickDelete',template:'quickTemplate'})[control]||'quick-'+control;
-      const priceAlert = control === 'alert' && ['ray','horizontal','trend','channel','rectangle','fib'].includes(object.type);
+      const priceAlert = control === 'alert' && ['ray','horizontal','trend','channel','rectangle','fib','anchoredVwap'].includes(object.type);
       const unavailable = quickUnavailable.has(control) && !priceAlert;
       const title = priceAlert ? '添加跟随此绘图的收盘提醒' : quickNames[control];
       button.title=unavailable?`${title} · 功能暂未实现`:title;button.setAttribute('aria-label',button.title);
@@ -187,7 +188,7 @@ document.querySelector('#selectedObject').addEventListener('click',event=>{
   const button=event.target.closest('[data-quick-control]');if(!button)return;
   event.stopPropagation();const control=button.dataset.quickControl,object=objectAtSelection();
   if (!object) return;
-  if (control === 'alert' && ['ray','horizontal','trend','channel','rectangle','fib'].includes(object.type)) {
+  if (control === 'alert' && ['ray','horizontal','trend','channel','rectangle','fib','anchoredVwap'].includes(object.type)) {
     if (!canAlertAtDrawing(object)) {
       showToast('当前图表与绘图价格口径必须一致，且处于正常看图模式');
       return;

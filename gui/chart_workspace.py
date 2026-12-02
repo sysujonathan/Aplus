@@ -21,7 +21,8 @@ import pandas as pd
 from PIL import ImageDraw, ImageTk
 
 from workbench.chart_workspace import (
-    History, POINT_COUNTS, TOOLS, aggregate_minutes, create_alert, evaluate_alert, fib_projection_price, identity,
+    History, POINT_COUNTS, TOOLS, aggregate_minutes, anchored_vwap, create_alert, evaluate_alert,
+    fib_projection_price, identity,
     make_drawing, minute_frame, risk_readout, session_counts, validate_document,
 )
 from .chart_renderer import render_chart
@@ -532,6 +533,15 @@ class ChartWorkspaceDialog:
                 y = bottom - (price - low) / (high - low or 1) * (bottom - top)
                 yield ratio, price, x1, x2, y
 
+    def _anchored_vwap_coordinates(self, obj):
+        frame = self._render_frame()
+        anchor = pd.Timestamp(obj['points'][0][0])
+        dates = pd.DatetimeIndex(pd.to_datetime(frame.date))
+        matches = dates.get_indexer([anchor])
+        values = dict(zip(dates, anchored_vwap(frame, matches[0])))
+        return [self._xy((row['date'], value)) for row in self._info.get('candles', [])
+                if math.isfinite(value := values.get(pd.Timestamp(row['date']), math.nan))]
+
     def _draw_object(self, obj, *, selected=False):
         points = [self._xy(point) for point in obj['points']]
         if any(point is None for point in points):
@@ -539,7 +549,12 @@ class ChartWorkspaceDialog:
         tag = ('overlay', 'object', 'obj:'+obj['id'])
         color, width = obj.get('color', '#26b9c5'), int(obj.get('width', 2))
         kind = obj['kind']; x_right = self._info.get('price_x', (0, self.canvas.winfo_width()))[1]
-        if kind == 'fib':
+        if kind == 'anchoredVwap':
+            line = self._anchored_vwap_coordinates(obj)
+            if len(line) > 1:
+                self.canvas.create_line(*[value for point in line for value in point],
+                                        fill=color, width=width, tags=tag)
+        elif kind == 'fib':
             for level, price, x1, x2, y in self._fib_overlay_levels(obj, points):
                 self.canvas.create_line(x1, y, x2, y, fill=color, width=width, tags=tag)
                 self.canvas.create_text(x1+4, y-2, text=f'{level:g} ({price:.3f})',
@@ -1184,7 +1199,11 @@ class ChartWorkspaceDialog:
             if any(p is None for p in pts): continue
             color=obj.get('color','#26b9c5'); width=int(obj.get('width',2)); kind=obj['kind']
             right=self._info.get('price_x',(0,image.width))[1]
-            if kind=='fib':
+            if kind=='anchoredVwap':
+                line = self._anchored_vwap_coordinates(obj)
+                if len(line) > 1:
+                    draw.line(line,fill=color,width=width)
+            elif kind=='fib':
                 for _, _, x1, x2, y in self._fib_overlay_levels(obj, pts):
                     draw.line((x1,y,x2,y),fill=color,width=width)
             elif kind in ('ray', 'horizontal', 'vertical'):
