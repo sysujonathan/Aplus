@@ -422,6 +422,74 @@ def test_drawing_alert_compares_each_close_to_its_own_bounds(tmp_path, kind, con
     assert event is None
 
 
+def test_rectangle_alert_enters_and_exits_across_time_edges():
+    from workbench.chart_workspace import drawing_alert_geometry
+
+    geometry = drawing_alert_geometry(dict(kind='rectangle',
+        points=[['2026-01-07', 12], ['2026-01-08', 10]]))
+    frame = bars(closes=[11, 11, 11, 11, 11])
+    def evaluate(condition, count):
+        alert = create_alert(name='', code='sz.000001', source='baostock', adjustment='前复权',
+            timeframe='daily', target='price', condition=condition, value=12,
+            frame=frame.iloc[:2], drawing_id='box', drawing_geometry=geometry)
+        now = frame.date.iloc[count - 1] + 'T20:00:00+08:00'
+        return evaluate_alert(alert, frame.iloc[:count], now=now)[1]
+    assert evaluate('enter_channel', 3)['bar'] == '2026-01-07'
+    assert evaluate('inside_channel', 4)['bar'] == '2026-01-08'
+    assert evaluate('exit_channel', 5)['bar'] == '2026-01-09'
+    assert evaluate('outside_channel', 5) is None
+    assert evaluate('exit_channel', 4) is None
+
+
+def test_fib_alert_follows_selected_log_levels_and_pauses_when_hidden(tmp_path):
+    from workbench.market import save_dataset
+
+    store = Store(tmp_path)
+    code = 'sz.000001'
+    frame = bars(closes=[45, 53, 55, 56, 90])
+    save_dataset(store, code, frame.iloc[:2], 'baostock', '前复权')
+    clock = ['2026-01-06T20:00:00+08:00']
+    boot = workspace_boot(store, dict(frame=frame, code=code, timeframe='daily',
+        context_kind='watch', record={'source': 'baostock', 'adjustment': '前复权'}))
+    bridge = ChartBridge(store, boot, clock=lambda: clock[0])
+    fib = dict(id='fib1', type='fib', a={'index':0, 'value':16}, b={'index':1, 'value':81},
+        priceBasis='前复权', fibLog=True, fibReverse=True, fibExtend='right',
+        fibLevels=[dict(value=ratio, enabled=enabled) for ratio, enabled in [
+            (0, True), (.25, True), (1, True), (.618, False)]])
+    def save():
+        return bridge.save_state(dict(objects=[fib], timeframe='daily',
+                                      indicators={'price_scale': 'log'}))
+    save()
+    with pytest.raises(ValueError, match='隐藏'):
+        bridge.create_drawing_alert('fib1', 'daily', 'above', '', 'bar_close', None, drawing_levels=[3])
+    with pytest.raises(ValueError, match='不同档位'):
+        bridge.create_drawing_alert('fib1', 'daily', 'enter_channel', '', 'bar_close', None,
+                                    drawing_levels=[1, 1])
+    alert = bridge.create_drawing_alert('fib1', 'daily', 'cross_up', '', 'bar_close', None,
+                                        drawing_levels=[1])['alert']
+    assert alert['drawing_geometry']['ratios'] == [.75]
+    _, event = evaluate_alert(alert, frame.iloc[:3], now='2026-01-07T20:00:00+08:00')
+    assert event and event['price'] == 55
+
+    clock[0] = '2026-01-07T20:00:00+08:00'
+    updated = bridge.update_alert(alert['id'], dict(condition='exit_channel',
+                                                   drawing_levels=[0, 1]))['alerts'][0]
+    assert updated['drawing_levels'] == [0, 1]
+    _, event = evaluate_alert(updated, frame, now='2026-01-09T20:00:00+08:00')
+    assert event and event['price'] == 90
+
+    clock[0] = '2026-01-09T20:00:00+08:00'
+    fib['fibLevels'][1]['value'] = .5
+    changed = save()['alerts'][0]
+    assert changed['drawing_geometry']['ratios'] == [1, .5]
+    assert changed['active_after'] == clock[0]
+    assert evaluate_alert(changed, frame, now=clock[0])[1] is None
+    fib['fibLevels'][1]['enabled'] = False
+    paused = save()['alerts'][0]
+    assert not paused['enabled'] and '隐藏' in paused['status']
+    assert paused['drawing_levels'] == [0, 1]
+
+
 @pytest.mark.parametrize('timeframe', ['weekly', 'monthly'])
 def test_aggregate_view_save_preserves_original_drawing_coordinates(tmp_path, timeframe):
     store = Store(tmp_path)

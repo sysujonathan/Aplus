@@ -528,7 +528,7 @@ class ChartBridge:
 
     def create_price_alert(self, value, condition="cross_up", name="", target="price",
                            timeframe=None, ema_length=20, frequency='bar_close', expires=None,
-                           upper=None, lower=None, bars=1, *, drawing_id=None):
+                           upper=None, lower=None, bars=1, *, drawing_id=None, drawing_levels=None):
         timeframe = str(timeframe or self.boot["timeframe"])
         minute = (timeframe in ('1m', '5m', '15m', '30m', '1h')
                   and not self.boot.get('externalMarket')
@@ -558,7 +558,8 @@ class ChartBridge:
                 drawings = [drawing for drawing in document['drawings']
                             if drawing_visible(drawing, self.boot.get('workspace'))]
                 threshold, geometry = drawing_alert_target(
-                    drawings, drawing_id, adjustment, default_adjustment=self.boot['adjustment'])
+                    drawings, drawing_id, adjustment, default_adjustment=self.boot['adjustment'],
+                    condition=condition, slots=drawing_levels)
                 settings = document['settings']
                 workspace = self.boot.get('workspace')
                 if workspace:
@@ -566,29 +567,33 @@ class ChartBridge:
                     view = settings.get('pane_states', {}).get(pane_key, {})
                 else:
                     view = settings.get('web_state', {})
-                if geometry and view.get('indicators', {}).get('price_scale') == 'log':
+                if (geometry and geometry['kind'] in ('trend', 'channel')
+                        and view.get('indicators', {}).get('price_scale') == 'log'):
                     raise ValueError('趋势线和通道提醒按线性价格计算，请切换至线性价格轴后创建')
             alert = create_alert(
                 name=name, code=self.boot["symbol"], source=source, adjustment=adjustment,
                 timeframe=timeframe, target=target, condition=condition, value=float(threshold), frame=frame,
                 active_after=moment, ema_length=int(ema_length), frequency=frequency,
                 expires=_alert_expiry(expires), upper=upper, lower=lower, bars=bars,
-                drawing_id=drawing_id, drawing_geometry=geometry,
+                drawing_id=drawing_id, drawing_geometry=geometry, drawing_levels=drawing_levels,
             )
             document['alerts'].append(alert)
         result = self._commit(append)
         return {**result, "alert": _native(alert)}
 
-    def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires, session_token=None):
+    def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires,
+                             session_token=None, drawing_levels=None):
         if not isinstance(drawing_id, str) or not drawing_id:
             raise ValueError('请选择需要跟随的绘图')
         return self.create_price_alert(None, condition, name, timeframe=timeframe,
-                                       frequency=frequency, expires=expires, drawing_id=drawing_id)
+                                       frequency=frequency, expires=expires, drawing_id=drawing_id,
+                                       drawing_levels=drawing_levels)
 
     def update_alert(self, alert_id, changes):
         """Edit without replaying historical closes or losing monitor writes."""
         allowed = {'name', 'condition', 'target', 'value', 'ema_length',
-                   'frequency', 'expires', 'enabled', 'timeframe', 'upper', 'lower', 'bars'}
+                   'frequency', 'expires', 'enabled', 'timeframe', 'upper', 'lower', 'bars',
+                   'drawing_levels'}
         if not isinstance(changes, dict) or set(changes) - allowed:
             raise ValueError('提醒设置包含未知字段')
         patch = deepcopy(changes)
@@ -602,7 +607,7 @@ class ChartBridge:
             if current is None:
                 raise ValueError('提醒已不存在，请重新打开对象树')
             semantic = {'condition', 'target', 'value', 'ema_length', 'timeframe',
-                        'upper', 'lower', 'bars'}
+                        'upper', 'lower', 'bars', 'drawing_levels'}
             reseed = any(key in patch and patch[key] != current.get(key) for key in semantic)
             reseed |= patch.get('enabled') is True and not current.get('enabled', True)
             candidate = {**current, **patch}
@@ -612,7 +617,8 @@ class ChartBridge:
                 if reseed:
                     threshold, geometry = drawing_alert_target(
                         document['drawings'], current['drawing_id'], current['adjustment'],
-                        default_adjustment=self.boot['adjustment'])
+                        default_adjustment=self.boot['adjustment'], condition=candidate['condition'],
+                        slots=candidate.get('drawing_levels'))
                     if (geometry or {}).get('kind') != (current.get('drawing_geometry') or {}).get('kind'):
                         raise ValueError('关联绘图类型已变更，请重新创建提醒')
                     candidate['value'] = threshold
@@ -646,7 +652,8 @@ class ChartBridge:
                     expires=candidate.get('expires'), active_after=moment,
                     upper=candidate.get('upper'), lower=candidate.get('lower'),
                     bars=candidate.get('bars', 1), drawing_id=candidate.get('drawing_id'),
-                    drawing_geometry=candidate.get('drawing_geometry'))
+                    drawing_geometry=candidate.get('drawing_geometry'),
+                    drawing_levels=candidate.get('drawing_levels'))
                 for key in ('cursor', 'active_after'):
                     candidate[key] = seeded[key]
             current.clear()
