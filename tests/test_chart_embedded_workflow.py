@@ -432,3 +432,112 @@ def test_concurrent_session_notifications_never_share_a_staging_file(tmp_path, w
     result = json.loads(target.read_text(encoding='utf-8'))
     assert result['token'] in range(40) and result['body'] == 'x'*1000
     assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize('workspace', [None, {'layout': 'layout', 'pane': 'p1'}])
+@pytest.mark.parametrize('first_switch_has_legacy_value', [False, True])
+def test_strategy_visibility_keeps_current_pane_preference_across_symbols(
+        tmp_path, workspace, first_switch_has_legacy_value):
+    from gui.background_status import display_store
+
+    store, frame, _ = setup(tmp_path)
+
+    def boot(code, pane=workspace):
+        return workspace_boot(store, dict(
+            frame=frame, record={'source': 'test', 'adjustment': 'qfq'},
+            code=code, timeframe='daily', workspace=pane,
+        ))
+
+    first, fresh, opposite, legacy_off = [boot(f'sz.00000{i}') for i in range(1, 5)]
+    for target, visible, length in ((opposite, True, 33), (legacy_off, False, 44)):
+        document = store.chart_document(target['identity'])
+        state = {'indicators': {'strategy_visible': visible, 'ema_length': length}}
+        if workspace:
+            document['settings']['pane_states'] = {'layout:p1': state}
+        else:
+            document['settings']['web_state'] = state
+        store.save_chart_document(target['identity'], document, document['revision'])
+
+    session = ChartSessionBridge(store, first, lambda _: None)
+    session.save_state({'indicators': {'strategy_visible': False, 'ema_length': 13}}, 0)
+    reopened = Store(tmp_path)
+    assert boot(first['symbol'])['state']['indicators']['strategy_visible'] is False
+    assert ChartSessionBridge(reopened, first, lambda _: None).bootstrap()['state']['indicators'] == {
+        'strategy_visible': False, 'ema_length': 13,
+    }
+
+    def activate(target, token):
+        session.pending = {'token': token, 'boot': target}
+        assert session.activate_context() == {'token': token}
+        return session.bootstrap()['state']['indicators']
+
+    switches = [(fresh, {'strategy_visible': False}),
+                (opposite, {'strategy_visible': False, 'ema_length': 33})]
+    if first_switch_has_legacy_value:
+        switches.reverse()
+    for token, (target, expected) in enumerate(switches, 1):
+        assert activate(target, token) == expected
+    if workspace:
+        other = boot(opposite['symbol'], {'layout': 'layout', 'pane': 'p2'})
+        assert other['state']['indicators'].get('strategy_visible', True) is True
+
+    revision = session.bootstrap()['revision']
+    indicators = session.bootstrap()['state']['indicators']
+    session.save_state({'indicators': {**indicators, 'strategy_visible': True}}, revision, 2)
+    assert activate(legacy_off, 3) == {'strategy_visible': True, 'ema_length': 44}
+    assert activate(first, 4) == {'strategy_visible': True, 'ema_length': 13}
+    assert ChartSessionBridge(Store(tmp_path), fresh, lambda _: None).bootstrap()['state']['indicators'] == {
+        'strategy_visible': True,
+    }
+    assert ChartSessionBridge(display_store(store), legacy_off, lambda _: None).bootstrap()['state']['indicators'] == {
+        'strategy_visible': True, 'ema_length': 44,
+    }
+
+
+def test_copy_layout_reopens_with_each_panes_saved_indicators(tmp_path, monkeypatch):
+    from workbench.workspace_layouts import new_layout
+
+    store, frame, _ = setup(tmp_path)
+    source, target = new_layout('原布局', 2, 2), new_layout('复制布局', 2, 2)
+
+    def boot(store, layout, pane):
+        return workspace_boot(store, dict(
+            frame=frame, record={'source': 'test', 'adjustment': 'qfq'},
+            code='sz.000001', timeframe='daily', workspace={'layout': layout['id'], 'pane': pane},
+        ))
+
+    expected = [
+        {'strategy_visible': False, 'ema_length': 33},
+        {'strategy_visible': True, 'ema_length': 44},
+    ]
+    for pane, indicators in enumerate(expected):
+        original = boot(store, source, str(pane))
+        ChartBridge(store, original).save_state({'indicators': indicators}, original['revision'])
+        assert boot(store, source, str(pane))['state']['indicators'] == indicators
+
+    store.save_ui_preferences('chart_layouts', {'layouts': [source], 'active': source['id']}, 0)
+    data = {'layouts': [source, target], 'active': target['id']}
+    copy = (source['id'], target['id'], [original['identity']])
+    write = store.execute
+
+    def interrupt(sql, args=()):
+        if args and args[0] == 'ui:chart_layouts':
+            raise OSError('模拟设置保存失败')
+        return write(sql, args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, 'execute', interrupt)
+        with pytest.raises(OSError, match='模拟设置保存失败'):
+            store.save_ui_preferences('chart_layouts', data, 1, layout_copy=copy)
+    assert store.load_ui_preferences('chart_layouts')['data']['active'] == source['id']
+    assert boot(store, target, '0')['state']['indicators'] == {}
+
+    store.save_ui_preferences('chart_layouts', data, 1, layout_copy=copy)
+    reopened = Store(tmp_path)
+    assert reopened.load_ui_preferences('chart_layouts')['data']['active'] == target['id']
+    for pane, indicators in enumerate(expected):
+        actual = boot(reopened, target, str(pane))['state']['indicators']
+        assert actual['ema_length'] == indicators['ema_length']
+        assert actual.get('strategy_visible', True) is indicators['strategy_visible']
+        assert actual == indicators
+    assert boot(reopened, target, '2')['state']['indicators'] == {}

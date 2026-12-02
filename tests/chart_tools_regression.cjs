@@ -501,6 +501,84 @@ assert.equal(closeLine.points.length,2,'line view must show only the two exposed
 assert.ok(closeLine.points.every(point=>point[1]>=context.canvas._view.top),
   'a hidden future close cannot enter the displayed line');
 context.indicatorSettings.chart_type='candles';
+// Use the production bindings and renderer with a synthetic daily setup.
+{
+  const html=fs.readFileSync(path.join(__dirname,'../docs/prototypes/tv-workspace/index.html'),'utf8');
+  assert.match(html,/<button[^>]+id="strategyVisibility"[^>]+role="switch"[^>]*>.*策略标注<\/button><span class="session">D/);
+  const nodes=new Map();
+  const control=selector=>{
+    if(!nodes.has(selector))nodes.set(selector,{
+      attrs:{},style:{},classList:{toggle(){},remove(){}},handlers:{},
+      addEventListener(type,handler){this.handlers[type]=handler;},
+      setAttribute(name,value){this.attrs[name]=value;},
+    });
+    return nodes.get(selector);
+  };
+  const toggle=control('#strategyVisibility'),eye=control('[data-hide-scope="strategy"]');
+  const tree=control('.object-tree'),checkbox=control('strategy tree checkbox');
+  eye.dataset={hideScope:'strategy'};
+  tree.querySelectorAll=selector=>selector==='[data-layer]'
+    ? [{dataset:{layer:'strategy_visible'},querySelector:()=>checkbox}] : [];
+  const ui={querySelector:control,querySelectorAll:()=>[eye],addEventListener(){}};
+  const layerCalls=[];
+  const visibility=vm.createContext({
+    ...context,document:ui,indicatorSettings:{...context.indicatorSettings,hide_scope:'drawings',strategy_visible:false},
+    chartBoot:{production:true,timeframe:'daily',
+      evidence:{bo_date:'2026-10-12',bo_high:41,h1_date:'2026-10-13',h1_high:42,
+        h2_setup_date:'2026-10-13',gap_top:40,gap_floor:39,plan_kind:'gap-h2-next-session'},
+      strategyEvidence:{planLevels:[{label:'Entry',value:41,color:'#abc',dash:[],availableDate:'2026-10-13'}]},
+      holdingLevels:[{price:39,label:'持仓成本'}]},
+    replayActive:false,replayIndex:1,viewCount:2,bars:context.bars.slice(0,2),
+    chartAlerts:[{id:'alert',target:'price',timeframe:'daily',name:'提醒',value:40}],
+    userObjects:[{id:'drawing',type:'trend',name:'绘图',createdAtIndex:0}],rememberObjects(){},savePrototypeState(){},
+    drawUserObject(){layerCalls.push('drawing');},callout(_ctx,label){layerCalls.push(label);},
+    priceTag(_ctx,_tag,_y,_color,_width,_right,subtitle){layerCalls.push(subtitle);},
+  });
+  visibility.canvas={getContext:()=>ctx};visibility.baseCanvas={getContext:()=>ctx};
+  const firstBinding=source.indexOf("document.querySelector('#strategyVisibility').addEventListener");
+  assert.ok(firstBinding>=0);
+  const lastBinding=source.indexOf("document.addEventListener('click'",firstBinding);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../docs/prototypes/tv-workspace/drawing-settings.js'),'utf8'),visibility);
+  vm.runInContext(['drawStrategyEvidence','drawHoldingLevels','drawingVisibleInWorkspace','visibleWindow','renderWorkspace','toggleChartVisibility',
+    'syncWorkspaceControls','updateObjectTree'].map(extract).join('\n')+'\n'+source.slice(firstBinding,lastBinding),visibility);
+  function verifyControls(visible){
+    assert.equal(toggle.attrs['aria-checked'],String(visible));
+    assert.equal(eye.attrs['aria-pressed'],String(visible));
+    assert.equal(/data-layer="strategy_visible"><input type="checkbox" checked/.test(tree.innerHTML),visible);
+  }
+  const evidenceLabels=['BO','H1','Gap Floor','Gap'];
+  function verifyRender(visible){
+    for(const label of evidenceLabels)assert.equal(layerCalls.includes(label),visible,label);
+    assert.equal(rectangles.length>0,visible,'gap box');
+    assert.equal(paths.some(path=>path.color==='#abc'),visible,'strategy plan line');
+    assert.equal(layerCalls.includes('Entry'),visible,'strategy price tag');
+    assert.ok(paths.some(path=>path.color==='#f5f5f5'),'candles remain');
+    assert.ok(layerCalls.includes('drawing'));
+  }
+  function reset(){layerCalls.length=0;paths=[];labels=[];rectangles=[];}
+  vm.runInContext('syncWorkspaceControls();updateObjectTree()',visibility);
+  verifyControls(false);
+  reset();toggle.handlers.click();verifyControls(true);verifyRender(true);
+  assert.equal(visibility.indicatorSettings.hide_scope,'drawings');
+  reset();eye.handlers.click();verifyControls(false);verifyRender(false);
+  assert.equal(paths.filter(path=>path.color==='#ff9800').length,2,'EMA and alert lines remain');
+  assert.ok(labels.some(label=>label.includes('提醒')),'alert remains');
+  assert.ok(layerCalls.includes('持仓成本'),'holding price tag remains');
+  reset();checkbox.handlers.change({target:{checked:true}});verifyControls(true);verifyRender(true);
+  reset();toggle.handlers.click();verifyControls(false);
+  for(const unit of ['weekly','monthly','daily','m1']){
+    reset();visibility.activeTimeframeUnit=unit;visibility.renderWorkspace();verifyRender(false);
+  }
+  reset();toggle.handlers.click();verifyControls(true);verifyRender(false);
+  reset();toggle.handlers.click();verifyControls(false);verifyRender(false);
+  reset();toggle.handlers.click();verifyControls(true);verifyRender(false);
+  visibility.activeTimeframeUnit='daily';
+  visibility.replayActive=true;visibility.replayIndex=0;visibility.replayCutoffDate='2026-10-12';
+  reset();visibility.renderWorkspace();verifyRender(false);
+  visibility.replayIndex=1;visibility.replayCutoffDate='2026-10-13';
+  reset();visibility.renderWorkspace();verifyRender(true);
+  reset();toggle.handlers.click();verifyControls(false);verifyRender(false);
+}
 const axisContext=vm.createContext({Math,Number,String,viewCount:40,RIGHT_MARGIN_BARS:12,
   activeTimeframeUnit:'daily',bars:[],chartCoordinates:context.chartCoordinates});
 axisContext.bars=Array.from({length:240},(_,i)=>({date:new Date(Date.UTC(2022,0,3+i)).toISOString().slice(0,10)}));

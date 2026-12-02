@@ -1967,6 +1967,10 @@ function updateObjectTree() {
   });
   tree.querySelectorAll('[data-layer]').forEach(label => {
     label.querySelector('input').addEventListener('change', event => {
+      if (label.dataset.layer === 'strategy_visible') {
+        toggleChartVisibility('strategy', false);
+        return;
+      }
       rememberObjects(); indicatorSettings[label.dataset.layer] = event.target.checked;
       savePrototypeState(); renderWorkspace();
     });
@@ -2466,8 +2470,9 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
 });
 
 function escapeChartHtml(value) { return String(value).replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[character]); }
-function toggleChartVisibility(scope = indicatorSettings.hide_scope) {
-  rememberObjects(); indicatorSettings.hide_scope = scope;
+function toggleChartVisibility(scope = indicatorSettings.hide_scope, rememberScope = true) {
+  rememberObjects();
+  if (rememberScope) indicatorSettings.hide_scope = scope;
   const keys = scope === 'all' ? ['drawings_visible','indicators_visible','strategy_visible']
     : [({drawings:'drawings_visible',indicators:'indicators_visible',strategy:'strategy_visible'})[scope]];
   const show = keys.some(key => indicatorSettings[key] === false);
@@ -2476,6 +2481,9 @@ function toggleChartVisibility(scope = indicatorSettings.hide_scope) {
   syncWorkspaceControls(); savePrototypeState(); updateObjectTree(); renderWorkspace();
 }
 function syncWorkspaceControls() {
+  const strategyVisible = String(indicatorSettings.strategy_visible !== false);
+  document.querySelector('#strategyVisibility').setAttribute('aria-checked', strategyVisible);
+  document.querySelector('[data-hide-scope="strategy"]').setAttribute('aria-pressed', strategyVisible);
   const locked = Boolean(indicatorSettings.lock_drawings);
   const lock = document.querySelector('[data-tool="lock"]');
   lock.classList.toggle('active', locked);lock.setAttribute('aria-pressed', String(locked));
@@ -2484,6 +2492,7 @@ function syncWorkspaceControls() {
     (indicatorSettings.hide_scope === 'all' && !drawingsVisible && indicatorSettings.indicators_visible === false && indicatorSettings.strategy_visible === false));
   document.querySelector('#favoriteTools').hidden = indicatorSettings.favorites_visible === false;
 }
+document.querySelector('#strategyVisibility').addEventListener('click', () => toggleChartVisibility('strategy', false));
 document.querySelector('#toggleDrawings').addEventListener('click', () => toggleChartVisibility());
 document.querySelector('#visibilityMenuButton').addEventListener('click', event => {
   event.stopPropagation(); const menu = document.querySelector('#visibilityMenu');
