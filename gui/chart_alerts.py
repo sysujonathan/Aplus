@@ -63,7 +63,7 @@ def load_alert_frame(store, chart_identity, alert, now):
 
 
 class ChartAlertMonitor:
-    """Checks local immutable snapshots while A++ is open; never sends messages."""
+    """Evaluate alerts from verified data and schedule the desktop notification."""
     def __init__(self, root, store, interval_ms=60_000, *, clock=None):
         self.root, self.store, self.interval_ms = root, store, int(interval_ms)
         self.after_id = None
@@ -78,33 +78,7 @@ class ChartAlertMonitor:
         self.after_id = None
         events = []
         try:
-            for row in self.store.rows("SELECT key,value FROM meta WHERE key LIKE 'chart_workspace:%'"):
-                key, doc = row['key'], validate_document(json.loads(row['value']))
-                if key.split(':',1)[1] in getattr(self.root, '_active_chart_workspaces', set()):
-                    continue
-                revised = deepcopy(doc)
-                frames = {}
-                document_events = []
-                now = self.clock()
-                for index, alert in enumerate(doc['alerts']):
-                    alert = refresh_drawing_alert(alert, doc['drawings'], now)
-                    revised['alerts'][index] = alert
-                    if not alert.get('enabled', True):
-                        continue
-                    signature = (alert['code'], alert['source'], alert['adjustment'], alert['timeframe'])
-                    if signature not in frames:
-                        frames[signature] = self._frame(key.split(':',1)[1], alert)
-                    frame = frames[signature]
-                    if frame is None or len(frame) < 2:
-                        continue
-                    revised['alerts'][index], event = evaluate_alert(
-                        alert, frame, now=now)
-                    if event:
-                        document_events.append(event)
-                if revised['alerts'] != doc['alerts']:
-                    try: self.store.save_chart_document(key.split(':',1)[1], revised, doc['revision'])
-                    except ValueError: pass  # an open workspace owns the newer revision
-                    else: events.extend(document_events)
+            events.extend(self.check())
             self.last_error = None
         except Exception as exc:
             error = str(exc)
@@ -120,6 +94,41 @@ class ChartAlertMonitor:
             self.root.bell()
         if self.root.winfo_exists():
             self.after_id = self.root.after(self.interval_ms, self.poll)
+
+    def documents(self):
+        active = getattr(self.root, '_active_chart_workspaces', set())
+        for row in self.store.rows("SELECT key,value FROM meta WHERE key LIKE 'chart_workspace:%'"):
+            identity = row['key'].split(':',1)[1]
+            if identity not in active:
+                yield identity, validate_document(json.loads(row['value']))
+
+    def check(self, documents=None):
+        """Yield events only after atomically claiming their document revision."""
+        for identity, doc in self.documents() if documents is None else documents:
+            revised = deepcopy(doc)
+            frames = {}
+            document_events = []
+            now = self.clock()
+            for index, alert in enumerate(doc['alerts']):
+                alert = refresh_drawing_alert(alert, doc['drawings'], now)
+                revised['alerts'][index] = alert
+                if not alert.get('enabled', True):
+                    continue
+                signature = (alert['code'], alert['source'], alert['adjustment'], alert['timeframe'])
+                if signature not in frames:
+                    frames[signature] = self._frame(identity, alert)
+                frame = frames[signature]
+                if frame is None or len(frame) < 2:
+                    continue
+                revised['alerts'][index], event = evaluate_alert(alert, frame, now=now)
+                if event:
+                    document_events.append(event)
+            if revised['alerts'] != doc['alerts']:
+                try:
+                    self.store.save_chart_document(identity, revised, doc['revision'])
+                except ValueError:
+                    continue  # Another observer owns the newer revision.
+                yield from document_events
 
     def _frame(self, chart_identity, alert):
         return load_alert_frame(self.store, chart_identity, alert, self.clock())
