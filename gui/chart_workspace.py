@@ -31,7 +31,7 @@ from .workspace_icons import control_icon
 from .theme import ACCENT, APP_BG, BORDER, CHART_BG, CONTROL_BG, MUTED, PANEL_BG, TEXT
 
 
-DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围'}
+DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围', 'anchoredVwap': '锚定 VWAP'}
 MINUTE_UNITS = {'1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'm60'}
 TF_LABELS = [('1m', '1分'), ('5m', '5分'), ('15m', '15分'), ('30m', '30分'), ('1h', '1小时'),
              ('daily', '日'), ('weekly', '周'), ('monthly', '月')]
