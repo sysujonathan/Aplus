@@ -983,8 +983,9 @@ function drawUserObject(ctx, view, object, draft = false) {
     registerSegment(object.id,ax,ay,bx,by);
   } else if (['trend', 'arrow', 'ruler'].includes(object.type)) {
     const slope = (by-ay)/((bx-ax)||1);
-    const startX = object.type==='trend' && object.extendLeft ? left : ax;
-    const endX = object.type==='trend' && object.extendRight ? plotRight : bx;
+    const trend = object.type==='trend';
+    const startX = trend ? (object.extendLeft ? left : Math.min(ax,bx)) : ax;
+    const endX = trend ? (object.extendRight ? plotRight : Math.max(ax,bx)) : bx;
     const startY=ay+slope*(startX-ax), endY=ay+slope*(endX-ax);
     ctx.beginPath(); ctx.moveTo(startX,startY); ctx.lineTo(endX,endY); ctx.stroke();
     if(['trend','arrow'].includes(object.type))drawTrendDetails(ctx,object,ax,ay,bx,by,selectedObjectNow);
@@ -1084,8 +1085,8 @@ function drawUserObject(ctx, view, object, draft = false) {
       ctx.beginPath();ctx.moveTo(ax,ay);ctx.lineTo(bx,by);ctx.stroke();
       registerSegment(object.id,ax,ay,bx,by);
     }else{
-    const startIndex=object.extendLeft?view.begin:object.a.index;
-    const endIndex=object.extendRight?view.end+view.futureSpace:b.index;
+    const startIndex=object.extendLeft?view.begin:Math.min(object.a.index,b.index);
+    const endIndex=object.extendRight?view.end+view.futureSpace:Math.max(object.a.index,b.index);
     const cx1=xGlobal(startIndex),cx2=xGlobal(endIndex);
     const at=index=>object.a.value+slope*(index-object.a.index);
     if(object.fill !== false){ctx.save();ctx.globalAlpha=(object.backgroundAlpha??.1)*(object.alpha??1);ctx.fillStyle=object.backgroundColor||object.color;
@@ -1802,17 +1803,27 @@ canvas.addEventListener('pointercancel', cancelChartGesture);
 function canAlertAtDrawing(object) {
   if (replayActive || !chartBoot.production || chartBoot.externalMarket) return false;
   if (!object) return true;
+  if (!['horizontal','ray','trend','channel'].includes(object.type)) return false;
   const basis = /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment;
   const normalize = value => String(value || '').replace(/\s/g, '');
   return normalize(object.priceBasis || chartBoot.adjustment) === normalize(basis);
 }
 
-function openAlertAtPrice(price, drawingId = null) {
+function openAlertAtPrice(price) {
   document.querySelector('#alertPrice').value = chartPrice(price);
   document.querySelector('#alertTarget').value = 'price';
   document.querySelector('#alertCondition').value = 'cross';
   document.querySelector('#alertName').value = `${chartBoot.displaySymbol || chartBoot.symbol} 穿越 ${chartPrice(price)}`;
-  window.openAlertEditor(null, drawingId);
+  window.openAlertEditor(null);
+}
+
+function openAlertForDrawing(object) {
+  if (['trend','channel'].includes(object.type) && indicatorSettings.price_scale === 'log') {
+    showToast('请切换至线性价格轴后创建绘图提醒');
+    return;
+  }
+  document.querySelector('#alertTarget').value = 'price';
+  window.openAlertEditor(null, object.id);
 }
 
 function openPlotMenu(event) {
@@ -1827,10 +1838,9 @@ function openPlotMenu(event) {
   const choices = [];
   if (Number.isFinite(price) && price > 0) {
     const level = ['horizontal','ray'].includes(object?.type) ? object : null;
-    if (canAlertAtDrawing(level)) {
+    if (canAlertAtDrawing()) {
       const alertPrice = level?.a.value ?? price;
       choices.push([`在 ${chartPrice(alertPrice)} 添加价格提醒`, () => openAlertAtPrice(alertPrice)]);
-      if (level) choices.push(['添加跟随此线的提醒', () => openAlertAtPrice(alertPrice, level.id)]);
     }
     choices.push([`在 ${chartPrice(price)} 画水平线`, () => {
       startTool('horizontal');
@@ -1838,6 +1848,9 @@ function openPlotMenu(event) {
     }]);
   }
   if (object) {
+    if (canAlertAtDrawing(object)) {
+      choices.push(['添加跟随此绘图的收盘提醒', () => openAlertForDrawing(object)]);
+    }
     const select = () => selectObject(object.id, point.x, point.y);
     choices.push(['绘图设置', () => { select(); openObjectSettings(); }]);
     choices.push([object.locked ? '解锁绘图' : '锁定绘图', () => {
@@ -2831,11 +2844,12 @@ function syncAlertConditionFields() {
   const condition=document.querySelector('#alertCondition').value;
   const kind=['enter_channel','exit_channel','inside_channel','outside_channel'].includes(condition)?'channel':
     ['rise','fall','rise_pct','fall_pct'].includes(condition)?'movement':'level';
-  document.querySelector('#alertChannelFields').hidden=kind!=='channel';
+  const linked=typeof editingAlertDrawingId!=='undefined'&&Boolean(editingAlertDrawingId);
+  document.querySelector('#alertChannelFields').hidden=linked||kind!=='channel';
   document.querySelector('#alertMovementFields').hidden=kind!=='movement';
-  document.querySelector('#alertValueField').hidden=kind==='channel';
+  document.querySelector('#alertValueField').hidden=linked||kind==='channel';
   document.querySelector('#alertValueTitle').textContent=condition.endsWith('_pct')?'幅度（%）':kind==='movement'?'幅度':'价格';
-  document.querySelector('#alertPrice').disabled=(typeof editingAlertDrawingId!=='undefined'&&Boolean(editingAlertDrawingId)) ||
+  document.querySelector('#alertPrice').disabled=linked ||
     (kind==='level'&&document.querySelector('#alertTarget').value==='ema');
 }
 document.querySelector('#alertCondition').addEventListener('change',syncAlertConditionFields);
@@ -2847,11 +2861,11 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
     ['rise','fall','rise_pct','fall_pct'].includes(condition)?'movement':'level';
   const upper=Number(document.querySelector('#alertUpper').value),lower=Number(document.querySelector('#alertLower').value);
   const lookback=Number(document.querySelector('#alertBars').value);
-  if (kind!=='channel'&&(!Number.isFinite(value)||value<=0)) { showToast('请输入有效提醒数值'); return; }
-  if (kind==='channel'&&(!Number.isFinite(upper)||!Number.isFinite(lower)||lower<=0||upper<=lower)) { showToast('上轨必须高于下轨，且都大于零'); return; }
+  const drawingId = typeof editingAlertDrawingId === 'undefined' ? null : editingAlertDrawingId;
+  if (!drawingId&&kind!=='channel'&&(!Number.isFinite(value)||value<=0)) { showToast('请输入有效提醒数值'); return; }
+  if (!drawingId&&kind==='channel'&&(!Number.isFinite(upper)||!Number.isFinite(lower)||lower<=0||upper<=lower)) { showToast('上轨必须高于下轨，且都大于零'); return; }
   if (kind==='movement'&&(!Number.isInteger(lookback)||lookback<1||lookback>500)) { showToast('回看K线数量必须为 1～500'); return; }
   try {
-    const drawingId = typeof editingAlertDrawingId === 'undefined' ? null : editingAlertDrawingId;
     if (typeof editingAlertId !== 'undefined' && editingAlertId) {
       const patch = {
         name, value, condition,
@@ -2861,7 +2875,7 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
         frequency:document.querySelector('#alertFrequency').value,
         upper, lower, bars:lookback,
         expires:document.querySelector('#alertExpires').value || null};
-      if (drawingId) for (const key of ['value','target','timeframe']) delete patch[key];
+      if (drawingId) for (const key of ['value','target','timeframe','upper','lower','bars']) delete patch[key];
       await window.writeAlertChange('update_alert', editingAlertId, patch);
       editingAlertId = null; closeWorkspaceModal(); showToast('提醒设置已保存'); return;
     }

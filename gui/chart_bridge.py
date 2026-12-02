@@ -9,7 +9,7 @@ import threading
 
 import pandas as pd
 
-from workbench.chart_workspace import (create_alert, drawing_alert_level, identity,
+from workbench.chart_workspace import (create_alert, drawing_alert_target, identity,
                                        refresh_document_drawing_alerts, validate_document)
 from workbench.workspace_layouts import DEFAULT_PERIOD_FAVORITES, load_period_favorites, save_period_favorite
 
@@ -553,27 +553,35 @@ class ChartBridge:
         alert = None
         def append(document):
             nonlocal alert
-            threshold = value
+            threshold, geometry = value, None
             if drawing_id:
                 drawings = [drawing for drawing in document['drawings']
                             if drawing_visible(drawing, self.boot.get('workspace'))]
-                threshold = drawing_alert_level(drawings, drawing_id, adjustment,
-                                                default_adjustment=self.boot['adjustment'])
+                threshold, geometry = drawing_alert_target(
+                    drawings, drawing_id, adjustment, default_adjustment=self.boot['adjustment'])
+                settings = document['settings']
+                workspace = self.boot.get('workspace')
+                if workspace:
+                    pane_key = workspace['layout'] + ':' + workspace['pane']
+                    view = settings.get('pane_states', {}).get(pane_key, {})
+                else:
+                    view = settings.get('web_state', {})
+                if geometry and view.get('indicators', {}).get('price_scale') == 'log':
+                    raise ValueError('趋势线和通道提醒按线性价格计算，请切换至线性价格轴后创建')
             alert = create_alert(
                 name=name, code=self.boot["symbol"], source=source, adjustment=adjustment,
                 timeframe=timeframe, target=target, condition=condition, value=float(threshold), frame=frame,
                 active_after=moment, ema_length=int(ema_length), frequency=frequency,
                 expires=_alert_expiry(expires), upper=upper, lower=lower, bars=bars,
+                drawing_id=drawing_id, drawing_geometry=geometry,
             )
-            if drawing_id:
-                alert['drawing_id'] = drawing_id
             document['alerts'].append(alert)
         result = self._commit(append)
         return {**result, "alert": _native(alert)}
 
     def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires, session_token=None):
         if not isinstance(drawing_id, str) or not drawing_id:
-            raise ValueError('请选择需要跟随的水平绘图')
+            raise ValueError('请选择需要跟随的绘图')
         return self.create_price_alert(None, condition, name, timeframe=timeframe,
                                        frequency=frequency, expires=expires, drawing_id=drawing_id)
 
@@ -602,9 +610,14 @@ class ChartBridge:
                 if any(candidate[key] != current[key] for key in ('timeframe','target','value')):
                     raise ValueError('请移动绘图调整触发价，或在其他周期创建新提醒')
                 if reseed:
-                    candidate['value'] = drawing_alert_level(
+                    threshold, geometry = drawing_alert_target(
                         document['drawings'], current['drawing_id'], current['adjustment'],
                         default_adjustment=self.boot['adjustment'])
+                    if (geometry or {}).get('kind') != (current.get('drawing_geometry') or {}).get('kind'):
+                        raise ValueError('关联绘图类型已变更，请重新创建提醒')
+                    candidate['value'] = threshold
+                    if geometry is not None:
+                        candidate['drawing_geometry'] = geometry
             if 'timeframe' in patch and patch['timeframe'] != current['timeframe']:
                 if patch['timeframe'] in ('1m', '5m', '15m', '30m', '1h'):
                     candidate.update(source='腾讯分钟行情', adjustment='不复权')
@@ -613,7 +626,7 @@ class ChartBridge:
             channel = candidate['condition'] in (
                 'enter_channel', 'exit_channel', 'inside_channel', 'outside_channel')
             movement = candidate['condition'] in ('rise', 'fall', 'rise_pct', 'fall_pct')
-            if not channel:
+            if not channel or candidate.get('drawing_geometry'):
                 candidate.pop('upper', None)
                 candidate.pop('lower', None)
             if not movement:
@@ -632,7 +645,8 @@ class ChartBridge:
                     ema_length=int(candidate['ema_length']), frequency=candidate['frequency'],
                     expires=candidate.get('expires'), active_after=moment,
                     upper=candidate.get('upper'), lower=candidate.get('lower'),
-                    bars=candidate.get('bars', 1))
+                    bars=candidate.get('bars', 1), drawing_id=candidate.get('drawing_id'),
+                    drawing_geometry=candidate.get('drawing_geometry'))
                 for key in ('cursor', 'active_after'):
                     candidate[key] = seeded[key]
             current.clear()

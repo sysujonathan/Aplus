@@ -143,9 +143,9 @@ function syncDrawingQuickbar(object) {
     controls.forEach(control=>{
       const button=document.createElement('button');button.type='button';button.dataset.quickControl=control;
       button.id=({lineColor:'quickColor',fillColor:'quickColor',width:'quickWidth',settings:'quickSettings',delete:'quickDelete',template:'quickTemplate'})[control]||'quick-'+control;
-      const priceAlert = control === 'alert' && ['ray','horizontal'].includes(object.type);
+      const priceAlert = control === 'alert' && ['ray','horizontal','trend','channel'].includes(object.type);
       const unavailable = quickUnavailable.has(control) && !priceAlert;
-      const title = priceAlert ? '添加跟随此线的收盘提醒' : quickNames[control];
+      const title = priceAlert ? '添加跟随此绘图的收盘提醒' : quickNames[control];
       button.title=unavailable?`${title} · 功能暂未实现`:title;button.setAttribute('aria-label',button.title);
       if(unavailable){button.setAttribute('aria-disabled','true');button.classList.add('quick-unimplemented');}
       if(control==='width'){button.classList.add('quick-width');button.innerHTML='<i class="quick-width-preview"></i><span></span>';}
@@ -187,13 +187,13 @@ document.querySelector('#selectedObject').addEventListener('click',event=>{
   const button=event.target.closest('[data-quick-control]');if(!button)return;
   event.stopPropagation();const control=button.dataset.quickControl,object=objectAtSelection();
   if (!object) return;
-  if (control === 'alert' && ['ray','horizontal'].includes(object.type)) {
+  if (control === 'alert' && ['ray','horizontal','trend','channel'].includes(object.type)) {
     if (!canAlertAtDrawing(object)) {
       showToast('当前图表与绘图价格口径必须一致，且处于正常看图模式');
       return;
     }
     closeChartColorPicker();
-    openAlertAtPrice(object.a.value, object.id);
+    openAlertForDrawing(object);
     return;
   }
   if (quickUnavailable.has(control)) return;

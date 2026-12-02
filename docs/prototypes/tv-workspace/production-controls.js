@@ -316,7 +316,11 @@ window.openAlertEditor = (id, drawingId = null) => {
   editingAlertId = alert?.id || null;
   editingAlertDrawingId = alert?.drawing_id || drawingId;
   const linked = Boolean(editingAlertDrawingId);
-  document.querySelector('#alertModal header b').textContent = linked ? '跟随水平绘图的收盘提醒'
+  const drawingKind = alert?.drawing_geometry?.kind ||
+    userObjects.find(object => object.id === editingAlertDrawingId)?.type;
+  const channelDrawing = drawingKind === 'channel';
+  const drawingName = ({channel:'平行通道',trend:'趋势线',ray:'水平射线'})[drawingKind] || '水平线';
+  document.querySelector('#alertModal header b').textContent = linked ? `${drawingName}收盘提醒`
     : alert ? '编辑提醒' : '创建提醒';
   document.querySelector('#createAlert').textContent = alert ? '保存' : '创建';
   const fields = {alertName:'name', alertPrice:'value', alertCondition:'condition',
@@ -331,12 +335,19 @@ window.openAlertEditor = (id, drawingId = null) => {
   }
   else {
     document.querySelector('#alertTimeframe').value = storedAlertPeriod(activeTimeframeUnit);
+    if (linked) {
+      document.querySelector('#alertCondition').value = channelDrawing ? 'enter_channel' : 'cross';
+      document.querySelector('#alertName').value = `${chartBoot.displaySymbol || chartBoot.symbol} ${drawingName}提醒`;
+    }
   }
   document.querySelector('#alertTimeframe [value="4h"]').hidden = alert?.timeframe !== '4h';
   document.querySelector('#alertTimeframe').disabled = linked;
   document.querySelector('#alertTarget').disabled = linked;
+  const drawingConditions = channelDrawing
+    ? ['enter_channel','exit_channel','inside_channel','outside_channel']
+    : ['cross','cross_up','cross_down','above','below'];
   document.querySelectorAll('#alertCondition option').forEach(option => {
-    option.disabled = linked && !['cross','cross_up','cross_down'].includes(option.value);
+    option.disabled = linked && !drawingConditions.includes(option.value);
   });
   const expires = alert?.expires ? new Date(alert.expires) : null;
   document.querySelector('#alertExpires').value = expires ?
@@ -353,6 +364,7 @@ function renderAlertStatus(alert) {
   host.replaceChildren();if(!alert)return;
   const line=text=>{const p=document.createElement('p');p.textContent=text;host.append(p);};
   line(`${alert.enabled===false?'已暂停':'已启用'} · ${alert.status||'等待创建后的新收盘K线'}`);
+  if (alert.drawing_geometry) line('关联绘图按线性价格计算');
   if(alert.cursor)line(`已检查至：${alert.cursor}`);
   const events=alert.events||[];line(`触发记录（${events.length}）`);
   if(!events.length)line('尚无触发记录');
