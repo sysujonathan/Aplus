@@ -12,8 +12,8 @@ from .theme import APP_BG, CONTROL_BG, TEXT, MUTED
 from .workspace_icons import control_icon, icon
 
 PERIOD_LABELS = {'m1':'1分钟', 'm5':'5分钟', 'm15':'15分钟', 'm30':'30分钟',
-                 'm60':'1小时', 'daily':'日线', 'weekly':'周线', 'monthly':'月线'}
-QUICK_PERIODS = dict(zip(PERIOD_LABELS, ('1分','5分','15分','30分','1小时','天','周','月')))
+                 'm60':'1小时', 'm240':'4小时', 'daily':'日线', 'weekly':'周线', 'monthly':'月线'}
+QUICK_PERIODS = dict(zip(PERIOD_LABELS, ('1分','5分','15分','30分','1小时','4小时','天','周','月')))
 RANGE_PRESETS=('1天','5天','1个月','3个月','6个月','YTD','1年','5年','全部')
 MAX_FAVORITE_LAYOUTS = 4
 
@@ -302,10 +302,11 @@ class WorkspaceControls:
         self._separator()
 
     def _pack_period_favorites(self):
+        available = getattr(self, '_period_visual', (None, (), False))[1]
         for button in (*self.period_buttons.values(), self.period_more):
             button.pack_forget()
         for period, button in self.period_buttons.items():
-            if period in self.favorite_periods:
+            if period in self.favorite_periods and (period != 'm240' or period in available):
                 button.pack(side=tk.LEFT,padx=1)
         self.period_more.pack(side=tk.LEFT)
 
@@ -330,7 +331,10 @@ class WorkspaceControls:
         popup.overrideredirect(True)
         popup.configure(background='#17191D', padx=5, pady=5)
         popup.choices, popup.stars = {}, {}
+        current, available, _ = getattr(self, '_period_visual', (None, (), False))
         for period, label in PERIOD_LABELS.items():
+            if period == 'm240' and period not in available:
+                continue
             row = tk.Frame(popup, autostyle=False, background='#17191D')
             row.pack(fill=tk.X)
             choice = tk.Button(row, autostyle=False, text=label, width=10, anchor=tk.W,
@@ -343,7 +347,7 @@ class WorkspaceControls:
             star.pack(side=tk.RIGHT)
             ToolTip(star, text=f'在顶部显示或隐藏{label}', delay=650)
             popup.choices[period], popup.stars[period] = choice, star
-        self._paint_period_picker(*getattr(self, '_period_visual', (None, (), False))[:2])
+        self._paint_period_picker(current, available)
         popup.update_idletasks()
         x = min(self.period_more.winfo_rootx(), popup.winfo_screenwidth()-popup.winfo_reqwidth())
         y = self.period_more.winfo_rooty()+self.period_more.winfo_height()+4
@@ -393,8 +397,13 @@ class WorkspaceControls:
         current=state.get('timeframe')
         available=tuple(state.get('available') or ()) if ready else ()
         visual=(current,available,ready)
-        if visual==getattr(self,'_period_visual',None):return
+        previous = getattr(self, '_period_visual', None)
+        if visual == previous:
+            return
         self._period_visual=visual
+        if ('m240' in available) != ('m240' in (previous[1] if previous else ())):
+            self._close_period_picker()
+            self._pack_period_favorites()
         for period,button in self.period_buttons.items():
             button.configure(state=tk.NORMAL if period in available else tk.DISABLED,
                              background='#33363B' if period==current else APP_BG)

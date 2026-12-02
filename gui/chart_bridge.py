@@ -300,7 +300,7 @@ def workspace_boot(store, context):
     except ValueError:
         price_step = None  # Unknown instruments cannot borrow a stock tick.
     series = dict(external_series) if external_series else {timeframe: rows}
-    if timeframe == "daily":
+    if timeframe == "daily" and not external_series:
         for unit, rule in HISTORY_PERIOD_RULES.items():
             aggregated = _bars(_resample(frame, rule))
             # With an earlier snapshot prefix, the first bucket could be
@@ -323,15 +323,18 @@ def workspace_boot(store, context):
     from .chart_evidence import strategy_evidence
     vectors = strategy_evidence(context)
     intraday = ("m1", "m5", "m15", "m30", "m60")
-    close_dates = {unit: calendar_close_dates(data, unit)
-                   for unit, data in series.items() if unit not in intraday}
-    for unit in intraday:
-        if unit in series:
+    close_dates = {}
+    for unit, data in series.items():
+        if external_series:
+            close_dates[unit] = {row['date']: row.get('closeDate', row['date']) for row in data}
+        elif unit in intraday:
             # Tencent labels each bar with its own closing minute, so the
             # watermark is the bar's timestamp; adding the legacy five minutes
             # would misdate it. This holds for the 60-minute and half-day units
             # too, which the page builds from the same closing-labelled transport.
-            close_dates[unit] = {row['date']: row['date'] for row in series[unit]}
+            close_dates[unit] = {row['date']: row['date'] for row in data}
+        else:
+            close_dates[unit] = calendar_close_dates(data, unit)
     # Each candidate/watch/position selection starts in its base daily/weekly
     # view, even if an older saved view for that symbol was a minute chart.
     base_start = timeframe if context.get('context_kind') in ('candidate', 'watch', 'holding', 'closed', 'shape') else ''
@@ -367,7 +370,8 @@ def workspace_boot(store, context):
         "minuteHistory": minute_history,
         "seriesCloseDates": close_dates,
         "barClock": bar_clock,
-        "axisDates": {unit: _coordinate_dates(data, unit) for unit, data in series.items()},
+        "axisDates": {} if external_series else {unit: _coordinate_dates(data, unit) for unit, data in series.items()},
+        "externalMarket": bool(external_series),
         "contextKind": context_kind, "contextTitle": title,
         "strategyType": str(context.get("strategy_type") or ""), "evidence": payload,
         "strategyEvidence": _native(vectors),
