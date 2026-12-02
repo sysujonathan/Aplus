@@ -223,7 +223,7 @@ def drawing_from_frontend(value, rows):
         offset = max(.000001, abs(b[1] - a[1]) * .34)
         third = _store_point(value["c"], rows) if value.get("c") else [a[0], a[1] + offset]
         points = [a, b, third]
-    elif kind in ("ray", "up", "down", "text"):
+    elif kind in ("ray", "horizontal", "vertical", "up", "down", "text"):
         points = [a]
     else:
         points = [a, b]
@@ -513,25 +513,42 @@ class ChartBridge:
                         "alerts": _native(document["alerts"])}
             raise ValueError("提醒状态持续更新，请稍后重试保存；本窗口修改仍保留")
 
+    def read_older_minutes(self, unit, before, session_token=None):
+        from workbench.live_minutes import cached_tencent_period
+        from .chart_embed import HISTORY_PAGE
+        if self.boot.get('externalMarket') or self.boot.get('contextKind') not in ('candidate', 'watch', 'holding'):
+            return {'rows': []}
+        if not isinstance(before, str) or len(before) != 16:
+            raise ValueError('分钟分页时间无效')
+        rows = cached_tencent_period(self.store, self.boot['symbol'], unit, before=before)
+        return {'rows': rows[-HISTORY_PAGE:]}
+
     def create_price_alert(self, value, condition="cross_up", name="", target="price",
                            timeframe=None, ema_length=20, frequency='bar_close', expires=None,
                            upper=None, lower=None, bars=1):
         timeframe = str(timeframe or self.boot["timeframe"])
+        minute = (timeframe in ('1m', '5m', '15m', '30m', '1h')
+                  and not self.boot.get('externalMarket')
+                  and self.boot.get('contextKind') in ('candidate', 'watch', 'holding'))
         rows = (self.boot.get("series") or {}).get(timeframe)
-        if not rows:
+        if not rows and not minute:
             raise ValueError("当前入口没有该周期的真实行情，无法创建提醒")
         moment = self._clock()
         from .chart_alerts import load_alert_frame
+        source = '腾讯分钟行情' if minute else self.boot['source']
+        adjustment = '不复权' if minute else self.boot['adjustment']
         frame = load_alert_frame(self.store, self.identity, dict(
-            code=self.boot['symbol'], source=self.boot['source'],
-            adjustment=self.boot['adjustment'], timeframe=timeframe), moment)
+            code=self.boot['symbol'], source=source,
+            adjustment=adjustment, timeframe=timeframe), moment)
         if frame is None:
+            if minute:
+                raise ValueError('当前未缓存该周期的真实行情，请打开分钟图并更新行情')
             raise ValueError('没有同来源、同复权的正式行情，请更新行情后创建提醒')
         if frame.empty:
             raise ValueError("该周期尚无已完成 K 线，暂不能创建收盘提醒")
         alert = create_alert(
-            name=name, code=self.boot["symbol"], source=self.boot["source"],
-            adjustment=self.boot["adjustment"], timeframe=timeframe,
+            name=name, code=self.boot["symbol"], source=source,
+            adjustment=adjustment, timeframe=timeframe,
             target=target, condition=condition, value=float(value), frame=frame,
             active_after=moment,
             ema_length=int(ema_length), frequency=frequency, expires=_alert_expiry(expires),
@@ -561,6 +578,11 @@ class ChartBridge:
             reseed = any(key in patch and patch[key] != current.get(key) for key in semantic)
             reseed |= patch.get('enabled') is True and not current.get('enabled', True)
             candidate = {**current, **patch}
+            if 'timeframe' in patch and patch['timeframe'] != current['timeframe']:
+                if patch['timeframe'] in ('1m', '5m', '15m', '30m', '1h'):
+                    candidate.update(source='腾讯分钟行情', adjustment='不复权')
+                elif patch['timeframe'] in ('daily', 'weekly', 'monthly'):
+                    candidate.update(source=self.boot['source'], adjustment=self.boot['adjustment'])
             channel = candidate['condition'] in (
                 'enter_channel', 'exit_channel', 'inside_channel', 'outside_channel')
             movement = candidate['condition'] in ('rise', 'fall', 'rise_pct', 'fall_pct')

@@ -217,7 +217,16 @@ window.openEmaSettings = () => {
   syncEmaSmoothingInputs();
   openWorkspaceModal('emaModal');
 };
-document.querySelector('[title="技术指标"]').addEventListener('click', window.openEmaSettings);
+document.querySelector('[title="技术指标"]').addEventListener('click', () => chartControlMenu('指标', [
+  {label:'EMA 设置', action:window.openEmaSettings},
+  {label:indicatorSettings.volume ? '隐藏成交量' : '显示成交量', action:() => {
+    rememberObjects();
+    indicatorSettings.volume = !indicatorSettings.volume;
+    savePrototypeState();
+    renderWorkspace();
+  }},
+]));
+document.querySelector('#logPriceScale')?.addEventListener('click', toggleLogPriceScale);
 document.querySelector('#openChartLayout').addEventListener('click', () => {
   const available = chartBoot.embedded && chartBoot.layoutSupported;
   document.querySelectorAll('[data-chart-layout]').forEach(button => {button.disabled = !available;});
@@ -317,8 +326,9 @@ window.openAlertEditor = id => {
     if (alert[key] != null) document.getElementById(id).value = alert[key];
   }
   else {
-    document.querySelector('#alertTimeframe').value = activeTimeframeUnit;
+    document.querySelector('#alertTimeframe').value = storedAlertPeriod(activeTimeframeUnit);
   }
+  document.querySelector('#alertTimeframe [value="4h"]').hidden = alert?.timeframe !== '4h';
   const expires = alert?.expires ? new Date(alert.expires) : null;
   document.querySelector('#alertExpires').value = expires ?
     new Date(expires.getTime() + 8 * 3600000).toISOString().slice(0, 16) : '';
@@ -430,8 +440,9 @@ function syncChartTypeButtons(){
 syncChartTypeButtons();
 document.querySelector('[title="折线"]').addEventListener('click',()=>setChartType('line'));
 document.querySelector('[title="K线类型"]').addEventListener('click',()=>chartControlMenu('图表类型',[
-  {label:`${indicatorSettings.chart_type!=='line'?'✓ ':''}蜡烛图`,action:()=>setChartType('candles')},
-  {label:`${indicatorSettings.chart_type==='line'?'✓ ':''}折线图`,action:()=>setChartType('line')}
+  {label:`${indicatorSettings.chart_type==='candles'?'✓ ':''}蜡烛图`,action:()=>setChartType('candles')},
+  {label:`${indicatorSettings.chart_type==='line'?'✓ ':''}折线图`,action:()=>setChartType('line')},
+  {label:`${indicatorSettings.chart_type==='area'?'✓ ':''}面积图`,action:()=>setChartType('area')}
 ]));
 window.openChartIconPicker=()=>chartControlMenu('选择图标',[
   ...['★','●','✓','!','?','↑','↓'].map(text=>({label:text,action:()=>{
