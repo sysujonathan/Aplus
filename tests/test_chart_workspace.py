@@ -26,6 +26,26 @@ def bars(dates=None, closes=None):
                          'volume':[1000]*len(dates)})
 
 
+@pytest.mark.parametrize('kind', ['dateRange', 'datePriceRange'])
+def test_range_measurement_preserves_both_anchors_on_period_switch(tmp_path, kind):
+    from gui.chart_workspace import DRAWING_LABELS, _range_readout
+
+    store = Store(tmp_path)
+    frame = bars()
+    boot = workspace_boot(store, dict(frame=frame, code='sz.000001', timeframe='daily',
+        record={'source':'test', 'adjustment':'前复权'}))
+    bridge = ChartBridge(store, boot)
+    obj = dict(id='range', type=kind, a=dict(index=0, value=10), b=dict(index=5, value=11))
+    bridge.save_state(dict(objects=[obj], timeframe='daily'))
+    saved = store.chart_document(boot['identity'])['drawings'][0]
+    assert saved['points'] == [[frame.date.iloc[0], 10.], [frame.date.iloc[5], 11.]]
+    assert kind in DRAWING_LABELS
+    assert _range_readout(saved) == ('7天' if kind == 'dateRange' else '7天 · +1.000 (+10.00%)')
+    projected = drawing_to_frontend(saved, list(pd.to_datetime(['2026-01-09','2026-01-16'])), 'weekly')
+    bridge.save_state(dict(objects=[projected], timeframe='weekly'))
+    assert store.chart_document(boot['identity'])['drawings'][0]['points'] == saved['points']
+
+
 def test_drawing_undo_never_rewinds_alert_cursor():
     frame = bars(closes=[9, 9.5])
     value = document()

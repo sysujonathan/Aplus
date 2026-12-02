@@ -28,6 +28,8 @@
     <symbol id="i-channel" viewBox="0 0 28 28"><path d="M3 20 21 3M7 25 25 8"/><circle cx="3" cy="20" r="1.5"/><circle cx="21" cy="3" r="1.5"/><circle cx="7" cy="25" r="1.5"/><circle cx="25" cy="8" r="1.5"/></symbol>
     <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 10h.01M16 10h.01M8 14c2 3 6 3 8 0"/></symbol>
     <symbol id="i-ruler" viewBox="0 0 24 24"><path d="m5 19-2-2L17 3l4 4L7 21l-2-2Z"/><path d="m13 7 2 2m-5 1 2 2m-5 1 2 2"/></symbol>
+    <symbol id="i-date-range" viewBox="0 0 24 24"><path d="M4 5v14m16-14v14M4 12h16m-13-3-3 3 3 3m10-6 3 3-3 3"/></symbol>
+    <symbol id="i-date-price-range" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 19 20 5m-5 0h5v5"/></symbol>
     <symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M10 7v6M7 10h6"/></symbol>
     <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6"/></symbol>
     <symbol id="i-magnet" viewBox="0 0 24 24"><path d="M5 4v9a7 7 0 0 0 14 0V4h-5v9a2 2 0 0 1-4 0V4H5Z"/><path d="M5 8h5m4 0h5"/></symbol>
@@ -97,6 +99,8 @@
         <button class="tool" data-tool="smile" title="图标"><svg><use href="#i-smile"/></svg></button>
         <span class="tool-divider"></span>
         <button class="tool" data-tool="ruler" title="测量"><svg><use href="#i-ruler"/></svg></button>
+        <button class="tool" data-tool="dateRange" title="日期范围" aria-label="日期范围"><svg><use href="#i-date-range"/></svg></button>
+        <button class="tool" data-tool="datePriceRange" title="日期和价格范围" aria-label="日期和价格范围"><svg><use href="#i-date-price-range"/></svg></button>
         <button class="tool" data-tool="anchoredVwap" title="锚定 VWAP" aria-label="锚定 VWAP">VW</button>
         <button class="tool" data-tool="zoom" title="放大"><svg><use href="#i-zoom"/></svg></button>
         <button class="tool" id="zoomOut" data-tool="zoomOut" title="缩小"><svg><use href="#i-zoom-out"/></svg></button>
@@ -351,6 +355,7 @@
   <script src="historical-bars-v2.js"></script>
   <script src="prototype.js?v=20261021-1"></script>
   <script src="chart-coordinates.js"></script>
+  <script src="chart-range.js"></script>
   <script src="chart-indicators.js"></script>
   <script src="chart-position.js"></script>
   <script src="drawing-settings.js?v=20261019-1"></script>
