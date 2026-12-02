@@ -140,6 +140,7 @@ function sizeCanvas(target, width, height, ratio) {
   return true;
 }
 const indicatorDefaults = {ema:true, ema_length:20, ema_source:'close', ema_offset:0, ema_width:1.5, ema_alpha:1,
+  extra_emas:[], volume:false, price_scale:'linear',
   ema_color:'#ff9800', chart_type:'candles', magnet:true, strategy_visible:true, drawings_visible:true,
   horizontal_grid:true, vertical_grid:true, cursor_mode:'cross',
   ema_daily:true, ema_weekly:true, ema_monthly:true, indicators_visible:true,
@@ -156,6 +157,7 @@ indicatorSettings.cursor_mode=preferredChartCursor();
 let indicatorUndoStack = [];
 let indicatorRedoStack = [];
 let emaSmoothing = {values:[],upper:[],lower:[]};
+let extraEmaSeries = [];
 magnetEnabled = indicatorSettings.magnet !== false;
 drawingsVisible = indicatorSettings.drawings_visible !== false;
 viewCount = Math.min(DEFAULT_VISIBLE_BARS, bars.length);
@@ -731,6 +733,25 @@ function renderWorkspace(mode = 'all') {
   ctx.stroke();
 
   ctx.globalAlpha = 1;
+  if (indicatorSettings.indicators_visible !== false && indicatorSettings.extra_emas?.length) {
+    ctx.save();
+    for (const {values,color} of extraEmaSeries) {
+      ctx.strokeStyle=color;
+      ctx.lineWidth=1.4;
+      ctx.beginPath();
+      let started=false;
+      rows.forEach((row,index) => {
+        const value=values[visible.begin+index];
+        if (!Number.isFinite(value)) {started=false;return;}
+        const x=xFor(index,candleLeft,candleWidth),py=y(value);
+        if (started) ctx.lineTo(x,py);
+        else ctx.moveTo(x,py);
+        started=true;
+      });
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   if (indicatorSettings.indicators_visible !== false && indicatorSettings.ema && indicatorSettings['ema_' + activeTimeframeUnit] !== false) {
     ctx.save();ctx.strokeStyle=indicatorSettings.ema_smooth_color||'#fdd835';ctx.lineWidth=1;
     const seriesStyles=[[emaSmoothing.values,indicatorSettings.ema_smooth_color||'#fdd835',indicatorSettings.ema_smooth_visible!==false,indicatorSettings.ema_smooth_alpha??1],
@@ -805,6 +826,7 @@ function renderWorkspace(mode = 'all') {
   const emaValue = legendIndex <= replayIndex ? ema[legendIndex] : undefined;
   document.querySelector('.ema-value').textContent = Number.isFinite(emaValue) ? chartPrice(emaValue,indicatorSettings.ema_precision) : '—';
   if (typeof syncIndicatorLegend === 'function') syncIndicatorLegend();
+  if (typeof syncExtraEmaLegend === 'function') syncExtraEmaLegend(replayIndex);
   staticHitRegions = hitRegions.slice();
   }
 
@@ -848,6 +870,13 @@ function calculateEma() {
     chartBoot.seriesCloseDates||{},cutoff,settings.ema_wait_close!==false);
   ema.push(...merge(calculated));
   emaSmoothing=Object.fromEntries(Object.entries(smoothed).map(([key,series])=>[key,series.length?merge(series):[]]));
+  if (typeof extraEmaSeries !== 'undefined') {
+    const extras=settings.extra_emas || [];
+    const closes=extras.length ? displayRows.map(row=>row.close) : [];
+    extraEmaSeries = extras.map(item => ({
+      ...item, values:AplusChartIndicators.average(closes,item.length),
+    }));
+  }
 }
 
 function drawHoldingLevels(ctx, view, levelTags = []) {
@@ -1529,6 +1558,7 @@ function updateCrosshair(point) {
   if(indicator){indicator.hidden=!['dot','highlight'].includes(cursorMode)||Boolean(activeDrawingTool);
     indicator.style.left=`${point.x}px`;indicator.style.top=`${point.y}px`;indicator.dataset.mode=cursorMode;}
   updateReadout(row||view.rows.at(-1));
+  if (typeof syncExtraEmaLegend === 'function') syncExtraEmaLegend(row ? index : replayIndex);
 }
 
 function preferredChartCursor(value=indicatorSettings.cursor_mode) {
@@ -1886,6 +1916,7 @@ canvas.addEventListener('mouseleave', event => {
   const hint=document.querySelector('#drawingTextHint');
   for(const id of ['cursorIndicator','drawingTextHint','drawingTextTooltip']){const item=document.querySelector(`#${id}`);if(item&&!(item===hint&&hint.contains(event.relatedTarget)))item.hidden=true;}
   updateReadout(bars[Math.min(replayIndex, bars.length - 1)]);
+  if (typeof syncExtraEmaLegend === 'function') syncExtraEmaLegend(replayIndex);
 });
 canvas.addEventListener('wheel', event => {
   event.preventDefault();
@@ -2926,7 +2957,13 @@ function removeChartObjects(scope) {
   rememberObjects();
   if(scope!=='indicators')userObjects=userObjects.filter(object=>!indicatorSettings.remove_locked&&
     (object.locked||indicatorSettings.lock_drawings));
-  if(scope!=='drawings'){indicatorSettings.ema=false;indicatorSettings.volume=false;}
+  if(scope!=='drawings'){
+    indicatorSettings.ema=false;indicatorSettings.volume=false;
+    if (indicatorSettings.extra_emas?.length) {
+      indicatorSettings.extra_emas=[];
+      calculateEma();
+    }
+  }
   selectedId=null;document.querySelector('#selectedObject').classList.remove('visible');
   document.querySelector('#removeModal').classList.remove('show');
   savePrototypeState();updateObjectTree();renderWorkspace();

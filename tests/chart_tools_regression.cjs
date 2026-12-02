@@ -465,8 +465,12 @@ Object.assign(context,{wrap:{getBoundingClientRect:()=>({width:1000,height:600})
 context.canvas.getContext=()=>ctx;
 context.baseCanvas={width:0,height:0,getContext:()=>ctx};
 Object.assign(context.indicatorSettings,{ema:true,ema_daily:true,ema_width:1.5,ema_color:'#ff9800',ema_offset:-1});
+context.indicatorSettings.extra_emas=[{length:60,color:'#bda0ff'}];
+context.extraEmaSeries=[];
 vm.runInContext([extract('sizeCanvas'),...['drawHoldingLevels','volumePaneFor','formatBarVolume','storedAlertPeriod','drawVolumePane','drawCloseSeries','logPriceBounds','renderWorkspace'].map(extract)].join('\n'),context);paths=[];
 vm.runInContext('calculateEma();renderWorkspace()',context);
+assert.equal(context.extraEmaSeries[0].values.length,2,'extra EMA uses only the replay-visible prefix');
+assert.equal(paths.find(path=>path.color==='#bda0ff').points.length,2);
 assert.equal(vm.runInContext('sizeCanvas({width:100,height:50},100,50,1)',context),false,
   'an unchanged backing store must not be reset');
 let baseClears=0,overlayClears=0;

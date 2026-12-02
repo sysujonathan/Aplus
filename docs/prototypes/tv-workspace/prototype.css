@@ -135,6 +135,9 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .indicator-legend { position: absolute; top: 69px; left: 14px; z-index: 4; display: grid; gap: 6px; font-size: 14px; text-shadow: 0 1px 2px #000; }
 .indicator-legend>div { display: flex; align-items: center; gap: 8px; }
 .indicator-legend button { border: 0; background: transparent; color: var(--muted); }
+#extraEmaLegend { display:flex; flex-wrap:wrap; column-gap:9px; }
+.indicator-template-row { display:flex; justify-content:space-between; gap:8px; margin-bottom:5px; }
+.indicator-template-row button:first-child { flex:1; text-align:left; min-width:0; overflow-wrap:anywhere; }
 .ema-value { color: var(--orange); }
 .disabled-indicator { color: #5e6065; }
 .disabled-indicator .hint { display: none; padding: 4px 7px; border-radius: 4px; background: #2a2a2a; color: #bbb; font-size: 11px; }

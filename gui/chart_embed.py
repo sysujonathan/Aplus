@@ -103,6 +103,14 @@ class ChartSessionBridge:
         from workbench.workspace_layouts import load_period_favorites
         return load_period_favorites(self.store)
 
+    def read_indicator_templates(self):
+        from workbench.indicator_templates import read_indicator_templates
+        return read_indicator_templates(self.store)
+
+    def change_indicator_template(self, name, settings, revision):
+        from workbench.indicator_templates import change_indicator_template
+        return change_indicator_template(self.store, name, settings, revision)
+
     def set_chart_period_favorite(self, period, favorite):
         from workbench.workspace_layouts import save_period_favorite
         return save_period_favorite(self.store, period, favorite)
