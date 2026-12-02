@@ -486,8 +486,27 @@ Object.assign(context,{wrap:{getBoundingClientRect:()=>({width:1000,height:600})
 context.canvas.getContext=()=>ctx;
 context.baseCanvas={width:0,height:0,getContext:()=>ctx};
 Object.assign(context.indicatorSettings,{ema:true,ema_daily:true,ema_width:1.5,ema_color:'#ff9800',ema_offset:-1});
+vm.runInContext(extract('drawPriceBars'),context);
 vm.runInContext([extract('sizeCanvas'),...['drawHoldingLevels','volumePaneFor','formatBarVolume','storedAlertPeriod','drawVolumePane','drawCloseSeries','logPriceBounds','renderWorkspace'].map(extract)].join('\n'),context);paths=[];
+const barsStyleView = {begin:0,candleWidth:10,xGlobal:index=>index*10+10,y:price=>100-price,
+  rows:[{open:40,high:45,low:39,close:43},{open:44,high:45,low:37,close:38}]};
+paths=[];
+context.drawPriceBars(ctx,barsStyleView,true);
+assert.deepEqual(paths[0].points,[[10,55],[10,61],[6.2,60],[10,60],[10,57],[13.8,57]]);
+paths=[];
+context.drawPriceBars(ctx,barsStyleView,false);
+assert.deepEqual(paths[0].points,[[10,55],[10,61],[10,57],[13.8,57]]);
+paths=[];
+context.drawCloseSeries(ctx,barsStyleView,'stepLine');
+assert.deepEqual(paths[0].points,[[10,57],[15,57],[15,62],[20,62]]);
+context.indicatorSettings.chart_type='hlcBars';
 vm.runInContext('calculateEma();renderWorkspace()',context);
+assert.equal(element('#readoutOpen').hidden,true);
+assert.equal(context.canvas._view.rows.length,2,'chart type changes must keep the replay cutoff');
+context.indicatorSettings.chart_type='candles';
+paths=[];
+vm.runInContext('calculateEma();renderWorkspace()',context);
+assert.equal(element('#readoutOpen').hidden,false);
 assert.equal(vm.runInContext('sizeCanvas({width:100,height:50},100,50,1)',context),false,
   'an unchanged backing store must not be reset');
 let baseClears=0,overlayClears=0;

@@ -205,6 +205,12 @@ def run(folder):
             wait(lambda:(host._last_workspace_state or {}).get('timeframe')=='daily','daily direct button')
             grid.controls.chart_types['line'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='line','line icon command')
+            if count==1:
+                button=grid.controls.chart_type_more
+                menu=button.nametowidget(button.cget('menu'))
+                for index,kind in enumerate(('ohlcBars','hlcBars','stepLine')):
+                    menu.invoke(index)
+                    wait(lambda:(host._last_workspace_state or {}).get('chartType')==kind,'chart type menu '+kind)
             grid.controls.chart_types['candles'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='candles','candles icon command')
             if count==6:

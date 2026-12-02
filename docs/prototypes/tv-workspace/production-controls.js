@@ -504,9 +504,16 @@ function chartControlMenu(title, choices) {
   }
   openWorkspaceModal('chartControlModal');
 }
+const chartTypeLabels = {
+  candles:'蜡烛图', ohlcBars:'OHLC 棒形图', hlcBars:'HLC 棒形图',
+  line:'折线图', stepLine:'阶梯线', area:'面积图'
+};
 function setChartType(type) {
+  if (!Object.hasOwn(chartTypeLabels,type)) return false;
+  if (type === indicatorSettings.chart_type) return true;
   rememberObjects();indicatorSettings.chart_type=type;savePrototypeState();renderWorkspace();
   syncChartTypeButtons();
+  return true;
 }
 function syncChartTypeButtons(){
   document.querySelector('[title="折线"]').classList.toggle('active-box',indicatorSettings.chart_type==='line');
@@ -514,11 +521,11 @@ function syncChartTypeButtons(){
 }
 syncChartTypeButtons();
 document.querySelector('[title="折线"]').addEventListener('click',()=>setChartType('line'));
-document.querySelector('[title="K线类型"]').addEventListener('click',()=>chartControlMenu('图表类型',[
-  {label:`${indicatorSettings.chart_type==='candles'?'✓ ':''}蜡烛图`,action:()=>setChartType('candles')},
-  {label:`${indicatorSettings.chart_type==='line'?'✓ ':''}折线图`,action:()=>setChartType('line')},
-  {label:`${indicatorSettings.chart_type==='area'?'✓ ':''}面积图`,action:()=>setChartType('area')}
-]));
+document.querySelector('[title="K线类型"]').addEventListener('click',()=>chartControlMenu('图表类型',
+  Object.entries(chartTypeLabels).map(([type,label])=>({
+    label:indicatorSettings.chart_type===type ? `✓ ${label}` : label,
+    action:()=>setChartType(type)
+  }))));
 window.openChartIconPicker=()=>chartControlMenu('选择图标',[
   ...['★','●','✓','!','?','↑','↓'].map(text=>({label:text,action:()=>{
     startTool('text',document.querySelector('[data-tool="smile"]'));pendingDrawingText=text;
