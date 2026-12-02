@@ -97,6 +97,11 @@ def validate_document(value):
             raise ValueError('提醒条件无效')
         if alert['target'] not in ('price', 'ema') or alert['frequency'] not in ('once', 'bar_close'):
             raise ValueError('提醒口径无效')
+        if 'drawing_id' in alert and (
+            not isinstance(alert['drawing_id'], str) or not alert['drawing_id']
+            or alert['target'] != 'price' or alert['condition'] not in ('cross', 'cross_up', 'cross_down')
+        ):
+            raise ValueError('绘图提醒需要有效的绘图及穿越条件')
         if not math.isfinite(float(alert['value'])) or float(alert['value']) <= 0:
             raise ValueError('提醒价格无效')
         if alert['condition'] in ('enter_channel', 'exit_channel',
@@ -432,6 +437,37 @@ def bar_completed(stamp, timeframe, now, source=None):
         return result.tz_convert('Asia/Shanghai')
 
     return local(now) >= bar_close_time(stamp, timeframe, source)
+
+
+def drawing_alert_level(drawings, drawing_id, adjustment, *, default_adjustment):
+    """Resolve the saved horizontal price without depending on display coordinates."""
+    drawing = next((item for item in drawings if item['id'] == drawing_id), None)
+    if drawing is None or drawing['kind'] not in ('horizontal', 'ray'):
+        raise ValueError('关联的水平线或水平射线已移除')
+    adjustment_of_line = (drawing.get('web') or {}).get('priceBasis') or default_adjustment
+    if ''.join(str(adjustment_of_line).split()) != ''.join(str(adjustment).split()):
+        raise ValueError('关联绘图的复权口径与提醒不同')
+    return float(drawing['points'][0][1])
+
+
+def refresh_drawing_alert(alert, drawings, now):
+    """A drawing edit starts a fresh crossing window. Old closes stay historical."""
+    if not alert.get('drawing_id') or not alert.get('enabled', True):
+        return alert
+    try:
+        threshold = drawing_alert_level(drawings, alert['drawing_id'], alert['adjustment'],
+                                        default_adjustment=alert['adjustment'])
+    except ValueError as exc:
+        return {**alert, 'enabled':False, 'status':str(exc)}
+    if threshold != alert['value']:
+        return {**alert, 'value':threshold, 'active_after':str(now), 'cursor':'',
+                'status':'绘图价位已更新，等待下一根已收盘 K 线'}
+    return alert
+
+
+def refresh_document_drawing_alerts(document, now):
+    document['alerts'] = [refresh_drawing_alert(alert, document['drawings'], now)
+                          for alert in document['alerts']]
 
 
 def evaluate_alert(alert, frame, *, now, replay=False):

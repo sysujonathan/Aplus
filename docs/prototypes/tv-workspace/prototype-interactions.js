@@ -1807,12 +1807,12 @@ function canAlertAtDrawing(object) {
   return normalize(object.priceBasis || chartBoot.adjustment) === normalize(basis);
 }
 
-function openAlertAtPrice(price) {
+function openAlertAtPrice(price, drawingId = null) {
   document.querySelector('#alertPrice').value = chartPrice(price);
   document.querySelector('#alertTarget').value = 'price';
   document.querySelector('#alertCondition').value = 'cross';
   document.querySelector('#alertName').value = `${chartBoot.displaySymbol || chartBoot.symbol} 穿越 ${chartPrice(price)}`;
-  window.openAlertEditor();
+  window.openAlertEditor(null, drawingId);
 }
 
 function openPlotMenu(event) {
@@ -1830,6 +1830,7 @@ function openPlotMenu(event) {
     if (canAlertAtDrawing(level)) {
       const alertPrice = level?.a.value ?? price;
       choices.push([`在 ${chartPrice(alertPrice)} 添加价格提醒`, () => openAlertAtPrice(alertPrice)]);
+      if (level) choices.push(['添加跟随此线的提醒', () => openAlertAtPrice(alertPrice, level.id)]);
     }
     choices.push([`在 ${chartPrice(price)} 画水平线`, () => {
       startTool('horizontal');
@@ -2834,7 +2835,8 @@ function syncAlertConditionFields() {
   document.querySelector('#alertMovementFields').hidden=kind!=='movement';
   document.querySelector('#alertValueField').hidden=kind==='channel';
   document.querySelector('#alertValueTitle').textContent=condition.endsWith('_pct')?'幅度（%）':kind==='movement'?'幅度':'价格';
-  document.querySelector('#alertPrice').disabled=kind==='level'&&document.querySelector('#alertTarget').value==='ema';
+  document.querySelector('#alertPrice').disabled=(typeof editingAlertDrawingId!=='undefined'&&Boolean(editingAlertDrawingId)) ||
+    (kind==='level'&&document.querySelector('#alertTarget').value==='ema');
 }
 document.querySelector('#alertCondition').addEventListener('change',syncAlertConditionFields);
 document.querySelector('#createAlert').addEventListener('click', async () => {
@@ -2849,21 +2851,31 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
   if (kind==='channel'&&(!Number.isFinite(upper)||!Number.isFinite(lower)||lower<=0||upper<=lower)) { showToast('上轨必须高于下轨，且都大于零'); return; }
   if (kind==='movement'&&(!Number.isInteger(lookback)||lookback<1||lookback>500)) { showToast('回看K线数量必须为 1～500'); return; }
   try {
+    const drawingId = typeof editingAlertDrawingId === 'undefined' ? null : editingAlertDrawingId;
     if (typeof editingAlertId !== 'undefined' && editingAlertId) {
-      await window.writeAlertChange('update_alert', editingAlertId, {
+      const patch = {
         name, value, condition,
         target:document.querySelector('#alertTarget').value,
         timeframe:document.querySelector('#alertTimeframe').value,
         ema_length:Number(document.querySelector('#alertEmaLength').value),
         frequency:document.querySelector('#alertFrequency').value,
         upper, lower, bars:lookback,
-        expires:document.querySelector('#alertExpires').value || null});
+        expires:document.querySelector('#alertExpires').value || null};
+      if (drawingId) for (const key of ['value','target','timeframe']) delete patch[key];
+      await window.writeAlertChange('update_alert', editingAlertId, patch);
       editingAlertId = null; closeWorkspaceModal(); showToast('提醒设置已保存'); return;
     }
     if (chartBoot.production && window.pywebview?.api?.create_price_alert) {
       const timeframe = document.querySelector('#alertTimeframe')?.value || storedAlertPeriod(activeTimeframeUnit);
       const pending = bridgeSaveChain.then(() => {
         if (bridgeSaveFailed) throw new Error('请先保存当前图表修改');
+        if (drawingId) {
+          const args = [drawingId, timeframe, condition, name,
+            document.querySelector('#alertFrequency').value,
+            document.querySelector('#alertExpires').value || null];
+          if (chartBoot.sessionToken != null) args.push(chartBoot.sessionToken);
+          return window.pywebview.api.create_drawing_alert(...args);
+        }
         const args = [value,
           condition || 'cross_up', name,
           document.querySelector('#alertTarget')?.value || 'price', timeframe,
