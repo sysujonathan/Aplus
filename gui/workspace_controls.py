@@ -448,6 +448,8 @@ class WorkspaceControls:
             self.link_group.set(group)
         if hasattr(self,'drawing_tools'):
             self.drawing_tools.refresh()
+        if self.states.get(self.grid._active_slot, {}).get('comparisonSymbols'):
+            self.grid.refresh_live_comparisons()
 
     def set_link_group(self):
         groups = self.current.setdefault('linkGroups', {})
@@ -546,6 +548,8 @@ class WorkspaceControls:
             return
         old = self.states.get(index, {})
         self.states[index] = state
+        if index == self.grid._active_slot and state.get('comparisonSymbols'):
+            self.grid.refresh_live_comparisons()
         if not state.get('replay') and not state.get('replayFollower') and hasattr(self, '_live_view_states'):
             self._live_view_states[index] = state
         if hasattr(self, '_replay_owner'):

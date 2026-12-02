@@ -802,6 +802,8 @@ class ChartGrid(ttk.Frame):
         self._render_token = 0
         self._image_cache = {}
         self._slots = []
+        self._comparison_live = None
+        self.bind('<Destroy>', self._close_live_comparisons, add='+')
         self.columnconfigure(0, weight=0 if interactive else 1)
         self.rowconfigure(1 if interactive else 0, weight=1)
         self.columnconfigure(1 if interactive else 0, weight=1)
@@ -851,6 +853,16 @@ class ChartGrid(ttk.Frame):
             self.after(50, self._poll_comparison)
         self.controls.caption.set(f'正在读取 {code} 的比较行情')
         return True
+
+    def refresh_live_comparisons(self):
+        if self._comparison_live is None:
+            from .live_comparison import LiveComparisonRefresh
+            self._comparison_live = LiveComparisonRefresh(self)
+        self._comparison_live.wake()
+
+    def _close_live_comparisons(self, event):
+        if event.widget is self and self._comparison_live is not None:
+            self._comparison_live.close()
 
     def _load_comparison(self, request, check):
         from .data import latest_market_dataset
@@ -1034,6 +1046,8 @@ class ChartGrid(ttk.Frame):
     def auto_quotes_changed(self):
         for slot in self._slot_pool:
             slot.auto_quotes_changed()
+        if self._comparison_live is not None:
+            self._comparison_live.wake()
 
     def clear(self):
         self.set_items([])

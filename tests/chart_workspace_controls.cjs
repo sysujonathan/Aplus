@@ -75,6 +75,15 @@ for (const line of comparison.lines) {
   assert.equal(line.points[0].pct,0);
   assert.equal(line.points.at(-1).index,2);
 }
+const live = (payload) => api.aplusWorkspaceCommand({kind:'compareLive',value:{
+  symbol:'512800',unit:'m5',...payload,
+}});
+assert.equal(live({asof:minutes[3].date,rows:[{...minutes[3],close:206}]}),true);
+assert.equal(context.window.aplusComparisonPane(minutes,12,420).lines[2].points.at(-1).index,3);
+assert.equal(live({asof:minutes[2].date,rows:[{...minutes[2],close:1000}]}),true);
+assert.ok(Math.abs(api.aplusComparisonPane(minutes,12,420).lines[2].points[1].pct-1)<1e-9);
+assert.equal(live({unavailable:true}),true);
+assert.equal(api.aplusComparisonPane(minutes,12,420).lines[2].points.at(-1).index,3);
 context.replayActive=true;
 assert.equal(api.aplusComparisonPane(minutes,12,420),null);
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'daily'}}),false);
