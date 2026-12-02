@@ -149,7 +149,8 @@ const indicatorDefaults = {ema:true, ema_length:20, ema_source:'close', ema_offs
   ema_price_labels:true,ema_values:true,ema_inputs:true,ema_precision:'default',
   ema_timeframe:'chart',ema_wait_close:true,ema_smooth_visible:true,ema_bb_visible:true,
   ema_smooth_alpha:1,ema_bb_upper_alpha:1,ema_bb_lower_alpha:1,
-  ema_bb_upper_color:'#26a69a',ema_bb_lower_color:'#26a69a',ema_bb_fill_color:'#26a69a',ema_bb_fill_alpha:.1};
+  ema_bb_upper_color:'#26a69a',ema_bb_lower_color:'#26a69a',ema_bb_fill_color:'#26a69a',ema_bb_fill_alpha:.1,
+  auto_vwap:null};
 let indicatorSettings = {...indicatorDefaults,
   ...Object.fromEntries(Object.entries(chartBoot.settings || {}).filter(([key]) => key in indicatorDefaults)),
   ...Object.fromEntries(Object.entries(initialPrototypeState.indicators || {}).filter(([key]) => key in indicatorDefaults))};
@@ -796,6 +797,7 @@ function renderWorkspace(mode = 'all') {
   if (indicatorSettings.strategy_visible !== false && activeTimeframeUnit === evidenceUnit
       && (chartBoot.production || !replayActive || replayIndex >= focusIndex(57))) drawStrategyEvidence(ctx, canvas._view, levelTags);
   drawHoldingLevels(ctx, canvas._view, levelTags);
+  if (typeof drawAutoVwap === 'function') drawAutoVwap(ctx, canvas._view);
   ctx.restore();
 
   const topContext = foregroundContext || ctx;
@@ -979,13 +981,15 @@ function drawReplayBoundary(ctx, view) {
   ctx.restore();
 }
 
-function anchoredVwapPoints(rows, anchor, end) {
+function anchoredVwapPoints(rows, anchor, end, source = 'hlc3') {
   const points = [];
   let weight = 0, mean = 0, squared = 0;
   for (let index = anchor; index >= 0 && index < end; index++) {
-    const {high,low,close,volume} = rows[index];
-    const price = (high + low + close) / 3;
-    if (![high,low,close].every(value => Number.isFinite(value) && value > 0)
+    const {open,high,low,close,volume} = rows[index];
+    const inputs = source === 'close' ? [close] : source === 'hl2' ? [high,low]
+      : source === 'ohlc4' ? [open,high,low,close] : [high,low,close];
+    const price = inputs.reduce((sum,value)=>sum + value,0) / inputs.length;
+    if (!inputs.every(value => Number.isFinite(value) && value > 0)
         || !Number.isFinite(volume) || volume < 0) break;
     if (volume > 0) {
       weight += volume;
@@ -996,6 +1000,136 @@ function anchoredVwapPoints(rows, anchor, end) {
     if (weight > 0) points.push({index,value:mean,deviation:Math.sqrt(Math.max(0,squared / weight))});
   }
   return points;
+}
+
+function autoVwapOptions(raw = null) {
+  const value = raw || {};
+  const anchors = ['auto','session','week','month','quarter','year','decade','century',
+    'highestHigh','lowestLow','highestVolume'];
+  const integer = (key, min, max, fallback) => {
+    const number = Number(value[key]);
+    return Number.isInteger(number) && number >= min && number <= max ? number : fallback;
+  };
+  return {
+    enabled: value.enabled !== false,
+    anchor: anchors.includes(value.anchor) ? value.anchor : 'auto',
+    length: integer('length',1,8000,100),
+    source: ['hlc3','hl2','ohlc4','close'].includes(value.source) ? value.source : 'hlc3',
+    offset: integer('offset',-500,500,0),
+    bandMode: value.bandMode === 'percentage' ? 'percentage' : 'deviation',
+    bands: [1,0,0].map((fallback,index) => {
+      const multiplier = Number(value.bands?.[index]);
+      return Number.isFinite(multiplier) && multiplier >= 0 && multiplier <= 100 ? multiplier : fallback;
+    }),
+    color: /^#[0-9a-f]{6}$/i.test(value.color) ? value.color : '#45c8ae',
+    width: integer('width',1,8,2),
+  };
+}
+
+function autoVwapAnchor(rows, cutoff, options, unit, continuous = false) {
+  if (!rows[cutoff]) return -1;
+  let mode = options.anchor;
+  if (mode === 'auto') {
+    mode = /^m\d+$/.test(unit) ? 'session' : ({daily:'month',weekly:'quarter',monthly:'year'})[unit];
+  }
+  const field = {highestHigh:'high',lowestLow:'low',highestVolume:'volume'}[mode];
+  if (field) {
+    const start = cutoff - options.length + 1;
+    if (!Number.isInteger(start) || start < 0 || start > cutoff) return -1;
+    let best = start;
+    for (let i = start; i <= cutoff; i++) {
+      const value = rows[i][field];
+      if (!Number.isFinite(value) || value < 0 || (field !== 'volume' && value === 0)) return -1;
+      if (mode === 'lowestLow' ? value <= rows[best][field] : value >= rows[best][field]) best = i;
+    }
+    return best;
+  }
+  const day = rows[cutoff].date.slice(0,10);
+  const startDate = new Date(`${day}T00:00:00Z`);
+  if (!Number.isFinite(startDate.getTime())) return -1;
+  const year = startDate.getUTCFullYear();
+  const month = startDate.getUTCMonth();
+  switch (mode) {
+    case 'session': break;
+    case 'week': startDate.setUTCDate(startDate.getUTCDate() - (startDate.getUTCDay() + 6) % 7); break;
+    case 'month': startDate.setUTCDate(1); break;
+    case 'quarter': startDate.setUTCMonth(month - month % 3,1); break;
+    case 'year': startDate.setUTCMonth(0,1); break;
+    case 'decade': startDate.setUTCFullYear(year - year % 10,0,1); break;
+    case 'century': startDate.setUTCFullYear(year - year % 100,0,1); break;
+    default: return -1;
+  }
+  const boundary = startDate.toISOString().slice(0,10);
+  let start = cutoff;
+  while (start > 0 && rows[start-1].date.slice(0,10) >= boundary) start--;
+  if (start === 0 && rows[start].date.slice(0,10) !== boundary) return -1;
+  if (/^m\d+$/.test(unit)) {
+    const period = Number(unit.slice(1));
+    const open = continuous ? 0 : 9 * 60 + 30;
+    const clock = rows[start].date.slice(11,16).split(':').map(Number);
+    const minute = clock[0] * 60 + clock[1];
+    const firstClose = open + (continuous ? period : Math.min(period,120));
+    if (minute !== firstClose && !(continuous && minute === open) && !(period === 1 && minute === open)) return -1;
+  }
+  return start;
+}
+
+function drawVwapLines(ctx, view, points, bands, percent, offset, hitId) {
+  const line = (multiplier, hit) => {
+    ctx.beginPath();
+    let previous = null;
+    for (const point of points) {
+      const x = view.xGlobal(point.index + offset);
+      const span = percent ? point.value / 100 : point.deviation;
+      const y = view.y(point.value + multiplier * span);
+      if (previous) {
+        ctx.lineTo(x,y);
+        if (hit) registerSegment(hit,previous.x,previous.y,x,y);
+      } else {
+        ctx.moveTo(x,y);
+        if (hit) registerRect(hit,x-5,y-5,x+5,y+5);
+      }
+      previous = {x,y};
+    }
+    ctx.stroke();
+  };
+  line(0,hitId);
+  if (!bands.length) return;
+  ctx.save();
+  ctx.globalAlpha *= .52;
+  for (const multiplier of bands) {
+    line(multiplier);
+    line(-multiplier);
+  }
+  ctx.restore();
+}
+
+function drawAutoVwap(ctx, view) {
+  const legend = document.querySelector('#autoVwapLegend');
+  const settings = indicatorSettings.indicators_visible !== false ? indicatorSettings.auto_vwap : null;
+  const options = settings ? autoVwapOptions(settings) : null;
+  if (legend) legend.hidden = !options?.enabled;
+  if (!options?.enabled) return;
+  const cutoff = Math.min(replayIndex,bars.length-1);
+  const anchor = autoVwapAnchor(bars,cutoff,options,activeTimeframeUnit,Boolean(chartBoot.externalMarket));
+  const points = anchoredVwapPoints(bars,anchor,cutoff+1,options.source);
+  const latest = points.at(-1);
+  if (legend) {
+    legend.textContent = latest && latest.index === cutoff
+      ? `自动锚定 VWAP ${chartPrice(latest.value)}`
+      : '自动锚定 VWAP · 锚点或成交量不足';
+    legend.title = anchor < 0 ? '' : `锚点 ${bars[anchor].date}`;
+  }
+  const plotted = points.filter(point => point.index + options.offset >= view.begin - 1
+    && point.index + options.offset <= view.end);
+  if (plotted.length) {
+    ctx.save();
+    ctx.strokeStyle = options.color;
+    ctx.lineWidth = options.width;
+    drawVwapLines(ctx,view,plotted,options.bands.filter(value=>value > 0),
+      options.bandMode === 'percentage',options.offset,null);
+    ctx.restore();
+  }
 }
 
 function drawAnchoredVwap(ctx, view, object, selected) {
@@ -1011,32 +1145,8 @@ function drawAnchoredVwap(ctx, view, object, selected) {
       ctx.fillText('锚定 VWAP · 请核对锚点 K 线和成交量', view.left + 8, view.top + 14);
     }
   } else {
-    const draw = (multiplier, hit = false) => {
-      ctx.beginPath();
-      let previous = null;
-      for (const point of points) {
-        const x = view.xGlobal(point.index);
-        const y = view.y(point.value + multiplier * point.deviation);
-        if (previous) {
-          ctx.lineTo(x,y);
-          if (hit) registerSegment(object.id,previous.x,previous.y,x,y);
-        } else {
-          ctx.moveTo(x,y);
-          if (hit) registerRect(object.id,x-5,y-5,x+5,y+5);
-        }
-        previous = {x,y};
-      }
-      ctx.stroke();
-    };
-    draw(0,true);
-    if (object.vwapBand) {
-      const multiplier = Math.min(10,Math.max(.1,Number(object.vwapMultiplier) || 1));
-      ctx.save();
-      ctx.globalAlpha *= .52;
-      draw(multiplier);
-      draw(-multiplier);
-      ctx.restore();
-    }
+    drawVwapLines(ctx,view,points,drawingVwapBands(object).filter(value=>value > 0),
+      object.vwapBandMode === 'percentage',0,object.id);
   }
   if (selected && anchor >= view.begin && anchor < end) {
     const x = view.xGlobal(anchor);
@@ -1094,6 +1204,14 @@ function drawRangeMeasurement(ctx, view, object, ax, ay, bx, by, draft) {
   ctx.fillStyle = object.textColor || '#e3e8ef';
   lines.forEach((line,index)=>ctx.fillText(line,x+width/2,y+14+index*15));
   if (!draft) registerRect(object.id,x,y,x+width,y+height);
+}
+
+function drawingVwapBands(object) {
+  if (Array.isArray(object.vwapBands)) return [0,1,2].map(index=>{
+    const value = Number(object.vwapBands[index]);
+    return Number.isFinite(value) && value >= 0 && value <= 100 ? value : 0;
+  });
+  return [object.vwapBand ? Math.min(10,Math.max(.1,Number(object.vwapMultiplier) || 1)) : 0,0,0];
 }
 
 function drawUserObject(ctx, view, object, draft = false) {
@@ -2460,8 +2578,10 @@ function renderToolSpecificSettings(object) {
     <label><input type="checkbox" data-setting="showLabel" ${object.showLabel===false?'':'checked'}>显示测量数据</label>
     <label><input type="checkbox" data-setting="rangeVolume" ${object.rangeVolume===false?'':'checked'}>显示可核验区间量</label>`;
   if(object.type==='anchoredVwap')extra=`
-    <label><input type="checkbox" data-setting="vwapBand" ${object.vwapBand?'checked':''}>显示成交量加权标准差带</label>
-    <label>倍数 <input type="number" data-vwap-multiplier min=".1" max="10" step=".1" value="${Math.min(10,Math.max(.1,Number(object.vwapMultiplier) || 1))}"></label>`;
+    <label>带宽模式<select data-setting="vwapBandMode"><option value="deviation">成交量加权标准差</option><option value="percentage">百分比</option></select></label>
+    ${drawingVwapBands(object).map((value,index)=>`<label>带宽 ${index+1}
+      <input type="number" data-vwap-band="${index}" min="0" max="100" step="any" value="${value}"></label>`).join('')}
+    <p class="notice">带宽为 0 时隐藏。</p>`;
   if(object.type==='text')extra=`<textarea data-setting="text" aria-label="笔记内容">${escapeChartHtml(object.text||'')}</textarea>`;
   const extensionLabel=()=>object.extendLeft?(object.extendRight?'双向延伸':'向左延伸'):object.extendRight?'向右延伸':'不要扩大';
   const extension=object.type==='rectangle'?`<div class="setting-row"><span>延伸</span><details class="position-stats rectangle-extend"><summary><span data-extension-label>${extensionLabel()}</span><span>⌄</span></summary><div class="stats-menu">
@@ -2470,15 +2590,18 @@ function renderToolSpecificSettings(object) {
     </div></details></div>`:'';
   host.innerHTML=`<div class="tool-setting-stack">${extension}${marker?paletteSettings(object):commonLineSettings(object,object.type==='rectangle'?'边框':'线条')}${extra}</div>`;
   bindDrawingStyle(host,object);
-  host.querySelector('[data-vwap-multiplier]')?.addEventListener('change',event=>{
-    const value = Number(event.target.value);
-    if (!Number.isFinite(value) || value < .1 || value > 10) {
-      event.target.value = object.vwapMultiplier || 1;
-      showToast('标准差倍数须在 0.1 至 10 之间');
+  host.querySelectorAll('[data-vwap-band]').forEach(field=>field.addEventListener('change',()=>{
+    const values = drawingVwapBands(object);
+    const index = Number(field.dataset.vwapBand);
+    const value = Number(field.value);
+    if (!field.value || !field.reportValidity()) {
+      field.value = values[index];
+      showToast('带宽须在 0 至 100 之间');
       return;
     }
-    commitObjectSetting(object,'vwapMultiplier',value);
-  });
+    values[index] = value;
+    commitObjectSetting(object,'vwapBands',values);
+  }));
   refreshFibStylePreviews(object);
   host.querySelectorAll('.rectangle-extend input').forEach(control=>control.addEventListener('change',()=>{
     host.querySelector('[data-extension-label]').textContent=extensionLabel();
@@ -3206,7 +3329,7 @@ function removeChartObjects(scope) {
   rememberObjects();
   if(scope!=='indicators')userObjects=userObjects.filter(object=>!indicatorSettings.remove_locked&&
     (object.locked||indicatorSettings.lock_drawings));
-  if(scope!=='drawings'){indicatorSettings.ema=false;indicatorSettings.volume=false;}
+  if(scope!=='drawings'){indicatorSettings.ema=false;indicatorSettings.volume=false;indicatorSettings.auto_vwap=null;}
   selectedId=null;document.querySelector('#selectedObject').classList.remove('visible');
   document.querySelector('#removeModal').classList.remove('show');
   savePrototypeState();updateObjectTree();renderWorkspace();

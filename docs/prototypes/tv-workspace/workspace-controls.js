@@ -194,7 +194,8 @@
       asof:bars.at(-1)?.date,tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
       locked:Boolean(indicatorSettings.lock_drawings),hidden,
       removeLocked:Boolean(indicatorSettings.remove_locked),
-      drawingCount:userObjects.length,indicatorCount:indicatorSettings.ema?1:0,
+      drawingCount:userObjects.length,indicatorCount:Number(Boolean(indicatorSettings.ema))+
+        Number(Boolean(indicatorSettings.auto_vwap?.enabled)),
       available:Object.keys(chartBoot.series||{}),
       time:bars[Math.min(end,bars.length-1)]?.date,range:[bars[begin]?.date,bars[Math.min(end,bars.length-1)]?.date],
       crosshair:pointer,dirty:pending>0||bridgeSaveFailed,replay:replayActive,
