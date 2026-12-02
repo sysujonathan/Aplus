@@ -509,7 +509,7 @@ context.canvas.getContext=()=>ctx;
 context.baseCanvas={width:0,height:0,getContext:()=>ctx};
 Object.assign(context.indicatorSettings,{ema:true,ema_daily:true,ema_width:1.5,ema_color:'#ff9800',ema_offset:-1});
 vm.runInContext(['sizeCanvas','drawHoldingLevels','volumePaneFor','formatBarVolume','storedAlertPeriod','drawVolumePane',
-  'drawCloseSeries','logPriceBounds','priceScaleCoordinates','drawSessionBreaks','renderWorkspace'].map(extract).join('\n'),context);paths=[];
+  'drawCloseSeries','logPriceBounds','priceScaleCoordinates','relativePriceAxis','drawSessionBreaks','renderWorkspace'].map(extract).join('\n'),context);paths=[];
 vm.runInContext('calculateEma();renderWorkspace()',context);
 assert.equal(vm.runInContext('sizeCanvas({width:100,height:50},100,50,1)',context),false,
   'an unchanged backing store must not be reset');
@@ -612,6 +612,29 @@ for (const kind of ['linear', 'log']) {
 }
 delete ctx.fillRect;
 context.indicatorSettings.price_scale = 'linear';
+vm.runInContext('renderWorkspace()',context);
+const relativeRows = context.bars;
+context.bars = relativeRows.map((row,index)=>({...row,close:40+index/100,high:42+index/100}));
+context.indicatorSettings.price_scale = 'percent';
+vm.runInContext('renderWorkspace()',context);
+let relativeView = context.canvas._view;
+const firstPrice = relativeView.rows[0].close;
+assert.equal(relativeView.axisPrice(firstPrice),'0.00%');
+assert.equal(relativeView.axisPrice(firstPrice*.9),'-10.00%');
+assert.ok(Math.abs(relativeView.priceAtY(relativeView.y(42))-42)<1e-10);
+vm.runInContext('panChart(10)',context);
+relativeView = context.canvas._view;
+assert.notEqual(relativeView.rows[0].close,firstPrice);
+assert.equal(relativeView.axisPrice(relativeView.rows[0].close),'0.00%');
+context.indicatorSettings.price_scale = 'index100';
+vm.runInContext('renderWorkspace()',context);
+relativeView = context.canvas._view;
+assert.equal(relativeView.axisPrice(relativeView.rows[0].close),'100.00');
+assert.equal(relativeView.axisPrice(relativeView.rows[0].close*1.1),'110.00');
+assert.equal(context.relativePriceAxis('index100',0),null);
+context.indicatorSettings.price_scale = 'linear';
+context.bars = relativeRows;
+context.viewOffset = 0;
 vm.runInContext('renderWorkspace()',context);
 for(const ratio of [.2,.5,.8]){
   const before=context.canvas._view;

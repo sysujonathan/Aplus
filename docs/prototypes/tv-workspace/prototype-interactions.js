@@ -604,6 +604,16 @@ function priceScaleCoordinates(low, high, top, height, inverted, toScale, fromSc
   };
 }
 
+function relativePriceAxis(mode, base) {
+  if (!['percent','index100'].includes(mode) || !Number.isFinite(base) || base <= 0) return null;
+  const origin = mode === 'index100' ? 100 : 0;
+  return {
+    fromPrice: price => (price - base) / base * 100 + origin,
+    toPrice: value => base + (value - origin) / 100 * base,
+    suffix: mode === 'percent' ? '%' : ''
+  };
+}
+
 function drawSessionBreaks(ctx, view) {
   if (!indicatorSettings.session_breaks || !/^m\d+$/.test(activeTimeframeUnit)) return;
   const {rows, begin, left, right, width, top, bottom, height, xGlobal, candleWidth} = view;
@@ -635,15 +645,22 @@ function setChartDisplayOption(key, enabled) {
   renderWorkspace();
 }
 
-function toggleLogPriceScale() {
-  if (!canvas._view) return;
+function setPriceScaleMode(mode) {
+  const previous = indicatorSettings.price_scale || 'linear';
+  if (!canvas._view || previous === mode) return;
   rememberObjects();
-  indicatorSettings.price_scale = canvas._view.logarithmic ? 'linear' : 'log';
-  priceZoom = 1;
-  priceCenterOffset = 0;
-  saveViewState();
+  indicatorSettings.price_scale = mode;
+  if (previous === 'log' || mode === 'log') {
+    priceZoom = 1;
+    priceCenterOffset = 0;
+    saveViewState();
+  }
   savePrototypeState();
   renderWorkspace();
+}
+
+function toggleLogPriceScale() {
+  setPriceScaleMode(indicatorSettings.price_scale === 'log' ? 'linear' : 'log');
 }
 
 function renderWorkspace(mode = 'all') {
@@ -676,7 +693,10 @@ function renderWorkspace(mode = 'all') {
   foregroundContext?.setTransform(ratio, 0, 0, ratio, 0, 0);
   const width = rect.width;
   const height = rect.height;
-  const right = 61;
+  const priceMode = indicatorSettings.price_scale || 'linear';
+  const relativeMode = priceMode === 'percent' || priceMode === 'index100';
+  const right = relativeMode ? 88 : 61;
+  const unavailable = document.querySelector('#relativePriceUnavailable');
   const compact = height < 260;
   const bottom = compact ? 52 : 76;
   // Keep even the hidden-state 8px animation clear of the time-axis hit area.
@@ -696,6 +716,7 @@ function renderWorkspace(mode = 'all') {
     volumeLegend.textContent = `成交量  ${formatBarVolume(index <= replayIndex ? bars[index]?.volume : null)}`;
   }
   if (!rows.length) {
+    if (unavailable) unavailable.hidden = true;
     if (renderBase) { ctx.clearRect(0, 0, width, height); ctx.fillStyle=css('--bg');ctx.fillRect(0,0,width,height); }
     overlay.clearRect(0, 0, width, height);
     foregroundContext?.clearRect(0, 0, width, height);
@@ -711,7 +732,7 @@ function renderWorkspace(mode = 'all') {
   const pricePadding = Math.max(priceHigh - priceLow, Math.abs(priceHigh) * .02, .01) * .08;
   const rawLow = priceLow - pricePadding;
   const rawHigh = priceHigh + pricePadding;
-  const logarithmic = indicatorSettings.price_scale === 'log' && priceLow > 0;
+  const logarithmic = priceMode === 'log' && priceLow > 0;
   const toScale = logarithmic ? Math.log : value => value;
   const fromScale = logarithmic ? Math.exp : value => value;
   const bounds = logarithmic ? logPriceBounds(priceLow, priceHigh) : {low:rawLow, high:rawHigh};
@@ -720,11 +741,24 @@ function renderWorkspace(mode = 'all') {
   const safeCenter = logarithmic ? clamp(center, -700 + span / 2, 700 - span / 2) : center;
   const scaleLow = safeCenter - span / 2, scaleHigh = safeCenter + span / 2;
   const low = fromScale(scaleLow), high = fromScale(scaleHigh);
+  const relative = relativeMode ? relativePriceAxis(priceMode, rows[0].close) : null;
+  const showRelative = relative && Number.isFinite(relative.fromPrice(low)) && Number.isFinite(relative.fromPrice(high));
+  const tickLow = showRelative ? relative.fromPrice(low) : scaleLow;
+  const tickHigh = showRelative ? relative.fromPrice(high) : scaleHigh;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max((tickHigh - tickLow) / 8, .000001))));
+  const stepRatio = (tickHigh - tickLow) / 8 / magnitude;
+  const priceStep = (stepRatio <= 1 ? 1 : stepRatio <= 2 ? 2 : stepRatio <= 5 ? 5 : 10) * magnitude;
+  const decimals = Math.max(2, -Math.floor(Math.log10(magnitude)));
+  const axisPrice = showRelative ? price => {
+    const relativeText = relative.fromPrice(price).toFixed(decimals);
+    return `${Number(relativeText) === 0 ? (0).toFixed(decimals) : relativeText}${relative.suffix}`;
+  } : chartPrice;
   const inverted = indicatorSettings.inverted_scale === true;
   const coordinates = priceScaleCoordinates(scaleLow, scaleHigh, top, plotHeight, inverted, toScale, fromScale);
   const y = value => logarithmic && value <= 0 ? (inverted ? -height : height) : coordinates.y(value);
   const logButton = document.querySelector('#logPriceScale');
   logButton?.setAttribute?.('aria-pressed', String(logarithmic));
+  if (unavailable) unavailable.hidden = !relativeMode || Boolean(showRelative);
   const futureSpace = Math.max(0, RIGHT_MARGIN_BARS - viewOffset);
   const candleWidth = plotWidth / Math.max(1, viewCount + RIGHT_MARGIN_BARS);
   // Keep the rendered row indexes integral without rounding the wheel anchor.
@@ -733,6 +767,7 @@ function renderWorkspace(mode = 'all') {
   const xGlobal = globalIndex => xFor(globalIndex - visible.begin, candleLeft, candleWidth);
   canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal, futureSpace };
   Object.assign(canvas._view, {logarithmic, inverted, toScale, priceAtY:coordinates.priceAtY, scaleLow, scaleHigh});
+  canvas._view.axisPrice = axisPrice;
   background._view = canvas._view;
   if(foreground)foreground._view = canvas._view;
 
@@ -748,13 +783,13 @@ function renderWorkspace(mode = 'all') {
   ctx.font = `${compact ? 10 : 12}px Segoe UI`;
   ctx.fillStyle = '#8c8f96';
   ctx.textAlign = 'left';
-  const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(span / 8, .000001))));
-  const stepRatio = span / 8 / magnitude;
-  const priceStep = (stepRatio <= 1 ? 1 : stepRatio <= 2 ? 2 : stepRatio <= 5 ? 5 : 10) * magnitude;
   const axisLabels = new Set();
-  for (let level = Math.ceil(scaleLow / priceStep) * priceStep; level <= scaleHigh; level += priceStep) {
-    const value = fromScale(level);
-    const label = chartPrice(value);
+  const firstTick = Math.ceil(tickLow / priceStep) * priceStep;
+  for (let i = 0; i < 12; i++) {
+    const level = firstTick + i * priceStep;
+    if (level > tickHigh) break;
+    const value = showRelative ? relative.toPrice(level) : fromScale(level);
+    const label = axisPrice(value);
     if (axisLabels.has(label)) continue;
     axisLabels.add(label);
     const py = Math.round(y(value)) + .5;
@@ -1683,7 +1718,7 @@ function updateCrosshair(point) {
   }
   crosshair.style.setProperty('--cy', `${cursorY}px`);
   document.querySelector('#crossPrice').textContent = inVolume
-    ? formatBarVolume(row?.volume) : chartPrice(price);
+    ? formatBarVolume(row?.volume) : (view.axisPrice || chartPrice)(price);
   document.querySelector('#crossDate').textContent = date;
   crosshair.classList.toggle('show',cursorMode==='cross'||Boolean(activeDrawingTool));
   const indicator=document.querySelector('#cursorIndicator');
@@ -2000,10 +2035,12 @@ function openPlotMenu(event) {
   if (!view) return;
   const point = eventPoint(event);
   if (point.x > view.width - view.right && point.y >= view.top && point.y <= view.top + view.plotHeight) {
-    showPlotMenu(event, [
-      ['反转价格轴', () => setChartDisplayOption('inverted_scale', !view.inverted), view.inverted],
-      ['对数价格轴', toggleLogPriceScale, view.logarithmic]
-    ]);
+    const mode = indicatorSettings.price_scale || 'linear';
+    const choices = [
+      ['线性价格轴','linear'], ['对数价格轴','log'], ['百分比','percent'], ['100 基准','index100']
+    ].map(([label,value])=>[label,()=>setPriceScaleMode(value),mode===value]);
+    choices.push(['反转价格轴',()=>setChartDisplayOption('inverted_scale',!view.inverted),view.inverted]);
+    showPlotMenu(event, choices);
     return;
   }
   if (point.x >= view.left && point.x <= view.width - view.right &&
