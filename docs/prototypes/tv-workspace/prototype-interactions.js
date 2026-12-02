@@ -79,6 +79,7 @@ let replayIntervalUnit = 'auto';
 let replayTimer = null;
 let preReplayView = null;
 let replayCutoffDate = null;
+let linkedReplayCutoff = null;
 let objectSettingsSnapshot = null;
 let objectSettingsHistory = null;
 let replayCalendarCursor = new Date(`${bars[Math.max(0, bars.length - 35)].date.slice(0, 10)}T00:00:00`);
@@ -631,7 +632,9 @@ function renderWorkspace(mode = 'all') {
   const visible = visibleWindow();
   const rows = visible.data;
   const volumePane = volumePaneFor(rows, top, height - bottom);
-  const plotHeight = Math.max(1, height - bottom - top - (volumePane?.height || 0));
+  const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom)
+    : canvas._view?.comparisonPane;
+  const plotHeight = Math.max(1, (comparisonPane?.top ?? volumePane?.top ?? height - bottom) - top);
   const volumeLegend = document.querySelector('#volumeLegend');
   if (volumeLegend) volumeLegend.hidden = !volumePane || !rows.length;
   if (volumeLegend && !volumeLegend.hidden) {
@@ -676,6 +679,7 @@ function renderWorkspace(mode = 'all') {
   const xGlobal = globalIndex => xFor(globalIndex - visible.begin, candleLeft, candleWidth);
   canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal, futureSpace };
   Object.assign(canvas._view, {logarithmic, toScale, priceAtY, scaleLow, scaleHigh});
+  canvas._view.comparisonPane = comparisonPane;
   background._view = canvas._view;
   if(foreground)foreground._view = canvas._view;
 
@@ -715,6 +719,7 @@ function renderWorkspace(mode = 'all') {
   });
 
   drawVolumePane(ctx, canvas._view);
+  window.aplusDrawComparisonPane?.(ctx, canvas._view);
   ctx.save(); ctx.beginPath(); ctx.rect(left, top, plotWidth, plotHeight); ctx.clip();
   ctx.strokeStyle = indicatorSettings.ema_color;
   ctx.globalAlpha = indicatorSettings.ema_alpha ?? 1;
@@ -838,7 +843,8 @@ function calculateEma() {
   const daily=chartBoot.series?.daily;
   const cutoff=blind?(replayCutoffDate||displayRows.at(-1).date):(daily||bars).at(-1).date;
   const calculationRows=unit===activeTimeframeUnit?displayRows:daily?
-    AplusChartIndicators.aggregate(daily.filter(row=>row.date<=cutoff),unit):
+    AplusChartIndicators.aggregate(daily.filter(row=>row.date<=(blind && cutoff?.length > 10
+      ? AplusChartIndicators.replayDayAtClock(cutoff) : cutoff)),unit):
     (chartBoot.series?.[unit]||[]).filter(row=>(chartBoot.seriesCloseDates?.[unit]?.[row.date]||row.date)<=cutoff);
   const values=calculationRows.map(row=>AplusChartIndicators.source(row,settings.ema_source));
   const calculated=AplusChartIndicators.average(values,Number(settings.ema_length));
@@ -1496,7 +1502,8 @@ function updateCrosshair(point) {
   const inPlot = point.x >= view.left && point.x <= view.width - view.right && point.y >= view.top && point.y <= view.height - view.bottom;
   hoverPoint=inPlot?point:null;
   const inVolume = view.volumePane && point.y >= view.volumePane.top && point.y <= view.volumePane.bottom;
-  const canResizeMargin = inPlot && !inVolume && !activeDrawingTool && cursorMode !== 'eraser';
+  const inComparison = view.comparisonPane && point.y >= view.comparisonPane.top && point.y <= view.comparisonPane.bottom;
+  const canResizeMargin = inPlot && !inVolume && !inComparison && !activeDrawingTool && cursorMode !== 'eraser';
   canvas.classList.toggle('right-margin-edge', gesture?.mode === 'right-margin' ||
     (canResizeMargin && point.x >= view.width - view.right - 8));
   canvas.classList.toggle('price-scale', point.x > view.width - view.right && point.y < view.height - 39);
@@ -1508,7 +1515,7 @@ function updateCrosshair(point) {
   try{date=chartCoordinates.dateAt(bars,index,activeTimeframeUnit);}catch(_error){date='交易日历未覆盖';}
   crosshair.style.setProperty('--cx', `${view.xGlobal(index)}px`);
   let price = point.value, cursorY = point.y;
-  if (!inVolume && magnetEnabled && row && cursorMode === 'cross' && !activeDrawingTool && !gesture) {
+  if (!inVolume && !inComparison && magnetEnabled && row && cursorMode === 'cross' && !activeDrawingTool && !gesture) {
     let distance = 6; // CSS pixels, independent of the price scale and screen DPI.
     for (const field of ['open', 'high', 'low', 'close']) {
       const y = view.y(row[field]);
@@ -1521,8 +1528,9 @@ function updateCrosshair(point) {
     }
   }
   crosshair.style.setProperty('--cy', `${cursorY}px`);
-  document.querySelector('#crossPrice').textContent = inVolume
-    ? formatBarVolume(row?.volume) : chartPrice(price);
+  const primaryPct = inComparison && view.comparisonPane.lines[0].points.find(point => view.begin+point.index === index)?.pct;
+  document.querySelector('#crossPrice').textContent = inVolume ? formatBarVolume(row?.volume)
+    : inComparison ? (Number.isFinite(primaryPct) ? `${primaryPct.toFixed(2)}%` : '—') : chartPrice(price);
   document.querySelector('#crossDate').textContent = date;
   crosshair.classList.toggle('show',cursorMode==='cross'||Boolean(activeDrawingTool));
   const indicator=document.querySelector('#cursorIndicator');
@@ -2475,11 +2483,18 @@ function applyDailyReference(quote) {
   return true;
 }
 function switchProductionTimeframe(timeframe, persist = true) {
+  if (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff) {
+    showToast('请先退出整套布局回放，再切换此图周期');
+    return false;
+  }
   const target = chartBoot.series?.[timeframe];
   if (!target?.length || timeframe === activeTimeframeUnit) return false;
   const cutoff = replayActive ? replayCutoffDate || bars[replayIndex].date : null;
-  const replayFrame = cutoff && chartBoot.series?.daily?.length ?
-    AplusChartIndicators.replayFrame(chartBoot.series,timeframe,cutoff,chartBoot.seriesCloseDates) : null;
+  const replayFrame = cutoff && chartBoot.series?.daily?.length
+    ? (cutoff.length > 10 || /^m\d+$/.test(timeframe)
+        ? AplusChartIndicators.linkedReplayFrame(chartBoot.series,timeframe,cutoff,chartBoot.seriesCloseDates)
+        : AplusChartIndicators.replayFrame(chartBoot.series,timeframe,cutoff,chartBoot.seriesCloseDates))
+    : null;
   const lastVisible = replayFrame ? replayFrame.index : cutoff ? target.findLastIndex(row =>
     (chartBoot.seriesCloseDates?.[timeframe]?.[row.date] || row.date) <= cutoff) : target.length - 1;
   if (lastVisible < 0) {showToast('所选日期之前没有已收盘的该周期K线');return false;}
@@ -2973,6 +2988,7 @@ function renderReplayCalendar() {
 }
 
 function openReplayDatePicker() {
+  if (linkedReplayCutoff) { showToast('请在发起回放的图格操作'); return; }
   const savedDate = chartBoot.production ? replayBookmarkDate : localStorage.getItem(`${tvStateKey}-replay-date`);
   const savedValue = localStorage.getItem(`${tvStateKey}-replay-index`);
   const savedIndex = savedValue === null ? Number.NaN : Number(savedValue);
@@ -3010,6 +3026,7 @@ function stopReplayTimer() {
 }
 
 function stepReplay() {
+  if (linkedReplayCutoff) return;
   const unit = replayIntervalUnit === 'auto' ? activeTimeframeUnit : replayIntervalUnit;
   const next = AplusChartIndicators.nextReplayDate(chartBoot.series || {[activeTimeframeUnit]:bars},unit,
     replayCutoffDate || bars[replayIndex].date,chartBoot.seriesCloseDates);
@@ -3021,6 +3038,7 @@ function stepReplay() {
 }
 
 function startReplayTimer() {
+  if (linkedReplayCutoff) return;
   clearInterval(replayTimer); replayPlaying = true; updateReplayUi();
   replayTimer = setInterval(stepReplay, Math.max(90, Math.round(1000 / replaySpeedValue)));
 }
@@ -3035,12 +3053,25 @@ function enterReplay(index, date = null) {
     const lastClosed = bars.findLastIndex(row => Date.parse(row.closeDate) <= Date.now());
     if (lastClosed >= 0) replayIndex = Math.min(replayIndex, lastClosed);
     replayCutoffDate = bars[replayIndex].closeDate || bars[replayIndex].date;
+  } else if (/^m\d+$/.test(activeTimeframeUnit)) {
+    const unit = activeTimeframeUnit;
+    const source = chartBoot.series?.[unit] || bars;
+    const start = date && source.find(row=>row.date.slice(0,10)===date);
+    replayCutoffDate = start?.date || replayCutoffDate;
+    const frame = AplusChartIndicators.replayFrame(chartBoot.series || {[unit]:source},unit,
+      replayCutoffDate,chartBoot.seriesCloseDates);
+    bars.splice(0,bars.length,...frame.rows);replayIndex=frame.index;
   } else if(daily?.length){
     const requested=date||replayCutoffDate;
     replayCutoffDate=(daily.findLast(row=>row.date<=requested)||daily[0]).date;
     const frame=AplusChartIndicators.replayFrame(chartBoot.series,activeTimeframeUnit,replayCutoffDate,chartBoot.seriesCloseDates);
     bars.splice(0,bars.length,...frame.rows);replayIndex=frame.index;
   }
+  finishReplayEntry();
+  showToast(`回放从 ${replayCutoffDate} 开始；未来K线已隐藏`);
+}
+
+function finishReplayEntry() {
   viewCount = Math.min(DEFAULT_VISIBLE_BARS, replayIndex + 1);
   replayBar.classList.add('visible');
   document.querySelector('#replayWatermark').classList.add('visible');
@@ -3049,15 +3080,17 @@ function enterReplay(index, date = null) {
   document.querySelector('#rightPanel').classList.add('replay-context');
   chartNavControls.classList.remove('visible');
   closeWorkspaceModal();calculateEma();updateReplayUi(); renderWorkspace();
-  showToast(`回放从 ${replayCutoffDate} 开始；未来K线已隐藏`);
 }
 
-function leaveReplay() {
+function leaveReplay(saveChoice = true) {
   stopReplayTimer();
-  if (document.querySelector('#saveReplayChoice').checked) {
+  if (saveChoice !== false && !linkedReplayCutoff && document.querySelector('#saveReplayChoice').checked) {
     replayBookmarkDate=replayCutoffDate || bars[replayIndex].date;
     localStorage.setItem(`${tvStateKey}-replay-date`, replayCutoffDate || bars[replayIndex].date);
-  } else {replayBookmarkDate=null;localStorage.removeItem(`${tvStateKey}-replay-date`);localStorage.removeItem(`${tvStateKey}-replay-index`);}
+  } else if (saveChoice !== false && !linkedReplayCutoff) {
+    replayBookmarkDate=null;localStorage.removeItem(`${tvStateKey}-replay-date`);
+    localStorage.removeItem(`${tvStateKey}-replay-index`);
+  }
   replayActive = false; replayIndex = bars.length - 1;
   replayCutoffDate = null;
   if(chartBoot.series?.[activeTimeframeUnit])bars.splice(0,bars.length,...structuredClone(chartBoot.series[activeTimeframeUnit]));
@@ -3073,7 +3106,45 @@ function leaveReplay() {
   }
   updateReadout(bars.at(-1));
   document.querySelectorAll('.quote b').forEach(node => {node.textContent=chartPrice(bars.at(-1).close);});
-  closeWorkspaceModal();calculateEma();renderWorkspace();savePrototypeState();showToast('已退出K线回放');
+  closeWorkspaceModal();calculateEma();renderWorkspace();
+  if (saveChoice !== false) savePrototypeState();
+  showToast('已退出K线回放');
+}
+
+function setLinkedReplayClock(cutoff) {
+  const curtain = document.querySelector('#linkedReplayCurtain');
+  if (!cutoff) {
+    const wasLinked = linkedReplayCutoff !== null;
+    linkedReplayCutoff = null;
+    if (wasLinked && replayActive) leaveReplay(false);
+    curtain.hidden = true;
+    document.body.classList.remove('linked-replay-follower');
+    document.body.classList.remove('linked-replay-pending');
+    return;
+  }
+  const frame = AplusChartIndicators.linkedReplayFrame(chartBoot.series || {}, activeTimeframeUnit,
+    cutoff, chartBoot.seriesCloseDates);
+  linkedReplayCutoff = cutoff;
+  document.body.classList.add('linked-replay-follower');
+  document.body.classList.toggle('linked-replay-pending', frame.index < 0);
+  curtain.hidden = frame.index >= 0;
+  if (frame.index < 0) {
+    curtain.textContent = `同步回放 · ${cutoff} · 当前周期暂无该时点可用K线`;
+    return;
+  }
+  clearInterval(replayTimer);
+  replayTimer = null;
+  replayPlaying = false;
+  if (!replayActive) {
+    preReplayView = {count:viewCount, offset:viewOffset, priceZoom, priceCenterOffset, timeframe:activeTimeframeUnit};
+  }
+  replayActive = true;
+  replayCutoffDate = /^m\d+$/.test(activeTimeframeUnit) || chartBoot.externalMarket
+    ? cutoff : AplusChartIndicators.replayDayAtClock(cutoff);
+  replayIndex = frame.index;
+  viewOffset = 0;
+  bars.splice(0, bars.length, ...frame.rows);
+  finishReplayEntry();
 }
 
 document.querySelector('#startReplay').addEventListener('click', openReplayDatePicker);
@@ -3095,6 +3166,7 @@ document.querySelector('#confirmReplayStart').addEventListener('click', () => {
 document.querySelector('#replayPlay').addEventListener('click', () => replayPlaying ? stopReplayTimer() : startReplayTimer());
 document.querySelector('#replayStep').addEventListener('click', () => { stopReplayTimer(); stepReplay(); });
 document.querySelector('#replayToLatest').addEventListener('click', () => {
+  if (linkedReplayCutoff) return;
   stopReplayTimer();replayIndex = bars.length - 1;
   if(chartBoot.series?.[activeTimeframeUnit])bars.splice(0,bars.length,...structuredClone(chartBoot.series[activeTimeframeUnit]));
   replayIndex=bars.length-1;
@@ -3102,7 +3174,8 @@ document.querySelector('#replayToLatest').addEventListener('click', () => {
     const lastClosed = bars.findLastIndex(row => Date.parse(row.closeDate) <= Date.now());
     if (lastClosed >= 0) replayIndex = lastClosed;
   }
-  replayCutoffDate = (chartBoot.externalMarket ? bars[replayIndex].closeDate : chartBoot.series?.daily?.at(-1).date)
+  replayCutoffDate = (chartBoot.externalMarket ? bars[replayIndex].closeDate :
+      /^m\d+$/.test(activeTimeframeUnit) ? bars[replayIndex].date : chartBoot.series?.daily?.at(-1).date)
     || chartBoot.seriesCloseDates?.[activeTimeframeUnit]?.[bars[replayIndex].date] || bars[replayIndex].date;
   viewOffset = 0;calculateEma();updateReplayUi();renderWorkspace();showToast('已更新到最后一根K线');
 });
@@ -3345,6 +3418,8 @@ function applyProductionContext() {
 const drawingToolShortcuts = new Map([['t','trend'], ['h','ray'], ['f','fib'], ['r','rectangle']]);
 const officialDrawingShortcuts = new Map([['t','trend'], ['h','horizontal'], ['v','vertical'], ['j','ray'], ['f','fib'], ['Shift+r','rectangle']]);
 window.addEventListener('keydown', event => {
+  if (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff &&
+      !document.querySelector('#linkedReplayCurtain').hidden) return;
   const editingText=event.target.matches?.('input,textarea,select,[contenteditable="true"]');
   const modalOpen=document.querySelector('#modalBackdrop').classList.contains('show') || Boolean(document.querySelector('dialog[open]'));
   if(!editingText&&!modalOpen){

@@ -113,5 +113,31 @@
     daily.forEach(row => ends.set(periodKey(row.date, unit), row.date));
     return [...ends.values()].find(date => date > cutoff) || null;
   }
-  root.AplusChartIndicators = {source, average, smooth, aggregate, mergeTimeframe, replayFrame, nextReplayDate};
+  function replayDayAtClock(clock) {
+    const day = clock.slice(0, 10);
+    const time = clock.length > 10 ? clock.slice(11, 16) : '15:00';
+    return time >= '15:00' ? day :
+      new Date(Date.parse(day + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
+  }
+  function linkedReplayFrame(series, unit, clock, closeDates = {}) {
+    const day = clock.slice(0, 10);
+    const time = clock.length > 10 ? clock.slice(11, 16) : '15:00';
+    const complete = series[unit] || [];
+    if (complete[0]?.closeDate) {
+      const cutoff = Date.parse(`${day}T${time}:00+08:00`);
+      const index = complete.findLastIndex(row => Date.parse(row.closeDate) <= cutoff);
+      return {rows: structuredClone(complete), index};
+    }
+    if (/^m\d+$/.test(unit)) {
+      const cutoff = `${day} ${time}`;
+      const index = complete.findLastIndex(row =>
+        (closeDates[unit]?.[row.date] || row.date).slice(0,16).replace('T',' ') <= cutoff);
+      return {rows:structuredClone(complete), index};
+    }
+    // A day/week/month view may only use daily bars already closed at the
+    // leader's time. A 10:00 replay cannot borrow that day's final high/close.
+    return replayFrame(series, unit, replayDayAtClock(clock), closeDates);
+  }
+  root.AplusChartIndicators = {source, average, smooth, aggregate, mergeTimeframe, replayFrame,
+    nextReplayDate, linkedReplayFrame, replayDayAtClock};
 })(globalThis);

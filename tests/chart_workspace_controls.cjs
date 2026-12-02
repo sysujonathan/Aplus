@@ -4,6 +4,7 @@ const elements=new Map();
 function element(id) {
   if(!elements.has(id))elements.set(id,{style:{setProperty(){}},classList:{add(){},remove(){},toggle(){}},
     listeners:{},children:[],setAttribute(){},append(child){this.children.push(child);},
+    replaceChildren(){this.children=[];},
     addEventListener(key,fn){this.listeners[key]=fn;},click(){this.clicked=true;}});
   return elements.get(id);
 }
@@ -60,7 +61,22 @@ const remote=[...structuredClone(context.userObjects),{...object,id:'peer'}];
 assert.equal(api.aplusWorkspaceDrawings(remote,7),true);
 assert.ok(context.undoStack[0].some(o=>o.id==='peer'),'local undo retains peer work');
 assert.equal(context.bridgeRevision,7);
+const minutes = ['10:13','10:14','10:15','10:16'].map((time,index) =>
+  ({date:`2026-10-30 ${time}`,close:[10,11,12,18][index]}));
+const compare = (symbol, bars) => api.aplusWorkspaceCommand({kind:'compare', value:{
+  symbol, minuteSource:'腾讯分钟行情', minuteAdjustment:'不复权', series:{m5:bars},
+}});
+assert.equal(compare('510300',minutes.slice(1).map((row,index)=>({...row,close:[100,108,101][index]}))),true);
+assert.equal(compare('512800',minutes.slice(1,3).map((row,index)=>({...row,close:[200,202][index]}))),true);
+const comparison = api.aplusComparisonPane(minutes,12,420);
+assert.equal(comparison.lines.length,3);
+for (const line of comparison.lines) {
+  assert.equal(line.points[0].index,1);
+  assert.equal(line.points[0].pct,0);
+  assert.equal(line.points.at(-1).index,2);
+}
 context.replayActive=true;
+assert.equal(api.aplusComparisonPane(minutes,12,420),null);
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'daily'}}),false);
 assert.equal(api.aplusWorkspaceCommand({kind:'compare',value:{source:'other',adjustment:'不复权',series:{}}}),false);
 console.log(JSON.stringify({ok:true,scopeCopy:true,pendingPreserved:true,peerUndoPreserved:true}));
