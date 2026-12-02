@@ -368,7 +368,11 @@ class Store:
         rows = self.rows('SELECT value FROM meta WHERE key=?', ('chart_workspace:'+identity,))
         return validate_document(json.loads(rows[0]['value'])) if rows else document()
 
-    def save_chart_document(self, identity, value, expected_revision):
+    def chart_strategy_visibility(self, scope):
+        rows = self.rows('SELECT value FROM meta WHERE key=?', ('chart_strategy_visibility:' + scope,))
+        return json.loads(rows[0]['value']) if rows else None
+
+    def save_chart_document(self, identity, value, expected_revision, *, strategy_visibility=None):
         """Analysis only. Optimistic concurrency protects other chart windows."""
         from .chart_workspace import validate_document
         value = validate_document(value)
@@ -381,6 +385,12 @@ class Store:
             value['revision'] = revision+1
             db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                        ('chart_workspace:'+identity, dumps(value)))
+            if strategy_visibility is not None:
+                # An untouched legacy value can seed the scope, but cannot
+                # overwrite a preference another window already created.
+                scope, visible, changed = strategy_visibility
+                db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE ?',
+                           ('chart_strategy_visibility:' + scope, dumps(visible), changed))
         return value['revision']
 
     def cached_tencent_minutes(self, code, unit):
@@ -725,6 +735,14 @@ class Store:
                 origin, target, identities = layout_copy
                 if not any(v.get('id') == target for v in data.get('layouts', [])):
                     raise ValueError('目标布局不存在')
+                origin_prefix = 'chart_strategy_visibility:pane:' + origin + ':'
+                target_prefix = 'chart_strategy_visibility:pane:' + target + ':'
+                self.execute(
+                    'INSERT INTO meta(key, value) '
+                    'SELECT ? || substr(key, ?), value FROM meta WHERE substr(key, 1, ?) = ? '
+                    'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                    (target_prefix, len(origin_prefix) + 1, len(origin_prefix), origin_prefix),
+                )
                 for identity in set(identities):
                     value = self.chart_document(identity)
                     copied = copy_layout_document(value, origin, target)

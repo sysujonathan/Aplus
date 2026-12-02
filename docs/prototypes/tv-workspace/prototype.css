@@ -106,8 +106,14 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .instrument-title b { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .exchange-dot, .badge { display: inline-grid; place-items: center; flex: 0 0 auto; border-radius: 50%; font-size: 10px; font-weight: 700; }
 .exchange-dot { width: 20px; height: 20px; background: #2d9c87; color: white; }
-.status-dot { width: 23px; height: 13px; border-radius: 8px; background: #303030; position: relative; }
-.status-dot::after { content: ""; position: absolute; left: 3px; top: 4px; width: 11px; height: 5px; border-radius: 4px; background: #9a9a9a; }
+.strategy-toggle { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; padding: 3px 2px; border: 0; border-radius: 4px; background: transparent; font-size: 11px; cursor: pointer; }
+.strategy-toggle span { width: 23px; height: 13px; border-radius: 8px; background: #555; position: relative; }
+.strategy-toggle span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 9px; height: 9px; border-radius: 50%; background: #fff; }
+.strategy-toggle[aria-checked="true"] span { background: var(--blue); }
+.strategy-toggle[aria-checked="true"] span::after { left: 12px; }
+.strategy-toggle:focus-visible { outline: 1px solid var(--blue); }
+#visibilityMenu [data-hide-scope="strategy"]::before { content: "✓"; visibility: hidden; margin-right: 6px; }
+#visibilityMenu [data-hide-scope="strategy"][aria-pressed="true"]::before { visibility: visible; }
 .session { color: #ffb74d; font-weight: 700; }
 .ohlc { color: #b8bbc2; flex-shrink:0; }
 .ohlc b { color: #d8d9dd; }

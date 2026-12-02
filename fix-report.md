@@ -1,3 +1,32 @@
+# 图表未来空间基线核查
+
+按任务书的停工条件，本轮在基线 1225bb8 暂停，生产代码未修改。此任务按 R2 核验，涉及图表视窗、绘图日期坐标与视图恢复的共享行为。
+
+## 盘前看图的实际边界
+
+- 生产组装使用 `gui/chart_shell.py`。载荷在 `gui/chart_bridge.py` 的 `_coordinate_dates()` 已生成未来轴日期。周、月线向末根 K 线以后生成五年的周五和月末周期标签。日线向后收录已确认的交易日，遇到首个未核实日期即停止。
+- 用仓库内置日历核算，假设末根日 K 为 2026-11-30，轴上已有 23 个未来交易日，最远到 2026-12-31。按 204 根默认视窗及 12 根固定留白，`panLimits()` 下限为 −11，右侧最多约占绘图区 11%。若末根为 2026-12-01，则有 22 个未来交易日，下限为 −10。这个算例能解释日线为何只能拖出很窄的空白。周、月线有不同的边界，仍需用实际周期与历史长度复核 Vance 的场景。
+- `chart-coordinates.js` 的 `dateAt()` 已能返回确认日历中的未来日期，越出范围会抛错。`capture()` 已保存日期，跨周期投影会优先匹配同一日期或周期。若要求日线半屏内每格均能锚定日期，半屏可能超出确认日历。任务需先明确超出确认日历的区间能否只供拖拽，或应采用何种能在行情到达后精确对齐的锚定规则。
+
+## 验证状态
+
+`node tests/chart_timeframe_regression.cjs` 在 1225bb8 通过，覆盖确认未来日期的日 → 周 → 月 → 日投影和超界抛错。日历核算用仓库的 `is_trading_day()`，未读取正式行情或数据库。Python 专项尝试未执行，系统 Python 缺少 pytest。
+
+| 任务书失败形态 | 本轮状态 |
+| --- | --- |
+| ① 未来空间内滚轮缩放 | 待实现后对照验证 |
+| ② 保存、重开、切周期、撤销与重做 | 基线通过日期锚定与跨周期投影子项，完整动作链待验证 |
+| ③ 回放截点后的 K 线隔离 | 待验证 |
+| ④ 切股重置与分钟图 | 待验证 |
+| ⑤ 未来偏移保存与恢复 | 待验证 |
+
+按停工条件无改动版本，渲染前后耗时对比、真实行情到达后的锚定、GitHub CI 和 Vance 桌面手感均未验收。并行策略标注任务同用 `prototype-interactions.js`，本轮只读，无变更冲突。
+
+本地 `origin/main` 与 HEAD 均为 1225bb8。Git 工作树元数据只读，无法更新引用或建分支。独立查询远端主线也遇到代理连接失败。本轮无提交、无 PR。
+
+<details>
+<summary>基线已有的 Store 修复报告</summary>
+
 # Store 崩溃后立即重启修复
 
 盘前及其他 Store 入口在前一进程留下 SQLite 回滚日志时，可在首次启动中完成恢复。此次为 R2 持久化启动修复，基线为 `98a9c5a`，负责人为 Codex，Lord 负责验收和提 PR。
@@ -153,3 +182,165 @@ FAILED tests/test_store_restart_recovery.py::test_restart_preserves_future_versi
 - 红绿：失败测试在 `9be4be2` 上复现失败（1 failed / 11.19s）；修后单项通过；`tests/test_store_update_compatibility.py`、`tests/test_version_update.py`、`tests/test_store_restart_recovery.py`、`tests/test_pa_growth_store.py` 四文件共 165 通过、4 跳过。
 - 扩展回归沿用上文命令：266 通过、20 跳过、26 失败，与 P2 轮数字一致（2 项 Windows 路径预期、18 项 Tk 无显示、6 项 Linux 缺 `ctypes.windll`）。
 - 启动耗时：正常 v9 库 `Store(root)` 11 次中位数 1.614ms，与 P2 轮 1.741ms 同带，无回退。
+
+## 2026-12-01 看图区策略标注开关第二轮核对
+
+拟交付的是 R1 看图区显示入口。原灰色装饰拨片位于标的标题行、D 左侧，确认没有事件绑定。按 Vance 的落位决定，拟原位改为带「策略标注」标签的开关，沿用眼睛菜单和对象树使用的 `indicatorSettings.strategy_visible`。
+
+### 切股口径与任务书不同，按事实差异条款停止
+
+基线为工作树及缓存的 `origin/main` `1225bb8415eff3387011e8450e7c3a6a2afd34c5`。原工作树 Git 元数据只读，命令行无法刷新远端引用。已在临时副本对齐该基线并建本地分支，GitHub 连接器的开放 PR 查询未返回条目。
+
+生产切股由 `production-controls.js` 调用 `activate_context()`，`gui/chart_embed.py` 随即调用 `refresh_workspace_boot()`，再重新加载页面。该函数在 `gui/chart_bridge.py` 按新标的（含来源、复权）读取图表文档，独立图表取 `web_state`，工作区取该文档中的 `pane_states[layout:pane]`。生产页初始化使用新标的的设置，缺少 `strategy_visible` 时默认开。因此仅新增入口无法同时沿用当前持久化口径并保证关掉后切股仍关。
+
+### 验收证据
+
+| 失败形态 | 本轮结果 |
+| --- | --- |
+| ① 关掉后切股 | 基线实证失败。用临时 Store 和合成 K 线保存 A 的 `strategy_visible=false`，重读 A 仍为 false。通过真实 `ChartSessionBridge.activate_context()` 切到无历史设置的 B 后，`state.indicators={}`，按前端默认值重新开启。独立图表与多图同一图格各复现一次。 |
+| ② 周线、月线往返 | 核对基线证据周期门控。新入口未实施，修后待验。 |
+| ③ 回放 | 核对基线渲染门。新入口未实施，回放进度的修后验收待做。 |
+| ④ 多图 | 同一图格切股已复现 ①。跨图格的基线保存按图表文档内的布局和图格键隔离，新入口作用范围待验。 |
+| ⑤ 分钟周期 | 日线证据的基线渲染门要求周期一致。分钟图上的新入口与其他功能待验。 |
+
+成功标准 1 和 3 的开关操作待验。成功标准 2 的跨标的保持已证实与基线冲突，同标的重开已验证能读取保存值，三个入口联动待验。此次仅执行切股专项复现，未运行定向套件或 Linux 全量失败集合对照。真实行情、Windows 桌面视觉、长期使用与 GitHub CI 均未验证。
+
+此次仅在根目录追加本地交付记录。生产代码、冻结文件与并行拖拽工作树均无本次改动，重绘与性能路径无变化。并行工作树也修改根目录 `fix-report.md`，后续提交应保留双方记录。当前无提交和 PR。需先明确切股时由当前图格沿用开关值的规则，包括切到已有相反保存值的标的时以哪一个值为准。
+
+## 2026-12-01 看图区策略标注开关第三轮交付
+
+**PR 标题**　Aplus：问题修复-图表-恢复策略标注开关并保持切股状态
+
+### 改动与使用影响
+
+标的标题行原装饰拨片原位、D 左侧现为「策略标注」开关。开关、眼睛菜单的「策略证据」项、对象树的「策略证据」勾选共用 `indicatorSettings.strategy_visible` 和原有重绘入口。标题行和对象树操作保留眼睛按钮本体上次选择的隐藏范围。眼睛菜单用勾号表示当前状态，初始开关外观由页面载入的保存值同步。
+
+切股前沿用原有保存握手，切股重载带入当前图格的显隐。Store 在现有图表保存事务中持久化该偏好。多图沿用既有布局和图格边界，独立图表共用独立看图偏好。尚无偏好时可读取旧标的文档里的值，新旧标的保存值与当前图格状态相反时，以当前图格状态为准。EMA 等其他指标继续按标的、来源、复权及原图格口径保存。策略计算、证据周期、回放边界和正式交易数据的写入路径保持原样。风险等级为 R2。
+
+拨动复用原有一次重绘和保存队列，增加图表初始化时的偏好查询和偏好变更时事务内的一条元数据写入，无新增轮询、定时器或扫描计算。首次保存也可将旧值录入偏好。
+
+### 验收记录
+
+| 失败形态 | 本地证据 |
+| --- | --- |
+| ① 切股跳档 | 真实 `ChartSessionBridge.activate_context()` 配合临时 Store 和合成 K 线。基线同标的重开仍关，独立图表与多图同图格切到无历史值和相反历史值各失败一次，共 4 红。修后覆盖同标的重开、无历史值、反向历史值、开着切到曾保存关的标的以及重启后读偏好。 |
+| ② 周/月线往返 | 真实渲染器预检关着切周、月、日仍不画，打开后按证据周期门控。现有周期套件另外执行实际周期切换函数，比较 K 线聚合与回放日期。 |
+| ③ 回放 | 新入口通过真实渲染器预检，打开但回放进度未到时无本例的缺口、证据标签及计划价位，进度到位后显示，再关即隐藏。现有 MTR 回放套件也覆盖未来证据门控。 |
+| ④ 多图 | 临时 Store 验证同一图格切股继续使用当前状态，相邻图格沿用原有作用范围和缺省状态。工作区 JS 套件验证既有同步范围。 |
+| ⑤ 分钟 | 分钟周期来回拨动均无策略证据，绘图渲染仍执行，分钟与日线切换相关预检通过。 |
+
+前端新增回归在基线上因缺少标题行入口而失败。修后验证三个入口的即时同步，以及开关对 BO、H1、Gap、Gap Floor、缺口框、计划线与价签的控制。关时仍绘制 K 线、EMA、用户绘图、提醒线和持仓价签。Linux 预检使用合成样本与 DOM/Canvas 替身，Vance 桌面视觉、真实行情和长期使用待验。
+
+## 2026-12-01 PR #198 评审修改：复制布局继承策略标注
+
+「复制当前布局」后，打开副本时每格的策略标注保持源图格的开关状态，EMA 等图格设置继续继承。本次为 R2 持久化修复。
+
+- 修复前，在 `c245f87` 通过真实 `ChartBridge.save_state()` 关闭源布局首格标注并保存 EMA 33，经 `Store.save_ui_preferences(..., layout_copy=...)` 复制后新建 Store 打开副本。启动数据仅有 `{'ema_length': 33}`，页面按默认值重新显示标注，新增回归报 `True is False`。相同用例在 `1225bb8` 上通过。
+- `workbench/store.py` 在现有布局复制事务内用目标布局 ID 写入各图格标注偏好，保留图格编号和值。原有图格文档复制、切股及页面载入路径继续沿用。冻结区已逐字节比对，无新增轮询或定时器。
+- `tests/test_chart_embedded_workflow.py` 的 `test_copy_layout_reopens_with_each_panes_saved_indicators` 断言副本首格关闭并保留 EMA 33、第二格显式打开并保留 EMA 44、无源设置的格子继续用缺省值，模拟末尾布局保存失败时副本不残留设置。
+
+### 本地验证
+
+Linux 使用同一 Python 虚拟环境对照修后工作树和 `1225bb8`。Python 定向集复跑第三轮 10 个文件，并按 Store 相邻契约加入 `test_flows.py`。Linux 扩展集沿用第三轮的 Store 恢复、Workbench、PA 成长、盘前、启动和安装恢复测试。
+
+```bash
+python -m pytest -q tests/{test_chart_annotations,test_chart_evidence,test_chart_embedded_workflow,test_chart_switch_transport,test_tv_workspace_prototype,test_chart_review_round2,test_chart_review_round3,test_workspace_watchlist_ux,test_watch_history_refresh,test_store_update_compatibility,test_flows}.py
+python -m pytest -q tests/test_store_restart_recovery.py tests/test_workbench.py tests/test_pa_growth_store.py tests/test_premarket_*.py tests/test_startup_*.py tests/test_installed_data_recovery.py tests/test_installed_schema_bridge.py
+```
+
+Node 两边各 8 个脚本通过：`workspace_controls`、`switch_regression`、`tools_regression`、`readout_layout`、`timeframe_regression`、`mtr_regression`、`live_regression`、`intraday_drawings`（运行 `node tests/chart_<名称>.cjs`）。修后版 `tools_regression` 保留第三轮新增的三个入口共用状态和载入外观断言，Python 定向集保留独立图表和多图的真实切股链路断言。
+
+| 套件 | 基线 `1225bb8` | 修后工作树 | 对照 |
+| --- | --- | --- | --- |
+| Python 定向 | 207 通过、4 跳过、2 失败 | 212 通过、4 跳过、2 失败 | 新增 1 个副本回归通过，第三轮 4 个切股回归通过。失败集合逐项一致，均为 Tk 无显示会话。 |
+| Linux 扩展 | 266 通过、20 跳过、26 失败 | 266 通过、20 跳过、26 失败 | 失败集合逐项一致。2 项 Windows 运行目录、18 项 Tk 无显示会话、6 项 Linux 缺少 `ctypes.windll`。 |
+
+本地验证使用临时 Store、合成行情和前端替身。Windows 桌面真机、真实行情、长期使用与本轮 GitHub CI 待验。原工作树 Git 元数据只读，推送试探因 GitHub 代理不可达而失败。本轮改动保留在原工作树，并在临时克隆的同名分支提交，供 Lord 补推。
+</details>
+
+## 第二轮核查（2026-12-01）
+
+按第二轮任务书的事实不符停工条款，在基线 `1225bb8` 暂停。交易员当前仍只能拖出原有的日历范围。本轮为 R2，预计涉及共享图表坐标、绘图与视图恢复。
+
+### 与任务书不同的基线行为
+
+- 任务书把趋势线、射线、通道线描述为共用 `view.futureSpace`。实际在 `prototype-interactions.js:839–844`，趋势线向右延伸时直接用像素边界 `plotRight`；在 870–873 行，水平射线也直接用 `plotRight`。通道线才使用 `view.end + view.futureSpace`，而且仅在两个锚点投影到不同 K 线时使用。930–935 行保留同根 K 线时的退化处理，只画两点线段，避免跨周期聚合后伪造斜率。若成功标准第 3 条也要求这种通道延伸到右缘，就会与现有跨周期契约冲突。
+- TradingView 对标场景还包括把最后一根 K 线拖出左缘。Aplus 的渲染在视窗无真实 K 线时会清空图层、置空 `canvas._view` 并提前返回（519–526 行），时间轴和绘图也随之消失。若允许整屏未来区，现有留白和延伸机制不足以支撑这一状态。
+
+### 验证与交付状态
+
+基线 `node tests/chart_timeframe_regression.cjs` 通过，覆盖已确认未来日期的跨周期锚定和超界抛错。期望修改后被替换的原断言是第 100 行对日线索引 16 的抛错检查；本轮未替换该断言。① 缩放、② 完整绘图保存重开及撤销重做、③ 回放、④ 切股与分钟、⑤ 视图状态恢复均未做改后验证。生产代码无变更，未做渲染耗时前后对比、真实标的验收或桌面验收。
+
+本地 HEAD 与缓存的 `origin/main` 均为 `1225bb8`。Git 元数据只读，无法更新引用或创建分支；本地 GitHub CLI 的代理连接也被沙箱禁止。本轮无提交、无 PR、无 GitHub CI。
+
+## 2026-12-01 看图区未来空间第三轮交付（Lord 补完验收）
+
+Codex 会话在第三轮执行中因虚拟机替换中断（09:16 CST），改动完整留在工作树；本节由 Lord 在工作树现状上补完验收、耗时对比与交付记录，前两轮核查节未动。
+
+### 轴位生成方式与上限
+
+`chart-coordinates.js` 新增 `futureAxis(last, timeframe)`：已确认日历（verified dates）仍是轴的第一段，日线已确认交易日到 2026-12-31 不变；超出已确认段之后，轴按显示周期步进外推——日线按工作日（周一至周五、每周 5 格）、周线按 7 天、月线按月末——计数上限到 9999 年，实际使用碰不到顶。`bounds()` 的 max 计入 `future.count`，拖拽上限不再由日历尽头决定；分钟轴同口径延伸。未来轴位只是坐标，不进 K 线数据、不参与 EMA20 与策略计算。
+
+### 端点锚定在行情到达后的对位方式
+
+画线端点按日期锚定保存。日期在已确认段内时走原有 rank 表对位；在未来段时由 `futureAxis` 的步进口径算出位置（日线 `offset(day)` 与已确认段连续衔接）。等那一天的真实 K 线到达、该日期进入已确认段后，同一日期改走 rank 表对位到那一天本身——锚的是日期，不是格子序号，所以线落在那一天上。
+
+### 两处定案（Lord 2026-12-01 定，依据已定成功标准）
+
+- 退化通道：跨周期聚合后两锚点落同一 K 线的通道没有可延伸的方向，保持现有两点线段渲染，不伸到右缘；有明确方向的趋势线/射线/通道线设了向右延伸的，伸进空白区画到绘图区右边缘（回归第 4 项实证到 exact plot edge）。
+- 拖拽深度：本轮做到最新 K 线落在左半屏、右侧至少半屏空白；末根 K 线完全拖出左缘（整屏空白）不在本轮，留作后续跟进。
+
+### 五种失败形态逐条
+
+新增回归 `tests/chart_future_pan_regression.cjs`（生产渲染器＋Canvas 桩）5/5 通过：①拖出状态下滚轮缩放保持指针下日期不跳变（wheel zoom retains the date under the pointer in future space）；②未来区拖拽、返回与日期往返一致，视图状态保存后按同一 revision 恢复未来偏移（drag, return and dates beyond the calendar；saveViewState restores the future offset）；③回放不渲染未来 K 线实体、不使用未来 OHLC（replay never renders future bodies or uses future OHLC）；④切周期（daily/weekly/monthly/m5 在同一回归内逐一走拖拽与日期往返）与右延画线到右边缘均通过；⑤深拖偏移下限实证（offset 可达 -163 量级、最新 K 线仍在左半屏内）。另：9 个 Node 图表回归脚本全过；六文件 pytest 工作树 103 通过、4 跳过，基线（origin/main 1225bb8 的 /tmp 对照树）102 通过、4 跳过，差 +1 为新增的未来状态重开断言，无回退。
+
+### 渲染耗时对比（同口径）
+
+用同一回归的 benchmark 模式（APLUS_BENCHMARK=1，合成 720 根日线、Canvas 桩渲染器，9 组×300 帧取中位数）在基线与工作树各跑一遍：偏移 0：基线 1.8344 ms/帧 → 新版 1.4265 ms/帧；偏移 -11：1.7362 → 1.3347；偏移 -163：0.5885 → 0.3793。三个偏移下新版均不慢于基线，无回退。口径说明：这是 Node 桩渲染的 JS 渲染路径计时（正是本次改动触及的部分）；`tests/chart_feedback_probe.py` 需要真实 WebView2 窗口、Linux 虚拟机跑不了，整窗耗时留待真机确认时一并看。
+
+### 交付状态
+
+分支 `lord/chart-future-pan-r2-report`（含前两轮核查报告提交 8cc9419 与本轮代码提交）；与 PR #198（标注开关，同改 prototype-interactions.js）的合并顺序：先合 #198，本分支随后 rebase。Windows 桌面真机手感（拖到半屏空白、画延长线、保存重开、切换周期）待 Vance 更新桌面版后确认。
+
+## 2026-12-01 PR #199 评审修改：重开图表按所属周期恢复视图
+
+R2。按日线装载页面、恢复保存的周线再切日线时，启动阶段现在先切到保存周期，再应用该周期的窗口根数、偏移、价格缩放和价格中心。保存周期不可用时保留启动周期的默认视图。生产和原型启动共用这段恢复逻辑，正常切周期仍缓存各自的未来区视图。
+
+### 红绿对照
+
+`tests/chart_future_pan_regression.cjs` 新增「reopening a saved weekly view does not seed the daily view」。用生产的视图保存、同 revision 加载、顶层视图初始化、`applyProductionContext` 和 `switchProductionTimeframe`，在 Canvas/DOM 桩和合成日、周 K 线上复查。周线保存值按窗口根数、偏移、价格缩放、价格中心顺序为 `96 / -32 / 1.7 / 0.35`。
+
+| 版本 | 重开后的周线 | 随后切到日线 |
+| --- | --- | --- |
+| 修复前 `b3475a2`（红） | 96 / -32 / 1.7 / 0.35 | 96 / -32 / 1.7 / 0.35 |
+| 主线基线 `1225bb8` | 96 / -32 / 1.7 / 0.35 | 204 / 0 / 1 / 0 |
+| 修复后（绿） | 96 / -32 / 1.7 / 0.35 | 204 / 0 / 1 / 0 |
+
+本轮代码只改 `docs/prototypes/tv-workspace/prototype-interactions.js` 的初始化入口及新增 Node 回归。K 线数据、EMA20 与策略计算路径沿用原实现。已核对 `core/strategies/`、`frozen_manifest.json` 与 `1225bb8` 无差异。
+
+### 图表回归
+
+- 修复后 9 个 Node 图表脚本全过，包含新增的重开切日线和第三轮 5 项未来空间断言。主线现有 8 个 Node 图表脚本全过，新增重开断言单独对照同样通过。
+- 六文件 pytest 沿用第三轮命令，覆盖 `test_chart_annotations.py`、`test_chart_evidence.py`、`test_chart_embedded_workflow.py`、`test_chart_switch_transport.py`、`test_intraday_drawings.py`、`test_tv_workspace_prototype.py`。修后 103 通过、4 跳过，主线 102 通过、4 跳过。失败集合均为空，跳过的 4 项均为相同的 Windows 专项。
+
+### 渲染耗时
+
+Node v24.22.1，`APLUS_BENCHMARK=1 node tests/chart_future_pan_regression.cjs`。沿用第三轮的合成 720 根日线和 Canvas 桩，每个偏移先热身 300 帧，再测 9 组 × 300 帧。修前、修后、修后、修前依次运行，再跑主线对照。以下为各次运行的中位数，单位 ms/帧。
+
+| 版本 | 偏移 0 | 偏移 -11 | 偏移 -163 |
+| --- | ---: | ---: | ---: |
+| 第三轮记录主线 `1225bb8` | 1.8344 | 1.7362 | 0.5885 |
+| 第三轮记录分支 `b3475a2` | 1.4265 | 1.3347 | 0.3793 |
+| 本轮修前第 1 次 | 5.3177 | 5.6408 | 1.4002 |
+| 本轮修后第 1 次 | 4.2648 | 4.6008 | 1.6677 |
+| 本轮修后第 2 次 | 4.9332 | 7.9417 | 1.3331 |
+| 本轮修前第 2 次 | 4.4161 | 4.3057 | 1.3879 |
+| 本轮主线 `1225bb8` | 5.9904 | 6.2851 | 1.9960 |
+
+本轮墙钟样本有波动，修后两个样本的 `-11` 中位数相差 3.3409 ms。当前环境的绝对耗时与第三轮历史值相差较大。逐字节核对确认 benchmark 使用的渲染、窗口、平移限位和时间轴函数与修前相同。初始化仍调用一次原有切周期路径，改动仅把保存视图的应用移到目标周期就绪后。Windows WebView2 整窗耗时与真实标的手感待桌面验收。
+
+### Linux 扩展回归与交付
+
+- 沿用本报告前文扩展 pytest 命令，在独立目录对照 `1225bb8` 与修后代码。两边均为 266 通过、20 跳过、26 失败。按测试 ID 排序比较，26 项失败逐项相同（2 项 Windows 路径预期、18 项 Tk 无显示、6 项 Linux 缺少 `ctypes.windll`）。
+- 与 #198 的 `c245f87` 试合仅 `fix-report.md` 有内容冲突，图表代码可自动合并。合并时须保留双方有效记录。本轮报告在原文件末尾追加，原有 21,222 字节完整保留。
+- 原工作树 Git 元数据只读且 Git 网络代理不可达。提交在同名分支的可写隔离副本生成，原工作树保留修改供 Lord 核对和补推。GitHub CI、真实行情和 Windows WebView2 人工验收待执行。
