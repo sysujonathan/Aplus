@@ -1174,7 +1174,7 @@ function volumeProfileForRange(object, range) {
   if (/^m\d+$/.test(unit) && !chartBoot.externalMarket && /^腾讯/.test(chartBoot.live?.source || '')
       && (!chartBoot.live.adjustment || chartBoot.live.adjustment === '不复权')) {
     for (const candidate of candidates) {
-      const verified = AplusChartIndicators.verifiedProfileMinutes(
+      const verified = AplusVolumeProfile.verifiedProfileMinutes(
         rows,candidate.rows,Number(unit.slice(1)),Number(candidate.key.slice(1)));
       if (verified) {
         samples = verified;
@@ -1183,7 +1183,7 @@ function volumeProfileForRange(object, range) {
       }
     }
   }
-  const profile = AplusChartIndicators.estimateVolumeProfile(samples,object.profileRows,object.profileArea);
+  const profile = AplusVolumeProfile.estimateVolumeProfile(samples,object.profileRows,object.profileArea);
   const result = profile ? {...profile,sourceUnit} : null;
   volumeProfileCache.set(object,{key,first,last,finer:candidates.map(candidate=>candidate.rows),result});
   return result;

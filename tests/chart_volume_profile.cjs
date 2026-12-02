@@ -11,8 +11,8 @@ function extract(name) {
 }
 
 const context = vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(assets,'chart-indicators.js'),'utf8'),context);
-const {estimateVolumeProfile,verifiedProfileMinutes} = context.AplusChartIndicators;
+vm.runInContext(fs.readFileSync(path.join(assets,'chart-volume-profile.js'),'utf8'),context);
+const {estimateVolumeProfile,verifiedProfileMinutes} = context.AplusVolumeProfile;
 const close = (value, expected) => assert.ok(Math.abs(value-expected) < 1e-9,`${value} ≠ ${expected}`);
 const range = {open:10,high:18,low:10,close:17,volume:80};
 const down = {open:13,high:13,low:12,close:12,volume:20};
