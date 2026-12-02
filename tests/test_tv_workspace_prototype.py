@@ -38,6 +38,10 @@ def test_production_tool_geometry_and_blind_rendering_in_javascript():
     assert run_node('chart_tools_regression.cjs')['ok']
 
 
+def test_volume_profile_estimation_and_replay_in_javascript():
+    assert run_node('chart_volume_profile.cjs')['ok']
+
+
 def test_mtr_selected_evidence_and_layout_in_production_javascript():
     assert run_node('chart_mtr_regression.cjs')['ok']
 

@@ -32,9 +32,9 @@ const toolNames = {
   horizontal: '水平线', vertical: '垂直线',
   short: '空头仓位', rectangle: '矩形', up: '向上箭头', down: '向下箭头',
   arrow: '箭头标记', path: '路径', channel: '平行通道', text: '文字', ruler: '测量',
-  anchoredVwap: '锚定 VWAP'
+  anchoredVwap: '锚定 VWAP', fixedVolumeProfile: '固定范围成交量分布图', anchoredVolumeProfile: '锚定成交量分布图'
 };
-const onePointTools = new Set(['ray', 'horizontal', 'vertical', 'up', 'down', 'text', 'anchoredVwap']);
+const onePointTools = new Set(['ray', 'horizontal', 'vertical', 'up', 'down', 'text', 'anchoredVwap', 'anchoredVolumeProfile']);
 const fibLevelDefaults = [
   [0, true, '#4caf50'], [.236, false, '#4caf50'], [.382, false, '#4caf50'], [.5, true, '#4caf50'],
   [.618, false, '#4caf50'], [.786, false, '#4caf50'], [1, true, '#4caf50'], [1.618, false, '#4caf50'],
@@ -1044,6 +1044,103 @@ function drawAnchoredVwap(ctx, view, object, selected) {
   }
 }
 
+const volumeProfileCache = new WeakMap();
+
+function volumeProfileForRange(object, range) {
+  const unit = activeTimeframeUnit;
+  const minuteSources = chartBoot.minuteHistory || {};
+  const candidates = ['m1','m5'].map(key => ({key, rows:minuteSources[key] || chartBoot.series?.[key]}));
+  const key = [unit,range.start,range.end,object.profileRows,object.profileArea].join(':');
+  const current = volumeProfileCache.get(object);
+  if (current?.key === key && current.series === bars
+      && candidates.every((candidate,i) => candidate.rows === current.finer[i])) return current.result;
+
+  const rows = bars.slice(range.start,range.end + 1);
+  let sourceUnit = unit, samples = rows;
+  if (/^m\d+$/.test(unit) && !chartBoot.externalMarket && /^腾讯/.test(chartBoot.live?.source || '')
+      && (!chartBoot.live.adjustment || chartBoot.live.adjustment === '不复权')) {
+    for (const candidate of candidates) {
+      const verified = AplusChartIndicators.verifiedProfileMinutes(
+        rows,candidate.rows,Number(unit.slice(1)),Number(candidate.key.slice(1)));
+      if (verified) {
+        samples = verified;
+        sourceUnit = candidate.key;
+        break;
+      }
+    }
+  }
+  const profile = AplusChartIndicators.estimateVolumeProfile(samples,object.profileRows,object.profileArea);
+  const result = profile ? {...profile,sourceUnit} : null;
+  volumeProfileCache.set(object,{key,series:bars,finer:candidates.map(candidate=>candidate.rows),result});
+  return result;
+}
+
+function drawVolumeProfile(ctx, view, object, selected, draft) {
+  const loadedIndex = point => point.date
+    ? chartCoordinates.indexForDate(bars,point.date,activeTimeframeUnit) : Math.round(point.index);
+  const a = loadedIndex(object.a);
+  const b = object.type === 'fixedVolumeProfile' ? loadedIndex(object.b || object.a) : replayIndex;
+  if (a < 0 || b < 0 || a > replayIndex || b > replayIndex) {
+    if (selected) {
+      ctx.font = '11px Segoe UI';
+      ctx.fillText('成交量分布 · 当前周期未加载锚点',view.left+8,view.top+15);
+    }
+    return;
+  }
+  const start = Math.min(a,b), end = Math.max(a,b);
+  if (end < view.begin || start >= view.end) return;
+  const left = Math.max(view.left,view.xGlobal(start)-view.candleWidth/2);
+  const right = Math.min(view.width-view.right,view.xGlobal(end)+view.candleWidth/2);
+  if (right <= left) return;
+  const profile = volumeProfileForRange(object,{start,end});
+  if (!profile) {
+    if (selected) {
+      ctx.font = '11px Segoe UI';
+      ctx.fillText('成交量分布 · 当前区间缺少有效量价数据',view.left+8,view.top+15);
+    }
+  } else {
+    const width = Math.min(Math.max(12,(right-left)*.66),180,view.plotWidth*.38);
+    const peak = profile.levels[profile.peak].total;
+    const alpha = ctx.globalAlpha;
+    const bottom = view.top + view.plotHeight;
+    profile.levels.forEach((level,index) => {
+      if (!level.total) return;
+      const top = Math.max(view.top,view.y(level.high));
+      const endY = Math.min(bottom,view.y(level.low));
+      if (endY < top) return;
+      const w = width * level.total / peak;
+      const up = w * level.up / level.total;
+      const height = Math.max(2,endY-top);
+      ctx.globalAlpha = alpha * (index >= profile.first && index <= profile.last ? .78 : .38);
+      ctx.fillStyle = '#38b9a9';
+      ctx.fillRect(right-w,top,up,height);
+      ctx.fillStyle = '#5182ed';
+      ctx.fillRect(right-w+up,top,w-up,height);
+      if (!draft) registerRect(object.id,right-w,top,right,top+height);
+    });
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = object.width || 2;
+    ctx.strokeStyle = ctx.fillStyle = object.color || '#eeae64';
+    ctx.font = '11px Segoe UI';
+    ctx.textAlign = 'left';
+    if (object.profileShowLevels !== false) {
+      const reference = new Map();
+      for (const [label, price] of [['POC',profile.poc],['VAH',profile.vah],['VAL',profile.val]]) {
+        reference.set(price,reference.has(price) ? reference.get(price)+'/'+label : label);
+      }
+      for (const [price, label] of reference) {
+        const y = view.y(price);
+        ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(right,y); ctx.stroke();
+        ctx.fillText(`${label} ${chartPrice(price)}`,left+4,y-3);
+        if (!draft) registerSegment(object.id,left,y,right,y);
+      }
+    }
+    ctx.fillText(`量价估算 · ${periodLabel(profile.sourceUnit)}`,Math.max(view.left+4,right-128),view.top+14);
+  }
+  if (selected && !draft) drawSelectionHandles(ctx,object,
+    view.xGlobal(a),view.y(bars[a].close),view.xGlobal(b),view.y(bars[b].close));
+}
+
 function drawUserObject(ctx, view, object, draft = false) {
   object=window.previewDrawingForRender?.(object)||object;
   if (!object || !object.a) return;
@@ -1064,6 +1161,11 @@ function drawUserObject(ctx, view, object, draft = false) {
 
   if (object.type === 'anchoredVwap') {
     drawAnchoredVwap(ctx, view, object, selectedObjectNow && !draft);
+    ctx.restore();
+    return;
+  }
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) {
+    drawVolumeProfile(ctx,view,object,selectedObjectNow,draft);
     ctx.restore();
     return;
   }
@@ -1406,7 +1508,7 @@ function exitDrawingMode() {
 
 function placeDrawing(point, snapPrice = true) {
   const snapped = snapPrice ? snapDrawingPoint(point) : {index:Math.round(point.index), value:point.value};
-  if (activeDrawingTool === 'anchoredVwap') {
+  if (['anchoredVwap','fixedVolumeProfile','anchoredVolumeProfile'].includes(activeDrawingTool)) {
     const anchor = snapped.index >= 0 && snapped.index <= replayIndex ? bars[snapped.index] : null;
     if (!anchor) {
       showToast('请选择已经加载的 K 线作为锚点');
@@ -1452,6 +1554,7 @@ function placeDrawing(point, snapPrice = true) {
   if (object.type === 'short') object.stop = object.a.value + Math.abs(object.b.value - object.a.value) * .55;
   if (object.type === 'channel') object.c = snapped;
   if (object.type==='anchoredVwap')object.color='#45c8ae';
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) object.color='#eeae64';
   if (object.type==='up')object.color='#089981';
   if (object.type==='down')object.color='#f23645';
   if (['up','down'].includes(object.type))object.fontSize=14;
@@ -1728,6 +1831,19 @@ function moveObjectFromOriginal(object, original, start, point, handle) {
     if (index < 0 || index > replayIndex || !bars[index]) return;
     const row = bars[index];
     object.a = object.b = {index,value:row.close,date:row.date};
+    return;
+  }
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(original.type)) {
+    const fixed = original.type === 'fixedVolumeProfile';
+    const previous = fixed ? [original.a,original.b] : [original.a];
+    const delta = Math.round(point.index-start.index);
+    const indices = previous.map((anchor,i) => handle
+      ? Math.round(handle === (i === 0 ? 'a' : 'b') ? point.index : anchor.index)
+      : Math.round(anchor.index+delta));
+    if (indices.some(index => index < 0 || index > replayIndex || !bars[index])) return;
+    const moved = indices.map((index,i) => index === Math.round(previous[i].index) ? previous[i]
+      : {index,value:bars[index].close,date:bars[index].date});
+    [object.a,object.b] = [moved[0],moved[1] || moved[0]];
     return;
   }
   if (handle) {
@@ -2371,6 +2487,25 @@ function renderToolSpecificSettings(object) {
   if(object.type==='trend'||(object.type==='arrow'&&!object.arrow_marker_version)){renderTrendSettings(object);return;}
   if(object.type==='channel'){renderChannelSettings(object);return;}
   const host=document.querySelector('#toolSpecificSettings');
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) {
+    const rows = Math.min(96,Math.max(8,Math.round(Number(object.profileRows)) || 24));
+    const area = Math.min(100,Math.max(1,Math.round(Number(object.profileArea)) || 70));
+    host.innerHTML = `<div class="tool-setting-stack">${commonLineSettings(object,'参考价位')}
+      <label>价位分箱数 <input type="number" min="8" max="96" step="1" data-profile-number="profileRows" value="${rows}"></label>
+      <label>价值区目标比例（%） <input type="number" min="1" max="100" step="1" data-profile-number="profileArea" value="${area}"></label>
+      <label><input type="checkbox" data-setting="profileShowLevels" ${object.profileShowLevels!==false?'checked':''}>显示 POC、VAH 和 VAL</label>
+      <p class="notice">按 K 线高低区间估算分布，按 K 线涨跌方向分色。</p></div>`;
+    bindDrawingStyle(host,object);
+    host.querySelectorAll('[data-profile-number]').forEach(input=>input.addEventListener('change',()=>{
+      const value = Number(input.value), key = input.dataset.profileNumber;
+      if (!Number.isInteger(value) || value < Number(input.min) || value > Number(input.max)) {
+        input.value = key === 'profileRows' ? rows : area;
+        return;
+      }
+      commitObjectSetting(object,key,value);
+    }));
+    return;
+  }
   const marker=['up','down','text'].includes(object.type)||Boolean(object.arrow_marker_version);
   let extra='';
   if(object.type==='rectangle'||(object.type==='path'&&!object.path_version))extra=`
@@ -2410,6 +2545,27 @@ function renderToolSpecificSettings(object) {
 
 function renderCoordinateSettings(object) {
   const host = document.querySelector('#coordinateSettings');
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) {
+    const keys = object.type === 'fixedVolumeProfile' ? ['a','b'] : ['a'];
+    host.innerHTML = keys.map((key,i)=>{
+      const point = object[key];
+      const index = point.date ? chartCoordinates.indexForDate(bars,point.date,activeTimeframeUnit) : point.index;
+      return `<label>锚点 ${i+1} K 线序号 <input type="number" min="1" max="${replayIndex+1}"
+        step="1" value="${index >= 0 ? index+1 : ''}" data-profile-anchor="${key}"></label>`;
+    }).join('');
+    host.querySelectorAll('[data-profile-anchor]').forEach(input=>input.addEventListener('change',()=>{
+      const index = Number(input.value) - 1;
+      if (!Number.isInteger(index) || index < 0 || index > replayIndex || !bars[index]) {
+        showToast('请选择已经加载的 K 线作为锚点');
+        return;
+      }
+      rememberObjects();
+      object[input.dataset.profileAnchor] = {index,value:bars[index].close,date:bars[index].date};
+      if (keys.length === 1) object.b = object.a;
+      savePrototypeState();renderWorkspace('overlay');
+    }));
+    return;
+  }
   if (object.type === 'anchoredVwap') {
     const date = object.a.date;
     const index = date ? chartCoordinates.indexForDate(bars,date,activeTimeframeUnit) : object.a.index;

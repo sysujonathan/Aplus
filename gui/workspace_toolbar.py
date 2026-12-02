@@ -15,7 +15,8 @@ FAVORITES = (
 )
 FAVORITE_CHOICES = (*FAVORITES, ('fibExtension','斐波那契趋势扩展'), ('anchoredVwap','锚定 VWAP'),
                     ('horizontal','水平线'), ('vertical','垂直线'), ('text','文字'), ('smile','图标'), ('ruler','测量'),
-                    ('zoom','框选放大'), ('zoomOut','框选缩小'))
+                    ('zoom','框选放大'), ('zoomOut','框选缩小'),
+                    ('fixedVolumeProfile','固定范围成交量分布图'), ('anchoredVolumeProfile','锚定成交量分布图'))
 GROUPS = {
     'cross': [('十字线','cross'),('圆点','cursor-dot'),('箭头','cursor-arrow'),
               ('荧光笔','cursor-highlight'),('橡皮擦','cursor-eraser')],
@@ -30,8 +31,9 @@ GROUPS = {
             ('江恩',),('江恩箱',None),('固定江恩正方',None),('江恩正方',None),('江恩扇',None)],
     'patterns': [('形态',),('XABCD形态',None),('头肩形态',None),('艾略特波浪',None)],
     'long': [('预测',),('多头仓位','long'),('空头仓位','short'),('仓位预测',None),('K线形态',None),
-             ('模拟K线',None),('扇形',None),('基于成交量',),('锚定 VWAP','anchoredVwap'),('固定范围成交量分布图',None),
-             ('锚定成交量分布图',None),('测量',),('价格范围','ruler'),('日期范围',None),('日期和价格范围',None)],
+             ('模拟K线',None),('扇形',None),('基于成交量',),('锚定 VWAP','anchoredVwap'),
+             ('固定范围成交量分布图','fixedVolumeProfile'),('锚定成交量分布图','anchoredVolumeProfile'),
+             ('测量',),('价格范围','ruler'),('日期范围',None),('日期和价格范围',None)],
     'path': [('笔刷',),('笔刷',None),('荧光笔',None),('箭头',),('箭头标记','arrow'),('箭头',None),
              ('向上箭头','up'),('向下箭头','down'),('形状',),('矩形','rectangle'),('旋转矩形',None),
              ('路径','path'),('圆',None),('椭圆',None),('折线',None),('三角形',None),('弧形',None),('曲线',None),('双曲线',None)],

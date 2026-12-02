@@ -543,6 +543,29 @@ def test_anchored_vwap_alert_follows_weighted_curve_and_waits_for_volume(tmp_pat
     assert not event and '锚点' in waiting['status']
 
 
+@pytest.mark.parametrize(('kind', 'point_count'), [
+    ('fixedVolumeProfile', 2),
+    ('anchoredVolumeProfile', 1),
+])
+def test_volume_profile_drawing_round_trips_anchors_and_settings(tmp_path, kind, point_count):
+    store = Store(tmp_path)
+    frame = bars(closes=[10, 11])
+    context = dict(frame=frame, code='sz.000001', timeframe='daily', context_kind='watch',
+                   record={'source': 'baostock', 'adjustment': '前复权'})
+    boot = workspace_boot(store, context)
+    drawing = dict(id='profile', type=kind, a=dict(index=0, value=10), priceBasis='前复权',
+                   profileRows=32, profileArea=75)
+    if point_count == 2:
+        drawing['b'] = dict(index=1, value=11)
+    ChartBridge(store, boot).save_state(dict(objects=[drawing], timeframe='daily'))
+
+    saved = store.chart_document(boot['identity'])['drawings'][0]
+    assert saved['points'] == list(map(list, zip(frame.date[:point_count], [10, 11])))
+    restored = workspace_boot(store, context)['drawings'][0]
+    assert restored['type'] == kind
+    assert (restored['profileRows'], restored['profileArea']) == (32, 75)
+
+
 @pytest.mark.parametrize('timeframe', ['weekly', 'monthly'])
 def test_aggregate_view_save_preserves_original_drawing_coordinates(tmp_path, timeframe):
     store = Store(tmp_path)
