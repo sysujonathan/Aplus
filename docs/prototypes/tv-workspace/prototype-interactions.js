@@ -29,10 +29,11 @@ const focusIndex = index => {
 };
 const toolNames = {
   fib: '斐波那契回撤', long: '多头仓位', ray: '水平射线', trend: '趋势线',
+  horizontal: '水平线', vertical: '垂直线',
   short: '空头仓位', rectangle: '矩形', up: '向上箭头', down: '向下箭头',
   arrow: '箭头标记', path: '路径', channel: '平行通道', text: '文字', ruler: '测量'
 };
-const onePointTools = new Set(['ray', 'up', 'down', 'text']);
+const onePointTools = new Set(['ray', 'horizontal', 'vertical', 'up', 'down', 'text']);
 const fibLevelDefaults = [
   [0, true, '#4caf50'], [.236, false, '#4caf50'], [.382, false, '#4caf50'], [.5, true, '#4caf50'],
   [.618, false, '#4caf50'], [.786, false, '#4caf50'], [1, true, '#4caf50'], [1.618, false, '#4caf50'],
@@ -313,7 +314,7 @@ function prependChartHistory(unit, rows, closeDates) {
 }
 
 async function loadOlderHistoryNearEdge(targetDate = null) {
-  if (!chartBoot.embedded || replayActive || draftAnchor || gesture || closingWorkspace ||
+  if ((!chartBoot.embedded && !window.pywebview?.api?.read_older_minutes) || replayActive || draftAnchor || gesture || closingWorkspace ||
       (!targetDate && visibleWindow().begin > 36)) return;
   if (readingOlderHistory) return targetDate ? readingOlderHistory : undefined;
   const unit = activeTimeframeUnit;
@@ -322,9 +323,33 @@ async function loadOlderHistoryNearEdge(targetDate = null) {
     const history = chartBoot.minuteHistory?.[unit];
     const edge = history?.findIndex(row => row.date === before);
     if (edge > 0) prependChartHistory(unit, history.slice(Math.max(0, edge - 400), edge));
-    else showHistoryEnd(unit, before);
+    else {
+      const api = window.pywebview?.api;
+      if (!api?.read_older_minutes || chartBoot.externalMarket || historyEnd.get(unit) === before) {
+        showHistoryEnd(unit, before);
+        return;
+      }
+      const token = chartBoot.sessionToken;
+      readingOlderHistory = Promise.resolve().then(async () => {
+        const args = token == null ? [unit, before] : [unit, before, token];
+        const result = await api.read_older_minutes(...args);
+        if (chartBoot.sessionToken !== token || activeTimeframeUnit !== unit || replayActive ||
+            draftAnchor || gesture || closingWorkspace || chartBoot.series[unit][0].date !== before) return;
+        if (result.rows?.length) {
+          chartBoot.minuteHistory ||= {};
+          chartBoot.minuteHistory[unit] = result.rows.concat(chartBoot.minuteHistory[unit] || chartBoot.series[unit]);
+          prependChartHistory(unit, result.rows);
+        }
+        else { historyEnd.set(unit, before); showHistoryEnd(unit, before); }
+      }).catch(() => {
+        if (!closingWorkspace && chartBoot.sessionToken === token) showToast('暂时无法读出已保存的分钟K线');
+      });
+      try { await readingOlderHistory; }
+      finally { readingOlderHistory = null; }
+    }
     return;
   }
+  if (!chartBoot.embedded) return;
   const history = chartBoot.snapshotHistory;
   const api = window.pywebview?.api;
   if (!history?.initial[unit] || !api?.read_older_history) return;
@@ -495,12 +520,82 @@ function timeAxisTicks(view) {
   return selected.sort((a,b)=>a.index-b.index);
 }
 
+function volumePaneFor(rows, top, bottom) {
+  if (!indicatorSettings.volume || indicatorSettings.indicators_visible === false || bottom <= top + 4) return null;
+  const height = Math.min(100, Math.max(1, Math.round((bottom - top) * .24)));
+  const max = rows.reduce((peak, row) => Number.isFinite(row.volume) ? Math.max(peak, row.volume) : peak, 0);
+  return {top:bottom - height, bottom, height, max};
+}
+
+function storedAlertPeriod(unit) {
+  return ({m1:'1m',m5:'5m',m15:'15m',m30:'30m',m60:'1h'})[unit] || unit;
+}
+
+function formatBarVolume(value) {
+  return Number.isFinite(value) && value >= 0 ? value.toLocaleString('zh-CN', {maximumFractionDigits:8}) : '—';
+}
+
+function drawVolumePane(ctx, view) {
+  const pane = view.volumePane;
+  if (!pane) return;
+  ctx.save();
+  ctx.strokeStyle = css('--grid');
+  ctx.beginPath(); ctx.moveTo(view.left, pane.top + .5); ctx.lineTo(view.width, pane.top + .5); ctx.stroke();
+  ctx.beginPath(); ctx.rect(view.left, pane.top + 1, view.plotWidth, pane.height - 1); ctx.clip();
+  const width = Math.max(1, view.candleWidth * .62);
+  view.rows.forEach((row, index) => {
+    if (!Number.isFinite(row.volume) || row.volume <= 0 || pane.max <= 0) return;
+    const height = Math.max(1, row.volume / pane.max * (pane.height - 3));
+    ctx.fillStyle = row.close >= row.open ? '#a7afb9' : '#2962ff';
+    ctx.fillRect(view.xGlobal(view.begin + index) - width / 2, pane.bottom - height, width, height);
+  });
+  ctx.restore();
+}
+
+function drawCloseSeries(ctx, view, filled) {
+  const {rows, xGlobal, begin, y} = view;
+  ctx.save();
+  ctx.beginPath();
+  rows.forEach((row, i) => {
+    if (i) ctx.lineTo(xGlobal(begin + i), y(row.close));
+    else ctx.moveTo(xGlobal(begin), y(row.close));
+  });
+  ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 2; ctx.stroke();
+  if (filled) {
+    const baseline = view.top + view.plotHeight;
+    ctx.lineTo(xGlobal(begin + rows.length - 1), baseline);
+    ctx.lineTo(xGlobal(begin), baseline);
+    ctx.closePath();
+    const gradient = ctx.createLinearGradient(0, view.top, 0, baseline);
+    gradient.addColorStop(0, 'rgba(41,98,255,.45)'); gradient.addColorStop(1, 'rgba(41,98,255,.04)');
+    ctx.fillStyle = gradient; ctx.fill();
+  }
+  ctx.restore();
+}
+
+function logPriceBounds(low, high) {
+  const bottom = Math.log(low), top = Math.log(high);
+  const padding = Math.max(top - bottom, .02) * .08;
+  return {low:bottom - padding, high:top + padding};
+}
+
+function toggleLogPriceScale() {
+  if (!canvas._view) return;
+  rememberObjects();
+  indicatorSettings.price_scale = canvas._view.logarithmic ? 'linear' : 'log';
+  priceZoom = 1;
+  priceCenterOffset = 0;
+  saveViewState();
+  savePrototypeState();
+  renderWorkspace();
+}
+
 function renderWorkspace(mode = 'all') {
   const visibleObjects = userObjects.filter(drawingVisibleInWorkspace);
   const basisNote = document.querySelector('#drawingBasisNote');
   if (basisNote) {
     const normalize = value => ({raw:'不复权',none:'不复权',qfq:'前复权',hfq:'后复权'})[value] || value;
-    const basis = normalize(/^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment);
+    const basis = normalize(/^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || chartBoot.adjustment : chartBoot.adjustment);
     basisNote.hidden = !visibleObjects.some(object => {
       const original = normalize(object.priceBasis || chartBoot.adjustment);
       return original && basis && original !== basis;
@@ -533,9 +628,17 @@ function renderWorkspace(mode = 'all') {
   const top = compact ? 20 : 42;
   const left = 8;
   const plotWidth = width - right - left;
-  const plotHeight = Math.max(1, height - bottom - top);
   const visible = visibleWindow();
   const rows = visible.data;
+  const volumePane = volumePaneFor(rows, top, height - bottom);
+  const plotHeight = Math.max(1, height - bottom - top - (volumePane?.height || 0));
+  const volumeLegend = document.querySelector('#volumeLegend');
+  if (volumeLegend) volumeLegend.hidden = !volumePane || !rows.length;
+  if (volumeLegend && !volumeLegend.hidden) {
+    volumeLegend.style.top = `${volumePane.top + 2}px`;
+    const index = hoverPoint ? Math.round(hoverPoint.index) : replayIndex;
+    volumeLegend.textContent = `成交量  ${formatBarVolume(index <= replayIndex ? bars[index]?.volume : null)}`;
+  }
   if (!rows.length) {
     if (renderBase) { ctx.clearRect(0, 0, width, height); ctx.fillStyle=css('--bg');ctx.fillRect(0,0,width,height); }
     overlay.clearRect(0, 0, width, height);
@@ -552,18 +655,27 @@ function renderWorkspace(mode = 'all') {
   const pricePadding = Math.max(priceHigh - priceLow, Math.abs(priceHigh) * .02, .01) * .08;
   const rawLow = priceLow - pricePadding;
   const rawHigh = priceHigh + pricePadding;
-  const rawCenter = (rawHigh + rawLow) / 2 + priceCenterOffset;
-  const span = (rawHigh - rawLow) / priceZoom;
-  const low = rawCenter - span / 2;
-  const high = rawCenter + span / 2;
-  const y = value => top + (high - value) / (high - low) * plotHeight;
+  const logarithmic = indicatorSettings.price_scale === 'log' && priceLow > 0;
+  const toScale = logarithmic ? Math.log : value => value;
+  const fromScale = logarithmic ? Math.exp : value => value;
+  const bounds = logarithmic ? logPriceBounds(priceLow, priceHigh) : {low:rawLow, high:rawHigh};
+  const span = logarithmic ? Math.min(1400, (bounds.high - bounds.low) / priceZoom) : (bounds.high - bounds.low) / priceZoom;
+  const center = (bounds.high + bounds.low) / 2 + priceCenterOffset;
+  const safeCenter = logarithmic ? clamp(center, -700 + span / 2, 700 - span / 2) : center;
+  const scaleLow = safeCenter - span / 2, scaleHigh = safeCenter + span / 2;
+  const low = fromScale(scaleLow), high = fromScale(scaleHigh);
+  const y = value => logarithmic && value <= 0 ? height : top + (scaleHigh - toScale(value)) / span * plotHeight;
+  const priceAtY = pixel => fromScale(scaleHigh - (pixel - top) / plotHeight * span);
+  const logButton = document.querySelector('#logPriceScale');
+  logButton?.setAttribute?.('aria-pressed', String(logarithmic));
   const futureSpace = Math.max(0, RIGHT_MARGIN_BARS - viewOffset);
   const candleWidth = plotWidth / Math.max(1, viewCount + RIGHT_MARGIN_BARS);
   // Keep the rendered row indexes integral without rounding the wheel anchor.
   const exactBegin = Math.max(0, Math.min(replayIndex + 1, bars.length) - viewCount - viewOffset);
   const candleLeft = left + (visible.begin - exactBegin) * candleWidth;
   const xGlobal = globalIndex => xFor(globalIndex - visible.begin, candleLeft, candleWidth);
-  canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, y, low, high, candleWidth, candleLeft, xGlobal, futureSpace };
+  canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal, futureSpace };
+  Object.assign(canvas._view, {logarithmic, toScale, priceAtY, scaleLow, scaleHigh});
   background._view = canvas._view;
   if(foreground)foreground._view = canvas._view;
 
@@ -582,12 +694,17 @@ function renderWorkspace(mode = 'all') {
   const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(span / 8, .000001))));
   const stepRatio = span / 8 / magnitude;
   const priceStep = (stepRatio <= 1 ? 1 : stepRatio <= 2 ? 2 : stepRatio <= 5 ? 5 : 10) * magnitude;
-  for (let value = Math.ceil(low / priceStep) * priceStep; value <= high; value += priceStep) {
+  const axisLabels = new Set();
+  for (let level = Math.ceil(scaleLow / priceStep) * priceStep; level <= scaleHigh; level += priceStep) {
+    const value = fromScale(level);
+    const label = chartPrice(value);
+    if (axisLabels.has(label)) continue;
+    axisLabels.add(label);
     const py = Math.round(y(value)) + .5;
     if (indicatorSettings.horizontal_grid !== false) {
       ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(width - right, py); ctx.stroke();
     }
-    ctx.fillText(chartPrice(value), width - right + 8, py + 4);
+    ctx.fillText(label, width - right + 8, py + 4);
   }
   timeAxisTicks(canvas._view).forEach(mark => {
     const px = Math.round(mark.x) + .5;
@@ -597,6 +714,7 @@ function renderWorkspace(mode = 'all') {
     ctx.fillText(mark.label, px + 5, height - (compact ? 33 : 52));
   });
 
+  drawVolumePane(ctx, canvas._view);
   ctx.save(); ctx.beginPath(); ctx.rect(left, top, plotWidth, plotHeight); ctx.clip();
   ctx.strokeStyle = indicatorSettings.ema_color;
   ctx.globalAlpha = indicatorSettings.ema_alpha ?? 1;
@@ -638,11 +756,8 @@ function renderWorkspace(mode = 'all') {
       ctx.stroke();
     }ctx.restore();
   }
-  if (indicatorSettings.chart_type === 'line') {
-    ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 2; ctx.beginPath();
-    rows.forEach((row, index) => index ? ctx.lineTo(xFor(index,candleLeft,candleWidth),y(row.close))
-      : ctx.moveTo(xFor(index,candleLeft,candleWidth),y(row.close)));
-    ctx.stroke();
+  if (indicatorSettings.chart_type === 'line' || indicatorSettings.chart_type === 'area') {
+    drawCloseSeries(ctx, canvas._view, indicatorSettings.chart_type === 'area');
   } else {
     const bodyWidth = max(1, candleWidth * .62);
     ctx.lineWidth = 1.2;
@@ -671,7 +786,7 @@ function renderWorkspace(mode = 'all') {
   topContext.save(); topContext.beginPath(); topContext.rect(left, top, plotWidth, plotHeight); topContext.clip();
   if (replayActive) drawReplayBoundary(topContext, canvas._view);
   if (!replayActive) chartAlerts.filter(alert => alert.enabled !== false && alert.target === 'price'
-    && alert.timeframe === activeTimeframeUnit).forEach(alert => {
+    && alert.timeframe === storedAlertPeriod(activeTimeframeUnit)).forEach(alert => {
     const py = y(Number(alert.value));
     topContext.save(); topContext.strokeStyle = '#ff9800'; topContext.lineWidth = 1; topContext.setLineDash([4, 4]);
     topContext.beginPath(); topContext.moveTo(left, py); topContext.lineTo(width - right, py); topContext.stroke();
@@ -683,7 +798,9 @@ function renderWorkspace(mode = 'all') {
   const countdown = typeof currentPriceCountdown === 'function' ? currentPriceCountdown(canvas._view) : '';
   canvas._view.barCloseText = countdown;
   drawAxisPriceTags(topContext, canvas._view, countdown, levelTags);
+  topContext.save(); topContext.beginPath(); topContext.rect(0, top, width, plotHeight); topContext.clip();
   drawLastPrice(topContext, rows.at(-1).close, y, width, right, false);
+  topContext.restore();
   const legendIndex = Math.min(replayIndex, bars.length - 1) - Number(indicatorSettings.ema_offset);
   const emaValue = legendIndex <= replayIndex ? ema[legendIndex] : undefined;
   document.querySelector('.ema-value').textContent = Number.isFinite(emaValue) ? chartPrice(emaValue,indicatorSettings.ema_precision) : '—';
@@ -895,9 +1012,14 @@ function drawUserObject(ctx, view, object, draft = false) {
     const previous=distinctFrom(last,screens.slice(0,-1).reverse());
     if((object.endStyle||(object.path_version?'arrow':'none'))==='arrow'&&previous)drawArrowHead(ctx,...previous,...last);
     ctx.restore();
-  } else if (object.type === 'ray') {
-    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(plotRight, ay); ctx.stroke();
-    registerSegment(object.id, ax, ay, plotRight, ay);
+  } else if (object.type === 'vertical') {
+    const bottom = view.top + view.plotHeight;
+    ctx.beginPath(); ctx.moveTo(ax, view.top); ctx.lineTo(ax, bottom); ctx.stroke();
+    registerSegment(object.id, ax, view.top, ax, bottom);
+  } else if (object.type === 'ray' || object.type === 'horizontal') {
+    const start = object.type === 'horizontal' ? left : ax;
+    ctx.beginPath(); ctx.moveTo(start, ay); ctx.lineTo(plotRight, ay); ctx.stroke();
+    registerSegment(object.id, start, ay, plotRight, ay);
     if (object.showPrice !== false) {ctx.font='11px Segoe UI';ctx.textAlign='right';ctx.fillText(chartPrice(object.a.value),plotRight-6,ay-6);}
   } else if (object.type === 'rectangle') {
     const startX=object.extendLeft?left:Math.min(ax,bx);
@@ -1072,7 +1194,7 @@ function eventPoint(event) {
   const x = event.clientX - rect.left;
   const yPx = event.clientY - rect.top;
   const index = view.begin + (x - (view.candleLeft ?? view.left)) / view.candleWidth - .5;
-  const value = view.high - (yPx - view.top) / view.plotHeight * (view.high - view.low);
+  const value = view.priceAtY ? view.priceAtY(yPx) : view.high - (yPx - view.top) / view.plotHeight * (view.high - view.low);
   return { x, y: yPx, index, value };
 }
 
@@ -1179,8 +1301,8 @@ function exitDrawingMode() {
   if (typeof seriesRefreshPending !== 'undefined' && seriesRefreshPending) repaintCurrentSeries();
 }
 
-function placeDrawing(point) {
-  const snapped = snapDrawingPoint(point);
+function placeDrawing(point, snapPrice = true) {
+  const snapped = snapPrice ? snapDrawingPoint(point) : {index:Math.round(point.index), value:point.value};
   if (!draftAnchor) {
     draftAnchor = snapped;
     draftCursor = { ...draftAnchor };
@@ -1283,12 +1405,13 @@ function zoomPriceAround(factor, ratio, deferred = false) {
   const view = canvas._view;
   if (!view) return;
   const cursorRatio = clamp(ratio, 0, 1);
-  const cursorValue = view.high - cursorRatio * (view.high - view.low);
+  const high = view.scaleHigh ?? view.high, low = view.scaleLow ?? view.low;
+  const cursorValue = high - cursorRatio * (high - low);
   const nextZoom = clamp(priceZoom / factor, .45, 7);
-  const nextSpan = (view.high - view.low) * priceZoom / nextZoom;
+  const nextSpan = (high - low) * priceZoom / nextZoom;
   const nextHigh = cursorValue + cursorRatio * nextSpan;
   const nextCenter = nextHigh - nextSpan / 2;
-  const currentCenter = (view.high + view.low) / 2;
+  const currentCenter = (high + low) / 2;
   priceZoom = nextZoom;
   priceCenterOffset += nextCenter - currentCenter;
   if (deferred) { scheduleWorkspaceRender('all'); scheduleViewStateSave(); }
@@ -1372,7 +1495,8 @@ function updateCrosshair(point) {
   const view = canvas._view;
   const inPlot = point.x >= view.left && point.x <= view.width - view.right && point.y >= view.top && point.y <= view.height - view.bottom;
   hoverPoint=inPlot?point:null;
-  const canResizeMargin = inPlot && !activeDrawingTool && cursorMode !== 'eraser';
+  const inVolume = view.volumePane && point.y >= view.volumePane.top && point.y <= view.volumePane.bottom;
+  const canResizeMargin = inPlot && !inVolume && !activeDrawingTool && cursorMode !== 'eraser';
   canvas.classList.toggle('right-margin-edge', gesture?.mode === 'right-margin' ||
     (canResizeMargin && point.x >= view.width - view.right - 8));
   canvas.classList.toggle('price-scale', point.x > view.width - view.right && point.y < view.height - 39);
@@ -1384,7 +1508,7 @@ function updateCrosshair(point) {
   try{date=chartCoordinates.dateAt(bars,index,activeTimeframeUnit);}catch(_error){date='交易日历未覆盖';}
   crosshair.style.setProperty('--cx', `${view.xGlobal(index)}px`);
   let price = point.value, cursorY = point.y;
-  if (magnetEnabled && row && cursorMode === 'cross' && !activeDrawingTool && !gesture) {
+  if (!inVolume && magnetEnabled && row && cursorMode === 'cross' && !activeDrawingTool && !gesture) {
     let distance = 6; // CSS pixels, independent of the price scale and screen DPI.
     for (const field of ['open', 'high', 'low', 'close']) {
       const y = view.y(row[field]);
@@ -1397,7 +1521,8 @@ function updateCrosshair(point) {
     }
   }
   crosshair.style.setProperty('--cy', `${cursorY}px`);
-  document.querySelector('#crossPrice').textContent = chartPrice(price);
+  document.querySelector('#crossPrice').textContent = inVolume
+    ? formatBarVolume(row?.volume) : chartPrice(price);
   document.querySelector('#crossDate').textContent = date;
   crosshair.classList.toggle('show',cursorMode==='cross'||Boolean(activeDrawingTool));
   const indicator=document.querySelector('#cursorIndicator');
@@ -1461,13 +1586,17 @@ function applyZoomSelection(start, end, zoomOut) {
   const limits=panLimits(),begin=centerIndex-(nextCount+RIGHT_MARGIN_BARS)/2;
   viewOffset=clamp(Math.round(Math.min(replayIndex+1,bars.length)-nextCount-begin),limits.min,limits.max);
   const heightFraction = clamp(Math.abs(end.y - start.y) / view.plotHeight, .08, 1);
-  const desiredCenter = (start.value + end.value) / 2;
+  const toScale = view.toScale || (value => value);
+  const desiredCenter = (toScale(start.value) + toScale(end.value)) / 2;
   const rows=visibleWindow().data;
   const priceLow=Math.min(...rows.map(row=>row.low)),priceHigh=Math.max(...rows.map(row=>row.high));
   const padding=Math.max(priceHigh-priceLow,Math.abs(priceHigh)*.02,.01)*.08;
-  const rawSpan=priceHigh-priceLow+2*padding;
-  const targetSpan=(view.high-view.low)*(zoomOut?1/heightFraction:heightFraction);
-  priceCenterOffset=desiredCenter-(priceHigh+priceLow)/2;
+  const bounds = view.logarithmic ? logPriceBounds(priceLow, priceHigh) :
+    {low:priceLow - padding, high:priceHigh + padding};
+  const rawSpan = bounds.high - bounds.low;
+  const targetSpan = ((view.scaleHigh ?? view.high) - (view.scaleLow ?? view.low)) *
+    (zoomOut ? 1 / heightFraction : heightFraction);
+  priceCenterOffset=desiredCenter-(bounds.high+bounds.low)/2;
   priceZoom=clamp(rawSpan/targetSpan,.45,7);
   exitDrawingMode(); hideZoomSelection(); renderWorkspace(); saveViewState();
   showToast(zoomOut ? '已按框选区域缩小' : '已放大到框选区域');
@@ -1574,7 +1703,7 @@ canvas.addEventListener('pointerdown', event => {
     } else {
       gesture = { mode: region ? 'select' : 'pan', objectId: region?.id || null, startX: event.clientX, startY: event.clientY,
         startOffset: viewOffset, startPriceCenterOffset: priceCenterOffset,
-        startPriceSpan: view.high-view.low, plotHeight:view.plotHeight, moved: false,
+        startPriceSpan: (view.scaleHigh ?? view.high)-(view.scaleLow ?? view.low), plotHeight:view.plotHeight, moved: false,
         sampleX:event.clientX, sampleTime:event.timeStamp };
     }
   } else {
@@ -1670,11 +1799,84 @@ function cancelChartGesture() {
   if (typeof seriesRefreshPending !== 'undefined' && seriesRefreshPending) repaintCurrentSeries();
 }
 canvas.addEventListener('pointercancel', cancelChartGesture);
+function canAlertAtDrawing(object) {
+  if (replayActive || !chartBoot.production || chartBoot.externalMarket) return false;
+  if (!object) return true;
+  const basis = /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment;
+  const normalize = value => String(value || '').replace(/\s/g, '');
+  return normalize(object.priceBasis || chartBoot.adjustment) === normalize(basis);
+}
+
+function openAlertAtPrice(price) {
+  document.querySelector('#alertPrice').value = chartPrice(price);
+  document.querySelector('#alertTarget').value = 'price';
+  document.querySelector('#alertCondition').value = 'cross';
+  document.querySelector('#alertName').value = `${chartBoot.displaySymbol || chartBoot.symbol} 穿越 ${chartPrice(price)}`;
+  window.openAlertEditor();
+}
+
+function openPlotMenu(event) {
+  const view = canvas._view;
+  if (!view) return;
+  const point = eventPoint(event);
+  if (point.x < view.left || point.x > view.width - view.right ||
+      point.y < view.top || point.y > view.top + view.plotHeight) return;
+  const objectId = hitObject(point.x, point.y);
+  const object = userObjects.find(item => item.id === objectId);
+  const price = normalizeDrawingPrice(point.value);
+  const choices = [];
+  if (Number.isFinite(price) && price > 0) {
+    const level = ['horizontal','ray'].includes(object?.type) ? object : null;
+    if (canAlertAtDrawing(level)) {
+      const alertPrice = level?.a.value ?? price;
+      choices.push([`在 ${chartPrice(alertPrice)} 添加价格提醒`, () => openAlertAtPrice(alertPrice)]);
+    }
+    choices.push([`在 ${chartPrice(price)} 画水平线`, () => {
+      startTool('horizontal');
+      placeDrawing({...point, value:price}, false);
+    }]);
+  }
+  if (object) {
+    const select = () => selectObject(object.id, point.x, point.y);
+    choices.push(['绘图设置', () => { select(); openObjectSettings(); }]);
+    choices.push([object.locked ? '解锁绘图' : '锁定绘图', () => {
+      rememberObjects();
+      object.locked = !object.locked;
+      select();
+      savePrototypeState();
+      updateObjectTree();
+      renderWorkspace('overlay');
+    }]);
+    if (!object.locked && !indicatorSettings.lock_drawings) {
+      choices.push(['删除绘图', () => { select(); deleteSelectedDrawing(); }]);
+    }
+  }
+  choices.push(['重置视图', resetChartView]);
+  const menu = document.querySelector('#plotContextMenu');
+  menu.replaceChildren();
+  for (const [label, run] of choices) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', () => { menu.classList.remove('show'); run(); });
+    menu.append(button);
+  }
+  menu.classList.add('show');
+  menu.style.left = `${Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4))}px`;
+  menu.firstElementChild?.focus();
+}
+
 canvas.addEventListener('contextmenu',event=>{
   event.preventDefault();
   if(activeDrawingTool||draftAnchor||gesture||rulerMeasurement||cursorMode==='eraser'){
     event.stopPropagation();cancelChartGesture();exitDrawingMode();setChartCursor('arrow');renderWorkspace('overlay');
+    return;
   }
+  openPlotMenu(event);
+});
+document.addEventListener('pointerdown', event => {
+  if (!event.target.closest('#plotContextMenu')) document.querySelector('#plotContextMenu').classList.remove('show');
 });
 document.addEventListener('pointerdown',event=>{
   if(rulerMeasurement&&event.target!==canvas){rulerMeasurement=null;renderWorkspace('overlay');}
@@ -1797,6 +1999,7 @@ function closeWorkspaceModal() { document.querySelector('#modalBackdrop').classL
 
 const goToDateModal = document.querySelector('#goToDateModal');
 const goToDateInput = document.querySelector('#goToDateInput');
+const goToTimeInput = document.querySelector('#goToTimeInput');
 const goToDateStatus = document.querySelector('#goToDateStatus');
 const confirmGoToDate = document.querySelector('#confirmGoToDate');
 let datePickerGeneration = 0;
@@ -1804,7 +2007,10 @@ let datePickerGeneration = 0;
 function openGoToDate() {
   datePickerGeneration++;
   goToDateStatus.textContent = '';
-  goToDateInput.value = bars[replayIndex].date.slice(0, 10);
+  const stamp = replayActive && replayCutoffDate ? replayCutoffDate : bars[replayIndex].date;
+  goToDateInput.value = stamp.slice(0, 10);
+  document.querySelector('#goToTimeField').hidden = !/^m\d+$/.test(activeTimeframeUnit);
+  goToTimeInput.value = '';
   openWorkspaceModal('goToDateModal');
   goToDateInput.focus();
 }
@@ -1817,35 +2023,39 @@ async function jumpToChartDate() {
     goToDateStatus.textContent = '请输入有效日期';
     return;
   }
-  if (date > bars[replayIndex].date.slice(0, 10)) {
-    goToDateStatus.textContent = '该日期晚于当前可见行情';
+  const unit = activeTimeframeUnit;
+  const time = /^m\d+$/.test(unit) ? goToTimeInput.value : '';
+  const target = time ? `${date} ${time}` : date;
+  const last = replayActive && replayCutoffDate ? replayCutoffDate : bars[replayIndex].date;
+  if (target > last.slice(0, time && last.length >= 16 ? 16 : 10).replace('T', ' ')) {
+    goToDateStatus.textContent = '该时间晚于当前可见行情';
     return;
   }
-  const unit = activeTimeframeUnit;
   const generation = datePickerGeneration;
   const stillOpen = () => generation === datePickerGeneration && goToDateModal.classList.contains('show') &&
     document.querySelector('#modalBackdrop').classList.contains('show');
   confirmGoToDate.disabled = true;
   try {
-    if (!replayActive && date < bars[0].date.slice(0, 10)) {
+    const firstStamp = () => bars[0].date.slice(0, time ? 16 : 10).replace('T', ' ');
+    if (!replayActive && target < firstStamp()) {
       goToDateStatus.textContent = '正在查找早期K线…';
-      while (date < bars[0].date.slice(0, 10)) {
+      while (target < firstStamp()) {
         const before = bars[0].date;
-        await loadOlderHistoryNearEdge(date);
+        await loadOlderHistoryNearEdge(target);
         if (!stillOpen() || activeTimeframeUnit !== unit || closingWorkspace) return;
         if (bars[0].date === before) break;
       }
     }
     const periodIndex = ['weekly', 'monthly'].includes(unit) ? chartCoordinates.indexForDate(bars, date, unit) : -1;
-    if (periodIndex > replayIndex || (periodIndex < 0 && date < bars[0].date.slice(0, 10))) {
-      goToDateStatus.textContent = '当前周期无该日期附近的可用行情';
+    if (periodIndex > replayIndex || (periodIndex < 0 && target < firstStamp())) {
+      goToDateStatus.textContent = `当前周期最早可用行情为 ${bars[0].date.slice(0, /^m\d+$/.test(unit) ? 16 : 10).replace('T', ' ')}`;
       return;
     }
     // Use the first bar of the requested session, or the next available session.
     let low = 0, high = replayIndex;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (bars[middle].date < date) low = middle + 1;
+      if (bars[middle].date.slice(0, time ? 16 : 10).replace('T', ' ') < target) low = middle + 1;
       else high = middle;
     }
     const index = periodIndex >= 0 ? periodIndex : low;
@@ -1855,7 +2065,7 @@ async function jumpToChartDate() {
     flushWorkspaceRender('all');
     saveViewState();
     closeWorkspaceModal();
-    showToast(`已跳转至 ${bars[index].date.slice(0, 10)} 附近`);
+    showToast(`已跳转至 ${bars[index].date.slice(0, /^m\d+$/.test(unit) ? 16 : 10).replace('T', ' ')} 附近`);
   } finally {
     confirmGoToDate.disabled = false;
   }
@@ -1863,7 +2073,7 @@ async function jumpToChartDate() {
 
 document.querySelector('#goToDate').addEventListener('click', openGoToDate);
 confirmGoToDate.addEventListener('click', jumpToChartDate);
-goToDateInput.addEventListener('keydown', event => {
+goToDateModal.addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.isComposing) {
     event.preventDefault();
     confirmGoToDate.click();
@@ -1983,7 +2193,7 @@ function renderFibSettings(object) {
     <div class="fib-setting-row"><b>标签</b><select data-fib-setting="fibLabelHorizontal" aria-label="标签水平位置"><option value="left">左</option><option value="center">中心</option><option value="right">右</option></select><select data-fib-setting="fibLabelVertical" aria-label="标签垂直位置"><option value="top">顶部</option><option value="middle">中间</option><option value="bottom">底部</option></select></div>
     <div class="fib-setting-row"><label><input type="checkbox" data-fib-setting="fibText" ${object.fibText === false ? '' : 'checked'}>文本</label><select data-fib-setting="fibTextHorizontal" aria-label="文本水平位置"><option value="left">左</option><option value="center">中心</option><option value="right">右</option></select><select data-fib-setting="fibTextVertical" aria-label="文本垂直位置"><option value="top">顶部</option><option value="middle">中间</option><option value="bottom">底部</option></select></div>
     <div class="fib-setting-row"><b>字体大小</b><select data-fib-setting="fibFontSize" aria-label="字体大小"><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="14">14</option><option value="16">16</option></select></div>
-    <div class="fib-setting-row compact"><label title="与TV一致：仅对数价格轴可用；当前为线性轴"><input type="checkbox" data-fib-setting="fibLog" ${object.fibLog ? 'checked' : ''} disabled>基于对数坐标的Fib水平</label></div>
+    <div class="fib-setting-row compact"><label title="仅在对数价格轴可用"><input type="checkbox" data-fib-setting="fibLog" ${object.fibLog ? 'checked' : ''} ${canvas._view?.logarithmic ? '' : 'disabled'}>基于对数坐标的Fib水平</label></div>
   </div>`;
   ['fibTrendDash', 'fibTrendWidth', 'fibHorizontalWidth', 'fibHorizontalDash', 'fibExtend', 'fibLevelFormat', 'fibLabelHorizontal', 'fibLabelVertical', 'fibTextHorizontal', 'fibTextVertical', 'fibFontSize'].forEach(key => {
     const control = host.querySelector(`[data-fib-setting="${key}"]`);
@@ -2028,7 +2238,7 @@ function renderToolSpecificSettings(object) {
     <div class="setting-row"><label><input type="checkbox" data-setting="fill" ${object.fill===true||(object.type==='rectangle'&&object.fill!==false)?'checked':''}>背景</label><span class="stroke-preview-button fill-preview-button" data-stroke-preview="background"><i class="stroke-preview-color" style="background:${object.backgroundColor||object.color}"></i><input type="color" data-setting="backgroundColor" value="${object.backgroundColor||object.color}" aria-label="背景颜色和不透明度"></span></div>`;
   if(object.type==='rectangle')extra+=`
     <div class="setting-row"><label><input type="checkbox" data-setting="showMiddle" ${object.showMiddle?'checked':''}>中线</label><span class="stroke-preview-button" data-stroke-preview="middle"><i class="stroke-preview-color" style="background:${object.middleColor||object.color}"></i><i class="stroke-preview-line" style="border-top-width:${object.middleWidth||1}px;border-top-style:${object.middleDash||'dashed'}"></i><input type="color" data-setting="middleColor" data-stroke-width="middleWidth" data-stroke-dash="middleDash" value="${object.middleColor||object.color}" aria-label="中线颜色、粗细和线型"></span></div>`;
-  if(object.type==='ray')extra='<label><input type="checkbox" data-setting="showPrice" '+(object.showPrice===false?'':'checked')+'>价格标签</label>';
+  if(['ray','horizontal'].includes(object.type))extra='<label><input type="checkbox" data-setting="showPrice" '+(object.showPrice===false?'':'checked')+'>价格标签</label>';
   if(object.type==='path')extra+=`${!object.path_version?`<label><input type="checkbox" data-setting="closed" ${object.closed?'checked':''}>兼容封闭图形</label>`:''}
     <div class="setting-row"><span>起点／终点</span>${['startStyle','endStyle'].map(key=>`<select data-setting="${key}" aria-label="${key==='startStyle'?'起点':'终点'}样式">${[['none','普通'],['arrow','箭头']].map(([value,label])=>`<option value="${value}" ${(object[key]||(key==='endStyle'&&object.path_version?'arrow':'none'))===value?'selected':''}>${label}</option>`).join('')}</select>`).join('')}</div>
     <p class="notice">路径 · ${object.points?.length||2} 个转折点，可逐点拖动；双击或 Esc 结束绘制。</p>`;
@@ -2379,7 +2589,7 @@ window.aplusApplyLiveBars = payload => {
   Object.entries(payload.series).forEach(([unit, rows]) => {
     if (!Array.isArray(rows) || rows.length < 2) return;
     let displayed = rows;
-    if (chartBoot.embedded && /^m\d+$/.test(unit)) {
+    if ((chartBoot.embedded || chartBoot.minuteHistory?.[unit]?.length) && /^m\d+$/.test(unit)) {
       chartBoot.minuteHistory ||= {};
       const previous = chartBoot.minuteHistory[unit] || chartBoot.series[unit] || [];
       const sameBasis = ['source', 'adjustment'].every(key => !chartBoot.live?.[key] ||
@@ -2390,7 +2600,7 @@ window.aplusApplyLiveBars = payload => {
       // Retain actual older bars only if the feed overlaps. A gap in the
       // provider window is not evidence that the two series are continuous.
       const prefix = overlaps ? previous.filter(row => row.date < rows[0].date) : [];
-      const retained = prefix.concat(rows).slice(-2000);
+      const retained = prefix.concat(rows).slice(-8000);
       const current = chartBoot.series[unit];
       const firstShown = overlaps && current?.length > 300 ? current[0].date : null;
       const keepFrom = firstShown ? retained.findIndex(row => row.date >= firstShown) : -1;
@@ -2651,7 +2861,7 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
       editingAlertId = null; closeWorkspaceModal(); showToast('提醒设置已保存'); return;
     }
     if (chartBoot.production && window.pywebview?.api?.create_price_alert) {
-      const timeframe = document.querySelector('#alertTimeframe')?.value || activeTimeframeUnit;
+      const timeframe = document.querySelector('#alertTimeframe')?.value || storedAlertPeriod(activeTimeframeUnit);
       const pending = bridgeSaveChain.then(() => {
         if (bridgeSaveFailed) throw new Error('请先保存当前图表修改');
         const args = [value,
@@ -2716,7 +2926,7 @@ function removeChartObjects(scope) {
   rememberObjects();
   if(scope!=='indicators')userObjects=userObjects.filter(object=>!indicatorSettings.remove_locked&&
     (object.locked||indicatorSettings.lock_drawings));
-  if(scope!=='drawings')indicatorSettings.ema=false;
+  if(scope!=='drawings'){indicatorSettings.ema=false;indicatorSettings.volume=false;}
   selectedId=null;document.querySelector('#selectedObject').classList.remove('visible');
   document.querySelector('#removeModal').classList.remove('show');
   savePrototypeState();updateObjectTree();renderWorkspace();
@@ -3133,11 +3343,15 @@ function applyProductionContext() {
 }
 
 const drawingToolShortcuts = new Map([['t','trend'], ['h','ray'], ['f','fib'], ['r','rectangle']]);
+const officialDrawingShortcuts = new Map([['t','trend'], ['h','horizontal'], ['v','vertical'], ['j','ray'], ['f','fib'], ['Shift+r','rectangle']]);
 window.addEventListener('keydown', event => {
   const editingText=event.target.matches?.('input,textarea,select,[contenteditable="true"]');
   const modalOpen=document.querySelector('#modalBackdrop').classList.contains('show') || Boolean(document.querySelector('dialog[open]'));
   if(!editingText&&!modalOpen){
     const control=event.ctrlKey||event.metaKey;
+    const official = event.altKey && !control && !gesture && !event.repeat && !event.isComposing &&
+      officialDrawingShortcuts.get((event.shiftKey ? 'Shift+' : '') + event.key.toLowerCase());
+    if (official) { event.preventDefault(); startTool(official); return; }
     if(chartBoot.workspace && window.pywebview?.api?.request_workspace_shortcut){
       const shortcut = control && event.key.toLowerCase()==='k' ? 'search' :
         event.key==='F11' ? 'fullscreen' :
@@ -3149,6 +3363,7 @@ window.addEventListener('keydown', event => {
       }
     }
     if(event.altKey&&event.key.toLowerCase()==='g'){event.preventDefault();openGoToDate();return;}
+    if(event.altKey&&event.key.toLowerCase()==='l'){event.preventDefault();toggleLogPriceScale();return;}
     if(event.altKey&&event.key.toLowerCase()==='r'){event.preventDefault();resetChartView();return;}
     if(event.altKey&&event.key.toLowerCase()==='a'){event.preventDefault();document.querySelector('#openAlert').click();return;}
     if(control&&event.shiftKey&&event.key.toLowerCase()==='s'){event.preventDefault();document.querySelector('#snapshot').click();return;}

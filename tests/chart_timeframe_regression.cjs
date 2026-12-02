@@ -175,6 +175,7 @@ async function run() {
   context.window.pywebview.api.create_price_alert=async (...args)=>{
     alerts.push(args); return {revision:context.bridgeRevision+1,alert:{}};
   };
+  context.storedAlertPeriod = unit => unit;
   vm.runInContext(handler,context);
   for (const timeframe of ['weekly','monthly']) {
     context.activeTimeframeUnit=timeframe;

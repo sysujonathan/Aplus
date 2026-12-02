@@ -156,6 +156,17 @@ class ChartSessionBridge:
                         current.rows = current.boot['bars'] = current.boot['series'][unit]
         return {'rows': rows, 'closeDates': close_dates}
 
+    def read_older_minutes(self, unit, before, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            current = self.current
+        result = current.read_older_minutes(unit, before) if current else {'rows': []}
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is not current:
+                return {'rows': []}
+        return result
+
     def create_price_alert(self, value, condition='cross_up', name='', target='price',
                            timeframe=None, ema_length=20, frequency='bar_close', expires=None,
                            upper=None, lower=None, bars=1, session_token=None):

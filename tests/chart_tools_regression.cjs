@@ -465,7 +465,7 @@ Object.assign(context,{wrap:{getBoundingClientRect:()=>({width:1000,height:600})
 context.canvas.getContext=()=>ctx;
 context.baseCanvas={width:0,height:0,getContext:()=>ctx};
 Object.assign(context.indicatorSettings,{ema:true,ema_daily:true,ema_width:1.5,ema_color:'#ff9800',ema_offset:-1});
-vm.runInContext([extract('sizeCanvas'),extract('drawHoldingLevels'),extract('renderWorkspace')].join('\n'),context);paths=[];
+vm.runInContext([extract('sizeCanvas'),...['drawHoldingLevels','volumePaneFor','formatBarVolume','storedAlertPeriod','drawVolumePane','drawCloseSeries','logPriceBounds','renderWorkspace'].map(extract)].join('\n'),context);paths=[];
 vm.runInContext('calculateEma();renderWorkspace()',context);
 assert.equal(vm.runInContext('sizeCanvas({width:100,height:50},100,50,1)',context),false,
   'an unchanged backing store must not be reset');
@@ -500,7 +500,22 @@ const closeLine=paths.find(p=>p.color==='#2962ff');
 assert.equal(closeLine.points.length,2,'line view must show only the two exposed closes');
 assert.ok(closeLine.points.every(point=>point[1]>=context.canvas._view.top),
   'a hidden future close cannot enter the displayed line');
+context.indicatorSettings.chart_type='area';
+context.indicatorSettings.price_scale='log';
+context.indicatorSettings.volume=true;
+context.hoverPoint=null;
+ctx.createLinearGradient=()=>({addColorStop(){}});
+for (const row of context.bars) row.volume=100;
+paths=[];
+vm.runInContext('renderWorkspace()',context);
+const logView=context.canvas._view;
+assert.ok(logView.logarithmic && logView.volumePane);
+assert.ok(Math.abs(logView.priceAtY(logView.y(context.bars[0].close))-context.bars[0].close)<1e-10);
+assert.equal(paths.find(p=>p.color==='#2962ff').points.length,2);
+assert.equal(logView.volumePane.max,100);
 context.indicatorSettings.chart_type='candles';
+context.indicatorSettings.price_scale='linear';
+context.indicatorSettings.volume=false;
 const axisContext=vm.createContext({Math,Number,String,viewCount:40,RIGHT_MARGIN_BARS:12,
   activeTimeframeUnit:'daily',bars:[],chartCoordinates:context.chartCoordinates});
 axisContext.bars=Array.from({length:240},(_,i)=>({date:new Date(Date.UTC(2022,0,3+i)).toISOString().slice(0,10)}));

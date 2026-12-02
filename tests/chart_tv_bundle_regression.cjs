@@ -54,6 +54,7 @@ const context = vm.createContext({
   hitRegion:()=>null, hitObject:()=>null,
   datePickerGeneration:1, goToDateModal:element('#goToDateModal'), goToDateInput:element('#goToDateInput'),
   goToDateStatus:element('#goToDateStatus'), confirmGoToDate:element('#confirmGoToDate'),
+  replayCutoffDate:null, goToTimeInput:element('#goToTimeInput'),
 });
 element('#undoAction').click=()=>{context.undos=(context.undos||0)+1;};
 for (const id of ['#redoAction', '#openAlert', '#snapshot', '#quickDelete']) {
@@ -153,10 +154,29 @@ function keyboard(key, options={}){
   context.replayIndex=25;
   context.goToDateInput.value=history.at(-1).date;
   await context.jumpToChartDate();
-  assert.equal(context.goToDateStatus.textContent,'该日期晚于当前可见行情');
+  assert.equal(context.goToDateStatus.textContent,'该时间晚于当前可见行情');
   assert.equal(context.replayIndex,25);
+  for (const unit of ['weekly','monthly']) {
+    context.activeTimeframeUnit=unit;
+    context.replayCutoffDate=history[23].date;
+    context.goToDateInput.value=history[24].date;
+    await context.jumpToChartDate();
+    assert.equal(context.goToDateStatus.textContent,'该时间晚于当前可见行情');
+    assert.equal(context.replayIndex,25);
+  }
+  context.activeTimeframeUnit='daily';
   context.replayActive=false;
   classes.clear();
+
+  classes.add('show');
+  context.activeTimeframeUnit='m1';
+  context.bars = ['09:31','09:32','09:33'].map(time => ({date:`2025-01-02 ${time}`}));
+  context.replayIndex=2;
+  context.goToDateInput.value='2025-01-02';
+  context.goToTimeInput.value='09:32';
+  await context.jumpToChartDate();
+  assert.equal(context.toast,'已跳转至 2025-01-02 09:32 附近');
+  context.activeTimeframeUnit='daily';
 
   context.bars=history.slice();
   context.replayIndex=context.bars.length-1;
@@ -174,10 +194,16 @@ function keyboard(key, options={}){
     assert.ok(keyboard(key));
     assert.equal(context.activeDrawingTool,tool);
   }
+  for (const [key,tool] of Object.entries({t:'trend',h:'horizontal',v:'vertical',j:'ray',f:'fib'})) {
+    assert.ok(keyboard(key, {altKey:true}));
+    assert.equal(context.activeDrawingTool,tool);
+  }
+  assert.ok(keyboard('r',{altKey:true,shiftKey:true}));
+  assert.equal(context.activeDrawingTool,'rectangle');
   assert.ok(keyboard('z',{ctrlKey:true}));
   assert.equal(context.undos,1);
   for(const opts of [{target:{matches:()=>true}}, {target:{matches:()=>false,isContentEditable:true}},
-    {ctrlKey:true},{metaKey:true},{altKey:true},{shiftKey:true},{isComposing:true},{repeat:true}]){
+    {ctrlKey:true},{metaKey:true},{shiftKey:true},{isComposing:true},{repeat:true}]){
     assert.equal(keyboard('t',opts),false);
     assert.equal(context.activeDrawingTool,'rectangle');
   }

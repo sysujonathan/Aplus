@@ -10,10 +10,11 @@ import uuid
 import pandas as pd
 
 TOOLS = [('fib', '斐波那契'), ('long', '多头测算'), ('ray', '水平射线'),
+         ('horizontal', '水平线'), ('vertical', '垂直线'),
          ('trend', '趋势线'), ('short', '空头测算'), ('rectangle', '矩形'),
          ('up', '向上箭头'), ('down', '向下箭头'), ('arrow', '箭头标记'),
          ('path', '路径'), ('channel', '平行通道')]
-POINT_COUNTS = dict(fib=2, long=1, ray=1, trend=2, short=1, rectangle=2,
+POINT_COUNTS = dict(fib=2, long=1, ray=1, horizontal=1, vertical=1, trend=2, short=1, rectangle=2,
                     up=1, down=1, arrow=2, path=0, channel=3, text=1, ruler=2)
 DEFAULT_SETTINGS = dict(ema=True, ema_length=20, ema_source='close', ema_offset=0,
                         ema_color='#f0a202', bar_count=False, count_interval=2,
@@ -112,7 +113,7 @@ def validate_document(value):
                 raise ValueError('提醒回看K线数量必须为 1～500')
         if not 1 <= int(alert.get('ema_length', 20)) <= 500:
             raise ValueError('提醒均线长度无效')
-        if alert.get('timeframe') not in ('5m', '1h', '4h', 'daily', 'weekly', 'monthly'):
+        if alert.get('timeframe') not in ('1m', '5m', '15m', '30m', '1h', '4h', 'daily', 'weekly', 'monthly'):
             raise ValueError('提醒周期无效')
         if alert.get('source') is None or alert.get('adjustment') is None:
             raise ValueError('提醒必须记录行情来源和复权口径')
@@ -391,11 +392,13 @@ def minute_frame(path, minutes=5):
     return frame
 
 
-def bar_close_time(stamp, timeframe):
+def bar_close_time(stamp, timeframe, source=None):
     """Market close watermark, using verified exchange days when available."""
     candle = pd.Timestamp(stamp)
     candle = (candle.tz_localize('Asia/Shanghai') if candle.tzinfo is None
               else candle.tz_convert('Asia/Shanghai'))
+    if source == '腾讯分钟行情' and timeframe in ('1m', '5m', '15m', '30m', '1h'):
+        return candle
     if timeframe in ('5m', '1h', '4h'):
         return candle + timedelta(minutes=5)
     if timeframe == 'daily':
@@ -415,7 +418,7 @@ def bar_close_time(stamp, timeframe):
     return day.tz_localize('Asia/Shanghai') + timedelta(hours=19)
 
 
-def bar_completed(stamp, timeframe, now):
+def bar_completed(stamp, timeframe, now, source=None):
     """Whether one bar is safely closed in Shanghai market time.
 
     Imported intraday bars and their aggregates carry the last constituent
@@ -428,7 +431,7 @@ def bar_completed(stamp, timeframe, now):
             return result.tz_localize('Asia/Shanghai')
         return result.tz_convert('Asia/Shanghai')
 
-    return local(now) >= bar_close_time(stamp, timeframe)
+    return local(now) >= bar_close_time(stamp, timeframe, source)
 
 
 def evaluate_alert(alert, frame, *, now, replay=False):
@@ -445,7 +448,7 @@ def evaluate_alert(alert, frame, *, now, replay=False):
         updated.update(enabled=False, status='已到期')
         return updated, None
     completed = [index for index, stamp in enumerate(frame.date)
-                 if bar_completed(stamp, alert['timeframe'], now)]
+                 if bar_completed(stamp, alert['timeframe'], now, alert.get('source'))]
     if not completed:
         updated['status'] = '等待最新 K 线收盘确认'
         return updated, None
@@ -458,7 +461,7 @@ def evaluate_alert(alert, frame, *, now, replay=False):
     # Creation seeds the cursor: older bars are not replayed as new alerts.
     updated['cursor'] = stamp
     if alert.get('active_after') and (
-        bar_close_time(stamp, alert['timeframe']).tz_convert('UTC')
+        bar_close_time(stamp, alert['timeframe'], alert.get('source')).tz_convert('UTC')
         <= comparable(alert['active_after'])
     ):
         updated['status'] = '已跳过创建前收盘行情 ' + stamp

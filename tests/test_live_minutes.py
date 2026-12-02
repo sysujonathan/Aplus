@@ -14,6 +14,64 @@ from workbench.store import Store
 NOW = datetime(2026, 10, 26, 14, 30, tzinfo=CHINA)
 CODE = "sz.002912"
 
+def test_tencent_chart_cache_survives_reopen_and_excludes_forming_bars(tmp_path):
+    from gui.chart_alerts import load_alert_frame
+    from workbench.live_minutes import cached_tencent_period
+
+    def fetch(code, moment, *, period, count):
+        stamps = ['202610261425', '202610261430', '202610261435'] if period == 'm5' else [
+            '202610261428', '202610261429', '202610261430', '202610261431'
+        ]
+        return parse_minute_bars(
+            payload([row(stamp) for stamp in stamps], symbol=code.replace('.', ''), period=period),
+            code, moment, period=period, count=count,
+        )
+
+    initial = Store(tmp_path)
+    source = IntradaySource(fetch=fetch, clock=lambda: NOW, store=initial)
+    assert source(CODE).attrs['m1'][-1]['date'] == '2026-10-26 14:31'
+    reopened = Store(tmp_path)
+    assert [bar['date'] for bar in cached_tencent_period(reopened, CODE, 'm1')] == [
+        '2026-10-26 14:28', '2026-10-26 14:29'
+    ]
+    assert [bar['date'] for bar in cached_tencent_period(
+        reopened, CODE, 'm1', before='2026-10-26 14:29'
+    )] == ['2026-10-26 14:28']
+    alert = dict(code=CODE, source='腾讯分钟行情', adjustment='不复权', timeframe='1m')
+    assert list(load_alert_frame(reopened, 'chart', alert, NOW).date) == [
+        '2026-10-26 14:28', '2026-10-26 14:29'
+    ]
+    assert not reopened.rows('SELECT id FROM datasets')
+    assert not cached_tencent_period(reopened, 'sz.000906', 'm1')
+
+
+def test_minute_alert_and_chart_paging_share_verified_source(tmp_path):
+    from gui.chart_alerts import load_alert_frame
+    from gui.chart_bridge import ChartBridge
+    from workbench.chart_workspace import evaluate_alert
+
+    store = Store(tmp_path)
+    code = 'sz.000001'
+    cached = [
+        dict(date=f'2026-10-26 14:{minute:02}', open=price, high=price, low=price,
+             close=price, volume=100)
+        for minute, price in [(28, 10.), (29, 10.), (30, 12.)]
+    ]
+    store.cache_tencent_minutes(code, 'm1', cached[:2])
+    boot = workspace_boot(store, dict(frame=daily_frame(), record={'source':'baostock', 'adjustment':'前复权'},
+                                      code=code, timeframe='daily', context_kind='watch'))
+    chart = ChartBridge(store, boot, clock=lambda: '2026-10-26T14:29:10+08:00')
+    result = chart.create_price_alert(11., timeframe='1m')
+    alert = result['alert']
+    assert (alert['source'], alert['adjustment'], alert['cursor']) == (
+        '腾讯分钟行情', '不复权', '2026-10-26 14:29'
+    )
+    store.cache_tencent_minutes(code, 'm1', cached[2:])
+    now = '2026-10-26T14:31:10+08:00'
+    _, event = evaluate_alert(alert, load_alert_frame(store, chart.identity, alert, now), now=now)
+    assert event['price'] == 12.
+    assert chart.read_older_minutes('m1', '2026-10-26 14:30')['rows'] == cached[:2]
+
 
 def payload(rows, *, status=0, symbol="sz002912", period="m5"):
     return json.dumps({"code": status, "msg": "", "data": {symbol: {period: rows}}})

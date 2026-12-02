@@ -75,7 +75,7 @@ class WorkspaceControls:
         self._separator()
         self._build_period_strip()
         self.chart_types={}
-        for glyph,kind,label in [('candle','candles','蜡烛图'),('chartLine','line','折线图')]:
+        for glyph,kind,label in [('candle','candles','蜡烛图'),('chartLine','line','折线图'),('chartArea','area','面积图')]:
             self.chart_types[kind]=self._top_button(glyph,label,lambda k=kind:self.command('chartType',k))
         self._separator()
         self._top_button('indicators','指标',lambda:self.command('action','indicators'))
@@ -250,18 +250,12 @@ class WorkspaceControls:
                        activeforeground=TEXT,disabledforeground=MUTED,borderwidth=1)
 
     def _ask_symbol(self,compare):
-        from workbench.market import code_of
-        value=simpledialog.askstring('添加比较' if compare else '查找标的','输入证券代码（例如 000906）',parent=self.grid)
-        if value:
-            try:
-                code=code_of(value)
-            except ValueError:
-                self.caption.set('请输入有效的六位证券代码')
-                return
-            if compare:
-                self.grid.compare(code)
-            else:
-                self.grid.open_symbol(code)
+        from .watch_panel import ManualWatchDialog
+        ManualWatchDialog(
+            self.grid, self.grid.store, self.grid.compare if compare else self.grid.open_symbol,
+            select_title='添加比较' if compare else '打开图表',
+            include_external=not compare,
+        )
 
     def _active_tile_action(self,method,widget):
         index=self.grid._active_slot

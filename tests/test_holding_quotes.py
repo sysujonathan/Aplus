@@ -894,7 +894,11 @@ def test_holding_reference_background_keeps_gui_responsive_and_fails_visibly(tmp
         return bars()
     root = quote_window
     with patch("workbench.holding_chart.fetch_holding_reference", new=slow):
-        chart = HoldingTradeChartDialog(root, store, report(store, aid)["positions"][0], interactive=False)
+        # This test controls the reference worker and checks its database effects.
+        # The independent minute-history bootstrap has its own cache-write tests.
+        chart = HoldingTradeChartDialog(
+            root, store, report(store, aid)["positions"][0], interactive=False, prime_minutes=False,
+        )
         try:
             assert entered.wait(2) and chart.data["reference_needed"]
             idle = Mock()
