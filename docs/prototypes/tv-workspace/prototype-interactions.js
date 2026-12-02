@@ -824,9 +824,8 @@ function renderWorkspace(mode = 'all') {
       const color = row.close >= row.open ? '#f5f5f5' : '#2962ff';
       ctx.strokeStyle = color; ctx.fillStyle = color;
       ctx.beginPath(); ctx.moveTo(px, y(row.high)); ctx.lineTo(px, y(row.low)); ctx.stroke();
-      const bodyTop = y(max(row.open, row.close));
-      const bodyBottom = y(min(row.open, row.close));
-      ctx.fillRect(px - bodyWidth / 2, bodyTop, bodyWidth, max(2, bodyBottom - bodyTop));
+      const openY = y(row.open), closeY = y(row.close);
+      ctx.fillRect(px - bodyWidth / 2, min(openY, closeY), bodyWidth, max(2, Math.abs(openY - closeY)));
     });
   }
 

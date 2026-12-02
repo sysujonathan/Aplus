@@ -589,19 +589,28 @@ context.bars=Array.from({length:300},(_,index)=>({date:new Date(Date.UTC(2025,0,
 Object.assign(context,{replayIndex:299,replayActive:false,viewCount:204,viewOffset:0,savePrototypeState(){}});
 vm.runInContext('async '+extract('loadOlderHistoryNearEdge')+'\n'+['zoomAround','panChart','panLimits'].map(extract).join('\n'),context);
 vm.runInContext('calculateEma();renderWorkspace()',context);
+const candleBodies = [];
+ctx.fillRect = (...args) => candleBodies.push(args);
 for (const kind of ['linear', 'log']) {
   context.indicatorSettings.price_scale = kind;
   vm.runInContext('renderWorkspace()',context);
   const normal = context.canvas._view;
   context.indicatorSettings.inverted_scale = true;
+  candleBodies.length = 0;
   vm.runInContext('renderWorkspace()',context);
   const inverted = context.canvas._view;
   assert.equal(inverted.logarithmic,kind==='log');
   assert.ok(inverted.y(41)>inverted.y(39),'higher prices move down');
   assert.ok(Math.abs(inverted.priceAtY(inverted.y(40.125))-40.125)<1e-10);
   assert.ok(Math.abs(inverted.y(41)+normal.y(41)-2*normal.top-normal.plotHeight)<1e-10);
+  const barWidth = Math.max(1,inverted.candleWidth*.62);
+  const firstBodyX = inverted.xGlobal(inverted.begin) - barWidth/2;
+  assert.ok(candleBodies.some(([x,y,width,height]) => x===firstBodyX && y===inverted.y(39) &&
+    width===barWidth && height===Math.max(2,inverted.y(40)-inverted.y(39))),
+    'inversion must preserve both endpoints of the displayed candle body');
   context.indicatorSettings.inverted_scale = false;
 }
+delete ctx.fillRect;
 context.indicatorSettings.price_scale = 'linear';
 vm.runInContext('renderWorkspace()',context);
 for(const ratio of [.2,.5,.8]){
