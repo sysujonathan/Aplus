@@ -32,7 +32,8 @@ from .theme import ACCENT, APP_BG, BORDER, CHART_BG, CONTROL_BG, MUTED, PANEL_BG
 
 
 DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围', 'anchoredVwap': '锚定 VWAP',
-                  'fixedVolumeProfile': '固定范围成交量分布图', 'anchoredVolumeProfile': '锚定成交量分布图'}
+                  'fixedVolumeProfile': '固定范围成交量分布图', 'anchoredVolumeProfile': '锚定成交量分布图',
+                  'dateRange': '日期范围', 'datePriceRange': '日期和价格范围'}
 MINUTE_UNITS = {'1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'm60'}
 TF_LABELS = [('1m', '1分'), ('5m', '5分'), ('15m', '15分'), ('30m', '30分'), ('1h', '1小时'),
              ('daily', '日'), ('weekly', '周'), ('monthly', '月')]
@@ -60,6 +61,21 @@ def _ruler_readout(obj):
     start, end = (float(point[1]) for point in obj['points'])
     delta = end - start
     return f'{delta:+.3f} ({delta / start * 100:+.2f}%)'
+
+
+def _range_readout(obj):
+    stamps = [pd.Timestamp(point[0]) for point in obj['points']]
+    local = [stamp.tz_localize('Asia/Shanghai') if stamp.tzinfo is None else stamp for stamp in stamps]
+    seconds = int(abs((local[1] - local[0]).total_seconds()))
+    elapsed = []
+    for size, unit in ((86400, '天'), (3600, '小时'), (60, '分'), (1, '秒')):
+        count, seconds = divmod(seconds, size)
+        if count:
+            elapsed.append(f'{count}{unit}')
+    label = ' '.join(elapsed) or '0 秒'
+    if obj['kind'] == 'datePriceRange':
+        label += ' · ' + _ruler_readout(obj)
+    return label
 
 
 def _path_ends(obj):
@@ -572,6 +588,16 @@ class ChartWorkspaceDialog:
         elif kind in ('trend', 'arrow'):
             self.canvas.create_line(*points[0], *points[1], fill=color, width=width,
                                     arrow=tk.LAST if kind == 'arrow' else tk.NONE, tags=tag)
+        elif kind in ('dateRange', 'datePriceRange'):
+            (x1, y1), (x2, y2) = points
+            top, bottom = self._info['price_y'] if kind == 'dateRange' else sorted((y1, y2))
+            self.canvas.create_rectangle(min(x1, x2), top, max(x1, x2), bottom, outline=color,
+                width=width, tags=tag)
+            center = (top + bottom) / 2
+            self.canvas.create_line(x1, center, x2, center, fill=color, width=width, tags=tag)
+            if (obj.get('web') or {}).get('showLabel', True):
+                self.canvas.create_text((x1+x2)/2, center+4, text=_range_readout(obj),
+                                        fill=color, anchor=tk.N, tags=tag)
         elif kind == 'ruler':
             (x1, y1), (x2, y2) = points
             self.canvas.create_rectangle(min(x1,x2), min(y1,y2), max(x1,x2), max(y1,y2),
@@ -1216,6 +1242,14 @@ class ChartWorkspaceDialog:
             elif kind=='arrow' and (obj.get('web') or {}).get('arrow_marker_version'):
                 draw.polygon(_arrow_marker_points(*pts[:2]), fill=color)
             elif kind in ('trend','arrow'): draw.line((*pts[0],*pts[1]),fill=color,width=width)
+            elif kind in ('dateRange', 'datePriceRange'):
+                (x1, y1), (x2, y2) = pts
+                top, bottom = self._info['price_y'] if kind == 'dateRange' else sorted((y1, y2))
+                center = (top+bottom)/2
+                draw.rectangle((min(x1,x2),top,max(x1,x2),bottom),outline=color,width=width)
+                draw.line((x1,center,x2,center),fill=color,width=width)
+                if (obj.get('web') or {}).get('showLabel', True):
+                    draw.text(((x1+x2)/2,center+4),_range_readout(obj),fill=color,anchor='mt')
             elif kind=='ruler':
                 (x1,y1),(x2,y2)=pts
                 draw.rectangle((min(x1,x2),min(y1,y2),max(x1,x2),max(y1,y2)),outline=color,width=width)

@@ -11,7 +11,8 @@ window.AplusDrawingQuickbar = (() => {
     channel:['lineColor','backgroundColor','textColor','width'],
     anchoredVwap:['lineColor','width','dash'],
     fixedVolumeProfile:['lineColor','width','dash'],
-    anchoredVolumeProfile:['lineColor','width','dash']
+    anchoredVolumeProfile:['lineColor','width','dash'],
+    dateRange:['lineColor','width','dash'], datePriceRange:['lineColor','width','dash']
   };
   const alerts = new Set(['fib','long','ray','horizontal','trend','short','rectangle','channel','anchoredVwap']);
   function controls(object) {
