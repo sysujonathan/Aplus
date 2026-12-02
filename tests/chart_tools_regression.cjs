@@ -254,11 +254,36 @@ assert.equal(context.anchoredVwapPoints(vwapBars,-1,5).length,0);
 assert.equal(context.anchoredVwapPoints([{high:16,low:4,close:7,volume:1}],0,1)[0].value,9);
 const renderedVwap = [];
 const anchoredContext = vm.createContext({bars:vwapBars, replayIndex:1, registerRect(){}, registerSegment(){}});
-vm.runInContext(['anchoredVwapPoints','drawAnchoredVwap'].map(extract).join('\n'),anchoredContext);
+vm.runInContext(['anchoredVwapPoints','drawAnchoredVwap','drawVwapLines','drawingVwapBands','autoVwapOptions',
+  'autoVwapAnchor'].map(extract).join('\n'),anchoredContext);
 anchoredContext.drawAnchoredVwap({
   beginPath(){}, stroke(){}, moveTo(x,y){renderedVwap.push([x,y]);}, lineTo(x,y){renderedVwap.push([x,y]);},
 },{begin:0,end:5,xGlobal:i=>i,y:value=>value},{id:'avwap',a:{index:0}},false);
 assert.deepEqual(renderedVwap,[[0,10],[1,19]],'blind replay hides every sample after the exposed candle');
+const calendarBars=[
+  {date:'2026-10-30',high:100,low:4,volume:7},
+  {date:'2026-11-02',high:20,low:3,volume:9},
+  {date:'2026-11-03',high:35,low:8,volume:1},
+  {date:'2026-11-04',high:50,low:2,volume:20},
+];
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'auto'},'daily'),1);
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars.slice(1),1,{anchor:'month'},'daily'),-1,
+  'require evidence for the actual start of a truncated period');
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'highestHigh',length:2},'daily'),2);
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'lowestLow',length:2},'daily'),1);
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'highestVolume',length:2},'daily'),1);
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'highestVolume',length:4},'daily'),-1);
+const oneSession = [{date:'2026-11-03 09:35'},{date:'2026-11-03 09:40'},{date:'2026-11-03 13:05'}];
+assert.equal(anchoredContext.autoVwapAnchor(oneSession,2,{anchor:'auto'},'m5'),0);
+assert.equal(anchoredContext.autoVwapAnchor(oneSession.slice(1),1,{anchor:'session'},'m5'),-1);
+const sourceBar={open:12,high:13,low:8,close:9,volume:1};
+assert.equal(anchoredContext.anchoredVwapPoints([sourceBar],0,1,'close')[0].value,9);
+assert.equal(anchoredContext.anchoredVwapPoints([sourceBar],0,1,'ohlc4')[0].value,10.5);
+assert.deepEqual(Array.from(anchoredContext.drawingVwapBands({vwapBand:true,vwapMultiplier:1.5})),[1.5,0,0]);
+const custom = anchoredContext.autoVwapOptions({anchor:'year',enabled:false,offset:-4,bands:[.5,2,3]});
+assert.equal(custom.enabled,false);
+assert.deepEqual(Array.from(custom.bands),[.5,2,3]);
+assert.equal(custom.offset,-4);
 assert.ok(Math.abs(context.fibLevelPrice({a:{value:16},b:{value:81},fibLog:true,fibReverse:true},
   {value:.25}) - 54) < 1e-9);
 const extensionAnchors={a:{value:10}, b:{value:15}, c:{value:12}, fibExtension:true};

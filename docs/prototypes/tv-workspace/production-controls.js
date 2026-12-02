@@ -217,8 +217,38 @@ window.openEmaSettings = () => {
   syncEmaSmoothingInputs();
   openWorkspaceModal('emaModal');
 };
+const autoVwapFields = {anchor:'autoVwapAnchor',length:'autoVwapLength',source:'autoVwapSource',
+  offset:'autoVwapOffset',bandMode:'autoVwapBandMode',color:'autoVwapColor',width:'autoVwapWidth'};
+const autoVwapBandFields = [...document.querySelectorAll('[data-auto-vwap-band]')];
+const syncAutoVwapFields = () => {
+  document.getElementById('autoVwapLength').disabled =
+    !['highestHigh','lowestLow','highestVolume'].includes(document.getElementById('autoVwapAnchor').value);
+};
+function openAutoVwapSettings() {
+  const options = autoVwapOptions(indicatorSettings.auto_vwap);
+  document.getElementById('autoVwapEnabled').checked = options.enabled;
+  for (const [key,id] of Object.entries(autoVwapFields)) document.getElementById(id).value = options[key];
+  autoVwapBandFields.forEach((field,index)=>{field.value = options.bands[index];});
+  syncAutoVwapFields();
+  openWorkspaceModal('autoVwapModal');
+}
+document.getElementById('autoVwapAnchor').addEventListener('change',syncAutoVwapFields);
+document.getElementById('saveAutoVwap').addEventListener('click',()=>{
+  const modal = document.getElementById('autoVwapModal');
+  for (const field of modal.querySelectorAll('input[type="number"]:not([disabled])')) {
+    if (!field.value || !field.reportValidity()) {showToast('请输入范围内的数值');return;}
+  }
+  const values = Object.fromEntries(Object.entries(autoVwapFields).map(([key,id])=>[key,document.getElementById(id).value]));
+  values.bands = autoVwapBandFields.map(field=>Number(field.value));
+  values.enabled = document.getElementById('autoVwapEnabled').checked;
+  rememberObjects();
+  indicatorSettings.auto_vwap = autoVwapOptions(values);
+  closeWorkspaceModal();
+  savePrototypeState();updateObjectTree();renderWorkspace();
+});
 document.querySelector('[title="技术指标"]').addEventListener('click', () => chartControlMenu('指标', [
   {label:'EMA 设置', action:window.openEmaSettings},
+  {label:'自动锚定 VWAP', action:openAutoVwapSettings},
   {label:indicatorSettings.volume ? '隐藏成交量' : '显示成交量', action:() => {
     rememberObjects();
     indicatorSettings.volume = !indicatorSettings.volume;
