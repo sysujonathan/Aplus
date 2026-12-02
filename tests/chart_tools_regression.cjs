@@ -251,6 +251,14 @@ assert.deepEqual(Array.from(anchored,point=>point.value),[10,19,19]);
 assert.ok(Math.abs(anchored[1].deviation-3)<1e-12);
 assert.equal(context.anchoredVwapPoints(vwapBars,1,2)[0].value,20);
 assert.equal(context.anchoredVwapPoints(vwapBars,-1,5).length,0);
+assert.equal(context.anchoredVwapPoints([{high:16,low:4,close:7,volume:1}],0,1)[0].value,9);
+const renderedVwap = [];
+const anchoredContext = vm.createContext({bars:vwapBars, replayIndex:1, registerRect(){}, registerSegment(){}});
+vm.runInContext(['anchoredVwapPoints','drawAnchoredVwap'].map(extract).join('\n'),anchoredContext);
+anchoredContext.drawAnchoredVwap({
+  beginPath(){}, stroke(){}, moveTo(x,y){renderedVwap.push([x,y]);}, lineTo(x,y){renderedVwap.push([x,y]);},
+},{begin:0,end:5,xGlobal:i=>i,y:value=>value},{id:'avwap',a:{index:0}},false);
+assert.deepEqual(renderedVwap,[[0,10],[1,19]],'blind replay hides every sample after the exposed candle');
 assert.ok(Math.abs(context.fibLevelPrice({a:{value:16},b:{value:81},fibLog:true,fibReverse:true},
   {value:.25}) - 54) < 1e-9);
 const extensionAnchors={a:{value:10}, b:{value:15}, c:{value:12}, fibExtension:true};
