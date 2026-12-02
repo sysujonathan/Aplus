@@ -127,7 +127,7 @@ function saveViewState() {
   // Remember them in the browser when possible; never queue a Store write or
   // turn a failed preference write into an unsaved-drawing switch barrier.
   const view = replayActive && typeof preReplayView !== 'undefined' && preReplayView ? preReplayView :
-    {count:viewCount,offset:viewOffset,priceZoom,priceCenterOffset};
+    {count:viewCount,offset:viewOffset,priceZoom,priceCenterOffset,...window.aplusComparisonPriceView?.()};
   try { localStorage.setItem(tvStateKey+'-view', JSON.stringify({
     revision:bridgeRevision, view:{count:view.count,offset:view.offset,
       priceZoom:view.priceZoom,priceCenterOffset:view.priceCenterOffset}})); } catch (_) {}
@@ -198,7 +198,8 @@ function savePrototypeState(flushOnly = false) {
     userObjects.forEach(object => chartCoordinates.capture(object, bars, activeTimeframeUnit));
     const toolbar = document.querySelector('#favoriteTools');
     const persistentView = replayActive && typeof preReplayView !== 'undefined' && preReplayView ? preReplayView :
-      {count:viewCount,offset:viewOffset,priceZoom,priceCenterOffset,timeframe:activeTimeframeUnit};
+      {count:viewCount,offset:viewOffset,priceZoom,priceCenterOffset,timeframe:activeTimeframeUnit,
+        ...window.aplusComparisonPriceView?.()};
     const state = {
       objects: structuredClone(userObjects),
       templates: structuredClone(drawingTemplates),
@@ -582,6 +583,10 @@ function logPriceBounds(low, high) {
 
 function toggleLogPriceScale() {
   if (!canvas._view) return;
+  if (canvas._view.sharedComparison) {
+    showToast('切回价格轴后可使用对数刻度');
+    return;
+  }
   rememberObjects();
   indicatorSettings.price_scale = canvas._view.logarithmic ? 'linear' : 'log';
   priceZoom = 1;
@@ -631,10 +636,13 @@ function renderWorkspace(mode = 'all') {
   const rows = visible.data;
   const comparisonScales = renderBase ? window.aplusComparisonScales?.(rows, width) ?? []
     : canvas._view?.comparisonScales ?? [];
+  const sharedComparison = renderBase ? window.aplusSharedComparison?.(rows) ?? null
+    : canvas._view?.sharedComparison ?? null;
+  window.aplusUpdateComparisonAxis?.(Boolean(sharedComparison));
   const left = 8 + comparisonScales.reduce((sum, axis) => sum + axis.width, 0);
   const plotWidth = width - right - left;
   const volumePane = volumePaneFor(rows, top, height - bottom);
-  const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom, comparisonScales, left)
+  const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom, comparisonScales, left, sharedComparison)
     : canvas._view?.comparisonPane;
   const plotHeight = Math.max(1, (comparisonPane?.top ?? volumePane?.top ?? height - bottom) - top);
   const volumeLegend = document.querySelector('#volumeLegend');
@@ -658,10 +666,14 @@ function renderWorkspace(mode = 'all') {
     priceLow = min(priceLow, row.low);
     priceHigh = max(priceHigh, row.high);
   }
+  if (sharedComparison) {
+    priceLow = min(priceLow, sharedComparison.base * (1 + sharedComparison.low / 100));
+    priceHigh = max(priceHigh, sharedComparison.base * (1 + sharedComparison.high / 100));
+  }
   const pricePadding = Math.max(priceHigh - priceLow, Math.abs(priceHigh) * .02, .01) * .08;
   const rawLow = priceLow - pricePadding;
   const rawHigh = priceHigh + pricePadding;
-  const logarithmic = indicatorSettings.price_scale === 'log' && priceLow > 0;
+  const logarithmic = !sharedComparison && indicatorSettings.price_scale === 'log' && priceLow > 0;
   const toScale = logarithmic ? Math.log : value => value;
   const fromScale = logarithmic ? Math.exp : value => value;
   const bounds = logarithmic ? logPriceBounds(priceLow, priceHigh) : {low:rawLow, high:rawHigh};
@@ -672,8 +684,11 @@ function renderWorkspace(mode = 'all') {
   const low = fromScale(scaleLow), high = fromScale(scaleHigh);
   const y = value => logarithmic && value <= 0 ? height : top + (scaleHigh - toScale(value)) / span * plotHeight;
   const priceAtY = pixel => fromScale(scaleHigh - (pixel - top) / plotHeight * span);
+  const asPercent = value => (value / sharedComparison.base - 1) * 100;
+  const axisPrice = sharedComparison ? value => `${asPercent(value).toFixed(2)}%` : chartPrice;
   const logButton = document.querySelector('#logPriceScale');
   logButton?.setAttribute?.('aria-pressed', String(logarithmic));
+  if (logButton) logButton.disabled = Boolean(sharedComparison);
   const futureSpace = Math.max(0, RIGHT_MARGIN_BARS - viewOffset);
   const candleWidth = plotWidth / Math.max(1, viewCount + RIGHT_MARGIN_BARS);
   // Keep the rendered row indexes integral without rounding the wheel anchor.
@@ -681,7 +696,7 @@ function renderWorkspace(mode = 'all') {
   const candleLeft = left + (visible.begin - exactBegin) * candleWidth;
   const xGlobal = globalIndex => xFor(globalIndex - visible.begin, candleLeft, candleWidth);
   canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal, futureSpace };
-  Object.assign(canvas._view, {logarithmic, toScale, priceAtY, scaleLow, scaleHigh});
+  Object.assign(canvas._view, {logarithmic, toScale, priceAtY, scaleLow, scaleHigh, sharedComparison, axisPrice});
   canvas._view.comparisonPane = comparisonPane;
   canvas._view.comparisonScales = comparisonScales;
   background._view = canvas._view;
@@ -699,13 +714,16 @@ function renderWorkspace(mode = 'all') {
   ctx.font = `${compact ? 10 : 12}px Segoe UI`;
   ctx.fillStyle = '#8c8f96';
   ctx.textAlign = 'left';
-  const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(span / 8, .000001))));
-  const stepRatio = span / 8 / magnitude;
+  const tickLow = sharedComparison ? asPercent(scaleLow) : scaleLow;
+  const tickHigh = sharedComparison ? asPercent(scaleHigh) : scaleHigh;
+  const tickSpan = tickHigh - tickLow;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(tickSpan / 8, .000001))));
+  const stepRatio = tickSpan / 8 / magnitude;
   const priceStep = (stepRatio <= 1 ? 1 : stepRatio <= 2 ? 2 : stepRatio <= 5 ? 5 : 10) * magnitude;
   const axisLabels = new Set();
-  for (let level = Math.ceil(scaleLow / priceStep) * priceStep; level <= scaleHigh; level += priceStep) {
-    const value = fromScale(level);
-    const label = chartPrice(value);
+  for (let level = Math.ceil(tickLow / priceStep) * priceStep; level <= tickHigh; level += priceStep) {
+    const value = sharedComparison ? sharedComparison.base * (1 + level / 100) : fromScale(level);
+    const label = axisPrice(value);
     if (axisLabels.has(label)) continue;
     axisLabels.add(label);
     const py = Math.round(y(value)) + .5;
@@ -781,6 +799,7 @@ function renderWorkspace(mode = 'all') {
       ctx.fillRect(px - bodyWidth / 2, bodyTop, bodyWidth, max(2, bodyBottom - bodyTop));
     });
   }
+  window.aplusDrawSharedComparison?.(ctx, canvas._view);
 
   // Strategy evidence is a daily-structure conclusion. It must not be redrawn
   // on an intraday axis where its dates do not exist as bars.
@@ -1535,7 +1554,8 @@ function updateCrosshair(point) {
   crosshair.style.setProperty('--cy', `${cursorY}px`);
   const primaryPct = inComparison && view.comparisonPane.lines[0].points.find(point => view.begin+point.index === index)?.pct;
   document.querySelector('#crossPrice').textContent = inVolume ? formatBarVolume(row?.volume)
-    : inComparison ? (Number.isFinite(primaryPct) ? `${primaryPct.toFixed(2)}%` : '—') : chartPrice(price);
+    : inComparison ? (Number.isFinite(primaryPct) ? `${primaryPct.toFixed(2)}%` : '—')
+    : (view.axisPrice || chartPrice)(price);
   document.querySelector('#crossDate').textContent = date;
   crosshair.classList.toggle('show',cursorMode==='cross'||Boolean(activeDrawingTool));
   const indicator=document.querySelector('#cursorIndicator');
@@ -2515,6 +2535,7 @@ function switchProductionTimeframe(timeframe, persist = true) {
   activeTimeframeUnit = timeframe; replayIndex = lastVisible;
   calculateEma();
   if (replayActive && typeof updateReplayUi === 'function') updateReplayUi();
+  window.aplusUpdateComparisonAxis?.(false);
   viewCount = Math.min(DEFAULT_VISIBLE_BARS, replayIndex+1, bars.length); viewOffset = 0; priceZoom = 1; priceCenterOffset = 0;
   document.querySelectorAll('.timeframes button[data-timeframe]').forEach(button => button.classList.toggle('active', button.dataset.timeframe === timeframe));
   if (typeof paintPeriodFavorites === 'function') paintPeriodFavorites();
@@ -3050,7 +3071,8 @@ function startReplayTimer() {
 
 function enterReplay(index, date = null) {
   clearInterval(replayTimer);replayTimer=null;
-  if (!replayActive) preReplayView = { count: viewCount, offset: viewOffset, priceZoom, priceCenterOffset, timeframe:activeTimeframeUnit };
+  if (!replayActive) preReplayView = { count: viewCount, offset: viewOffset, priceZoom, priceCenterOffset,
+    timeframe:activeTimeframeUnit, ...window.aplusComparisonPriceView?.() };
   replayActive = true; replayIndex = clamp(index, 0, bars.length - 1); replayPlaying = false; viewOffset = 0;
   replayCutoffDate = chartBoot.seriesCloseDates?.[activeTimeframeUnit]?.[bars[replayIndex].date] || bars[replayIndex].date;
   const daily=chartBoot.series?.daily;
@@ -3141,7 +3163,8 @@ function setLinkedReplayClock(cutoff) {
   replayTimer = null;
   replayPlaying = false;
   if (!replayActive) {
-    preReplayView = {count:viewCount, offset:viewOffset, priceZoom, priceCenterOffset, timeframe:activeTimeframeUnit};
+    preReplayView = {count:viewCount, offset:viewOffset, priceZoom, priceCenterOffset, timeframe:activeTimeframeUnit,
+      ...window.aplusComparisonPriceView?.()};
   }
   replayActive = true;
   replayCutoffDate = /^m\d+$/.test(activeTimeframeUnit) || chartBoot.externalMarket
