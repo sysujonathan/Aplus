@@ -46,7 +46,7 @@ const renders = [];
 const toasts = [];
 const boot = {production: true, symbol: 'sz.002912', name: '中新赛克', timeframe: 'daily',
   series: {daily: structuredClone(daily)}, seriesCloseDates: {}, live: null};
-const context = vm.createContext({
+const context = vm.createContext({futureViewsByTimeframe:new Map(),
   window: {}, structuredClone, console,
   document: {querySelector: element, querySelectorAll: () => [], addEventListener: () => {}},
   localStorage: {setItem: () => {}},
@@ -82,8 +82,10 @@ function run() {
   assert.equal(coordinates.indexForDate(rows, '2026-10-22', 'm5'), -1,
                'a bare date must not match an intraday bar');
   const bounds = coordinates.bounds(rows, 'm5');
-  assert.equal(Math.abs(bounds.min), 0, 'no reserved future minutes for an intraday axis');
-  assert.equal(bounds.max, rows.length - 1);
+  assert.equal(Math.abs(bounds.min), 0, 'no reserved history without a calendar');
+  assert.ok(bounds.max >= rows.length + 204);
+  const minuteDate = coordinates.dateAt(rows, rows.length + 204, 'm5');
+  assert.equal(coordinates.project({date:minuteDate},rows,'m5').index, rows.length + 204);
 
   // ---- first delivery caches minutes without switching away from daily --
   assert.equal(apply({series: {m5: rows}, live: {source: '腾讯 5 分钟'}}), true);
