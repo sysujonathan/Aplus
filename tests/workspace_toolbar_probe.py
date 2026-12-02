@@ -208,7 +208,7 @@ def run(folder):
             if count==1:
                 button=grid.controls.chart_type_more
                 menu=button.nametowidget(button.cget('menu'))
-                for index,kind in enumerate(('ohlcBars','hlcBars','stepLine')):
+                for index,kind in enumerate(('ohlcBars','hlcBars','stepLine','heikinAshi')):
                     menu.invoke(index)
                     wait(lambda:(host._last_workspace_state or {}).get('chartType')==kind,'chart type menu '+kind)
             grid.controls.chart_types['candles'].invoke()

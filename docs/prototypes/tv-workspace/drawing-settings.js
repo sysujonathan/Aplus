@@ -109,6 +109,7 @@ function drawAxisPriceTags(ctx, view, countdown = '', levelTags = []) {
     tags.push({value,color,py:view.y(value),subtitle,extra:subtitle ? 14 : 0});
   };
   tag(view.rows.at(-1).close, '#f3f3f3', countdown);
+  tag(view.heikinClose, '#78c4ee', '平均K线');
   if(indicatorSettings.ema && indicatorSettings.indicators_visible!==false && indicatorSettings['ema_'+activeTimeframeUnit]!==false && indicatorSettings.ema_price_labels!==false){
     const index=Math.min(replayIndex,bars.length-1)-Number(indicatorSettings.ema_offset);
     if(index<=replayIndex)tag(ema[index],indicatorSettings.ema_color);

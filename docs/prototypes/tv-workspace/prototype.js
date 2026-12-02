@@ -235,13 +235,18 @@ function updateReadout(row) {
     dateNode.textContent = `${row.date === last?.date ? '末根K线' : '选中K线'} ${row.date}`;
   }
   const format=value=>typeof chartPrice==='function'?chartPrice(value):Number(value).toFixed(2);
-  document.querySelector('#openValue').textContent = format(row.open);
-  document.querySelector('#highValue').textContent = format(row.high);
-  document.querySelector('#lowValue').textContent = format(row.low);
-  document.querySelector('#closeValue').textContent = format(row.close);
   const index = bars.indexOf(row);
-  const previous = index > 0 ? bars[index - 1].close : row.open;
-  const change = row.close - previous;
+  const heikin = typeof heikinAshiAt === 'function' ? heikinAshiAt(index) : null;
+  const heikinReadout = document.querySelector('#heikinReadout');
+  if (heikinReadout) heikinReadout.hidden = !heikin;
+  const display = heikin || row;
+  document.querySelector('#openValue').textContent = format(display.open);
+  document.querySelector('#highValue').textContent = format(display.high);
+  document.querySelector('#lowValue').textContent = format(display.low);
+  document.querySelector('#closeValue').textContent = format(display.close);
+  const previous = heikin ? (heikinAshiAt(index-1)?.close ?? display.open) :
+    index > 0 ? bars[index - 1].close : row.open;
+  const change = display.close - previous;
   const node = document.querySelector('.ohlc .positive, .ohlc .negative');
   if (node) {
     node.textContent = `${change >= 0 ? '+' : ''}${format(change)} (${previous ? (change / previous * 100).toFixed(2) : '0.00'}%)`;

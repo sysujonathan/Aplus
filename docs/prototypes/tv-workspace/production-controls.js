@@ -505,7 +505,7 @@ function chartControlMenu(title, choices) {
   openWorkspaceModal('chartControlModal');
 }
 const chartTypeLabels = {
-  candles:'蜡烛图', ohlcBars:'OHLC 棒形图', hlcBars:'HLC 棒形图',
+  candles:'蜡烛图', ohlcBars:'OHLC 棒形图', hlcBars:'HLC 棒形图', heikinAshi:'平均K线',
   line:'折线图', stepLine:'阶梯线', area:'面积图'
 };
 function setChartType(type) {
@@ -513,6 +513,8 @@ function setChartType(type) {
   if (type === indicatorSettings.chart_type) return true;
   rememberObjects();indicatorSettings.chart_type=type;savePrototypeState();renderWorkspace();
   syncChartTypeButtons();
+  const row = bars[Math.min(replayIndex,bars.length-1)];
+  if (row) updateReadout(row);
   return true;
 }
 function syncChartTypeButtons(){
