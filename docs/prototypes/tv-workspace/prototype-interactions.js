@@ -1164,7 +1164,9 @@ function volumeProfileForRange(object, range) {
   const candidates = ['m1','m5'].map(key => ({key, rows:minuteSources[key] || chartBoot.series?.[key]}));
   const key = [unit,range.start,range.end,object.profileRows,object.profileArea].join(':');
   const current = volumeProfileCache.get(object);
-  if (current?.key === key && current.series === bars
+  // Chart refresh replaces row objects in the existing bars array.
+  const first = bars[range.start], last = bars[range.end];
+  if (current?.key === key && current.first === first && current.last === last
       && candidates.every((candidate,i) => candidate.rows === current.finer[i])) return current.result;
 
   const rows = bars.slice(range.start,range.end + 1);
@@ -1183,7 +1185,7 @@ function volumeProfileForRange(object, range) {
   }
   const profile = AplusChartIndicators.estimateVolumeProfile(samples,object.profileRows,object.profileArea);
   const result = profile ? {...profile,sourceUnit} : null;
-  volumeProfileCache.set(object,{key,series:bars,finer:candidates.map(candidate=>candidate.rows),result});
+  volumeProfileCache.set(object,{key,first,last,finer:candidates.map(candidate=>candidate.rows),result});
   return result;
 }
 
