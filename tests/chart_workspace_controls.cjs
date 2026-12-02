@@ -3,7 +3,7 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),asse
 const elements=new Map();
 function element(id) {
   if(!elements.has(id))elements.set(id,{style:{setProperty(){}},classList:{add(){},remove(){},toggle(){}},
-    listeners:{},children:[],setAttribute(){},append(child){this.children.push(child);},
+    listeners:{},children:[],setAttribute(){},append(...children){this.children.push(...children);},
     replaceChildren(){this.children=[];},
     addEventListener(key,fn){this.listeners[key]=fn;},click(){this.clicked=true;}});
   return elements.get(id);
@@ -84,8 +84,19 @@ assert.equal(live({asof:minutes[2].date,rows:[{...minutes[2],close:1000}]}),true
 assert.ok(Math.abs(api.aplusComparisonPane(minutes,12,420).lines[2].points[1].pct-1)<1e-9);
 assert.equal(live({unavailable:true}),true);
 assert.equal(api.aplusComparisonPane(minutes,12,420).lines[2].points.at(-1).index,3);
+const legend=element('.chart-wrap').children.find(child=>child.className==='comparison-legend');
+legend.children[1].children[0].onclick();
+const axes=api.aplusComparisonScales(minutes,640);
+assert.equal(axes.length,1);
+assert.equal(axes[0].symbol,'512800');
+assert.deepEqual(Array.from(axes[0].points,point=>point.price),[200,202,206]);
+assert.equal(api.aplusComparisonPane(minutes,12,420,axes,70).lines.length,2);
+assert.equal(api.aplusComparisonScales(minutes,240).length,0);
+assert.equal(live({asof:minutes[3].date,rows:[{...minutes[3],close:207}]}),true);
+assert.equal(api.aplusComparisonScales(minutes,640)[0].points.at(-1).price,207);
 context.replayActive=true;
 assert.equal(api.aplusComparisonPane(minutes,12,420),null);
+assert.equal(api.aplusComparisonScales(minutes,640).length,0);
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'daily'}}),false);
 assert.equal(api.aplusWorkspaceCommand({kind:'compare',value:{source:'other',adjustment:'不复权',series:{}}}),false);
 console.log(JSON.stringify({ok:true,scopeCopy:true,pendingPreserved:true,peerUndoPreserved:true}));

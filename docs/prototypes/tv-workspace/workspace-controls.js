@@ -55,15 +55,42 @@
   const compatibleComparison = value => minutePeriod()
     ? !chartBoot.externalMarket && value.minuteSource === '腾讯分钟行情' && value.minuteAdjustment === '不复权'
     : value.source === chartBoot.source && value.adjustment === chartBoot.adjustment;
-  window.aplusComparisonPane = (rows, top, bottom) => {
+  function refreshComparisonIdentity() {
     if (comparisonIdentity !== chartBoot.identity) {
       comparisons.clear();
       comparisonLegend.replaceChildren();
       comparisonIdentity = chartBoot.identity;
     }
+  }
+  const priceAxisWidth = 62;
+  window.aplusComparisonScales = (rows, width) => {
+    refreshComparisonIdentity();
+    if (replayActive) return [];
+    const limit = Math.max(0, Math.floor((width - 212) / priceAxisWidth));
+    const axes = [];
+    for (const item of comparisons.values()) {
+      if (axes.length >= limit) break;
+      if (item.mode !== 'price' || !compatibleComparison(item)) continue;
+      const prices = item.series[activeTimeframeUnit];
+      const points = [];
+      rows.forEach((row, index) => {
+        const price = prices?.get(row.date);
+        if (Number.isFinite(price) && price > 0) points.push({index, price, date:row.date});
+      });
+      if (points.length < 2) continue;
+      const values = points.map(point => point.price);
+      const low = Math.min(...values), high = Math.max(...values);
+      const padding = Math.max(high - low, high * .01) * .08;
+      axes.push({symbol:item.symbol, color:item.color, points, low:Math.max(0, low-padding),
+        high:high+padding, left:axes.length * priceAxisWidth, width:priceAxisWidth});
+    }
+    return axes;
+  };
+  window.aplusComparisonPane = (rows, top, bottom, axes = [], left = 8) => {
+    refreshComparisonIdentity();
     comparisonLegend.hidden = !comparisons.size || replayActive;
     if (comparisonLegend.hidden) return null;
-    const eligible = [...comparisons.values()].filter(item => compatibleComparison(item) &&
+    const eligible = [...comparisons.values()].filter(item => item.mode !== 'price' && compatibleComparison(item) &&
       item.series[activeTimeframeUnit]?.size);
     const matched = [];
     rows.forEach((row, index) => {
@@ -74,6 +101,7 @@
     });
     const hasCoverage = matched.length >= 2 && bottom - top >= 130;
     const height = hasCoverage ? Math.min(110, Math.round((bottom - top) * .27)) : 0;
+    comparisonLegend.style.left = `${left + 4}px`;
     comparisonLegend.style.top = `${hasCoverage ? bottom - height + 3 : top + 24}px`;
     const lines = [];
     let low = 0, high = 0;
@@ -94,16 +122,51 @@
       const canPlot = eligible.includes(item) && hasCoverage;
       const value = canPlot ? addLine(item.color, row=>data.get(row.date)) : null;
       const live = item.live[activeTimeframeUnit];
-      const label = value == null
+      const axis = axes.find(axis => axis.symbol === item.symbol);
+      const last = axis?.points.at(-1);
+      const label = item.mode === 'price'
+        ? `${item.symbol} · ${last ? comparisonPrice(last.price) : '需共同K线或更宽图格'}`
+        : value == null
         ? `${item.symbol} · ${eligible.includes(item) ? '需共同K线或更大图格' : '当前周期无同口径行情'}`
         : `${item.symbol} ${value.toFixed(2)}%`;
-      item.button.textContent = `${label}${live?.unavailable ? ' · 待刷新' : ''} ×`;
-      const matchedTime = canPlot ? matched.at(-1).row.date : null;
-      item.button.title = `白线为主图，点此移除。共同读数截至 ${matchedTime || '无'}，比较行情末柱 ${live?.asof || '见本地行情'}`;
+      item.button.textContent = `${label}${live?.unavailable ? ' · 待刷新' : ''}`;
+      item.button.title = `共同读数截至 ${last?.date || (canPlot ? matched.at(-1).row.date : '无')}，比较行情末柱 ${live?.asof || '见本地行情'}`;
     }
     if (!hasCoverage) return null;
     const padding = Math.max(.1, high - low) * .08;
     return {top:bottom-height, bottom, height, low:low-padding, high:high+padding, lines};
+  };
+  const comparisonPrice = value => Number(value.toPrecision(6)).toString();
+  window.aplusDrawComparisonScales = (ctx, view) => {
+    const {left, top, plotWidth, plotHeight, begin, xGlobal} = view;
+    for (const axis of view.comparisonScales) {
+      const toY = price => top + (axis.high - price) * plotHeight / (axis.high - axis.low);
+      ctx.save();
+      ctx.strokeStyle = axis.color;
+      ctx.fillStyle = axis.color;
+      ctx.font = '10px Segoe UI';
+      ctx.textAlign = 'left';
+      ctx.fillText(axis.symbol, axis.left + 4, top - 3);
+      const ticks = [axis.high, (axis.high + axis.low) / 2, axis.low];
+      ticks.forEach(price => ctx.fillText(comparisonPrice(price), axis.left + 4,
+        Math.max(top + 10, Math.min(top + plotHeight - 3, toY(price)))));
+      ctx.beginPath();
+      ctx.moveTo(axis.left + axis.width, top);
+      ctx.lineTo(axis.left + axis.width, top + plotHeight);
+      ctx.stroke();
+      ctx.beginPath();ctx.rect(left,top,plotWidth,plotHeight);ctx.clip();
+      ctx.lineWidth = 1.35;
+      ctx.beginPath();
+      let previous = -2;
+      for (const {index,price} of axis.points) {
+        const x = xGlobal(begin + index);
+        if (index === previous + 1) ctx.lineTo(x, toY(price));
+        else ctx.moveTo(x, toY(price));
+        previous = index;
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
   };
   window.aplusDrawComparisonPane = (ctx, view) => {
     const pane = view.comparisonPane;
@@ -154,16 +217,33 @@
       }
       const old = comparisons.get(value.symbol);
       const button = old?.button || document.createElement('button');
+      const wrapper = old?.wrapper || document.createElement('span');
       const color = old?.color || comparisonColors.find(value =>
         ![...comparisons.values()].some(item=>item.color===value));
       button.type='button';
       button.style.color=color;
-      button.title='从首根共同可见K线计算涨跌幅。白线为主图，点此移除比较标的';
-      button.onclick=()=>{comparisons.delete(value.symbol);button.remove();renderWorkspace();};
-      if (!old) comparisonLegend.append(button);
+      button.setAttribute('aria-label',`切换 ${value.symbol} 的比较价格轴`);
+      if (!old) {
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.setAttribute('aria-label',`移除比较标的 ${value.symbol}`);
+        remove.title = '移除比较标的';
+        remove.textContent = '×';
+        remove.onclick = () => { comparisons.delete(value.symbol); wrapper.remove(); renderWorkspace(); };
+        wrapper.append(button, remove);
+        comparisonLegend.append(wrapper);
+      }
       const series = Object.fromEntries(Object.entries(value.series).map(([unit,rows]) =>
         [unit,new Map(rows.map(row=>[row.date,row.close]))]));
-      comparisons.set(value.symbol,{...value,color,button,series,live:{}});
+      const item = {...value,color,button,wrapper,series,live:{},mode:old?.mode || 'percent'};
+      const syncMode = () => button.setAttribute('aria-pressed', String(item.mode === 'price'));
+      button.onclick = () => {
+        item.mode = item.mode === 'price' ? 'percent' : 'price';
+        syncMode();
+        renderWorkspace();
+      };
+      syncMode();
+      comparisons.set(value.symbol,item);
       renderWorkspace();
       return true;
     }

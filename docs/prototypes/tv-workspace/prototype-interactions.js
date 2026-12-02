@@ -627,17 +627,20 @@ function renderWorkspace(mode = 'all') {
   // Keep even the hidden-state 8px animation clear of the time-axis hit area.
   document.querySelector('#chartNavControls').style.bottom = `${bottom + 10}px`;
   const top = compact ? 20 : 42;
-  const left = 8;
-  const plotWidth = width - right - left;
   const visible = visibleWindow();
   const rows = visible.data;
+  const comparisonScales = renderBase ? window.aplusComparisonScales?.(rows, width) ?? []
+    : canvas._view?.comparisonScales ?? [];
+  const left = 8 + comparisonScales.reduce((sum, axis) => sum + axis.width, 0);
+  const plotWidth = width - right - left;
   const volumePane = volumePaneFor(rows, top, height - bottom);
-  const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom)
+  const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom, comparisonScales, left)
     : canvas._view?.comparisonPane;
   const plotHeight = Math.max(1, (comparisonPane?.top ?? volumePane?.top ?? height - bottom) - top);
   const volumeLegend = document.querySelector('#volumeLegend');
   if (volumeLegend) volumeLegend.hidden = !volumePane || !rows.length;
   if (volumeLegend && !volumeLegend.hidden) {
+    volumeLegend.style.left = `${left + 4}px`;
     volumeLegend.style.top = `${volumePane.top + 2}px`;
     const index = hoverPoint ? Math.round(hoverPoint.index) : replayIndex;
     volumeLegend.textContent = `成交量  ${formatBarVolume(index <= replayIndex ? bars[index]?.volume : null)}`;
@@ -680,6 +683,7 @@ function renderWorkspace(mode = 'all') {
   canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal, futureSpace };
   Object.assign(canvas._view, {logarithmic, toScale, priceAtY, scaleLow, scaleHigh});
   canvas._view.comparisonPane = comparisonPane;
+  canvas._view.comparisonScales = comparisonScales;
   background._view = canvas._view;
   if(foreground)foreground._view = canvas._view;
 
@@ -720,6 +724,7 @@ function renderWorkspace(mode = 'all') {
 
   drawVolumePane(ctx, canvas._view);
   window.aplusDrawComparisonPane?.(ctx, canvas._view);
+  window.aplusDrawComparisonScales?.(ctx, canvas._view);
   ctx.save(); ctx.beginPath(); ctx.rect(left, top, plotWidth, plotHeight); ctx.clip();
   ctx.strokeStyle = indicatorSettings.ema_color;
   ctx.globalAlpha = indicatorSettings.ema_alpha ?? 1;
