@@ -67,12 +67,14 @@ def validate_document(value):
             raise ValueError('绘图对象编号重复')
         ids.add(obj['id'])
         count = len(obj['points'])
+        web = obj.get('web') or {}
         expected = 4 if kind in ('long', 'short') else POINT_COUNTS[kind]
+        if kind == 'fib' and web.get('fibExtension') is True:
+            expected = 3
         if count != expected and not (kind == 'path' and count >= 2):
             raise ValueError('绘图锚点数量不正确')
         if not 1 <= int(obj.get('width', 2)) <= 8:
             raise ValueError('线宽必须为 1～8')
-        web = obj.get('web') or {}
         if kind in ('long', 'short'):
             for key in ('account_size','risk_value','lot_size','leverage','point_value'):
                 if key in web and (not math.isfinite(float(web[key])) or float(web[key]) <= 0):
@@ -480,15 +482,27 @@ def fib_alert_slots(slots, condition):
     return slots
 
 
+def fib_projection_price(points, ratio, *, log=False, reverse=False):
+    """Price for either a two-anchor retracement or a three-anchor extension."""
+    a, b = points[:2]
+    if len(points) == 3:
+        base = points[2]
+        if reverse:
+            ratio = -ratio
+    else:
+        base = a
+        if reverse:
+            ratio = 1 - ratio
+    if log:
+        return math.exp(math.log(base) + (math.log(b) - math.log(a)) * ratio)
+    return base + (b - a) * ratio
+
+
 def _fib_prices(geometry):
-    a, b = [point[1] for point in geometry['points']]
-    ratios = geometry['ratios']
+    points = [point[1] for point in geometry['points']]
     try:
-        if geometry['fibLog']:
-            start = math.log(a)
-            prices = [math.exp(start + (math.log(b) - start) * ratio) for ratio in ratios]
-        else:
-            prices = [a + (b - a) * ratio for ratio in ratios]
+        prices = [fib_projection_price(points, ratio, log=geometry['fibLog'])
+                  for ratio in geometry['ratios']]
     except OverflowError:
         raise ValueError('所选斐波那契档位的价格超出范围') from None
     if (any(not math.isfinite(price) or price <= 0 for price in prices)
@@ -502,14 +516,15 @@ def drawing_alert_geometry(drawing, *, slots=None):
     kind = drawing.get('kind')
     if kind in ('horizontal', 'ray'):
         return None
-    count = {'trend': 2, 'channel': 3, 'rectangle': 2, 'fib': 2}.get(kind)
+    options = drawing.get('web', drawing) or {}
+    extension_fib = kind == 'fib' and options.get('fibExtension') is True
+    count = 3 if extension_fib else {'trend': 2, 'channel': 3, 'rectangle': 2, 'fib': 2}.get(kind)
     if count is None or len(drawing.get('points', [])) != count:
         raise ValueError('关联绘图的锚点无效')
     points = [[str(stamp), float(price)] for stamp, price in drawing['points']]
     if any(pd.isna(pd.Timestamp(stamp)) or not math.isfinite(price) or price <= 0
            for stamp, price in points):
         raise ValueError('关联绘图的锚点无效')
-    options = drawing.get('web', drawing) or {}
     geometry = dict(kind=kind, points=points, extendLeft=bool(options.get('extendLeft')),
                     extendRight=bool(options.get('extendRight')))
     if kind == 'rectangle' and points[0][1] == points[1][1]:
@@ -530,7 +545,7 @@ def drawing_alert_geometry(drawing, *, slots=None):
             except (TypeError, ValueError, OverflowError):
                 raise ValueError('所选斐波那契档位的比例无效') from None
             if options.get('fibReverse'):
-                values = [1 - value for value in values]
+                values = [-value if extension_fib else 1 - value for value in values]
             extension = options.get('fibExtend')
             geometry.update(extendLeft=extension in ('left', 'both'),
                             extendRight=extension in ('right', 'both'))
@@ -538,6 +553,8 @@ def drawing_alert_geometry(drawing, *, slots=None):
                 or any(not isinstance(value, (int, float)) or not math.isfinite(value) for value in values)):
             raise ValueError('斐波那契档位无效')
         geometry.update(ratios=values, fibLog=bool(options.get('fibLog')))
+        if extension_fib:
+            geometry['fibExtension'] = True
         _fib_prices(geometry)
     return geometry
 
@@ -574,7 +591,7 @@ def _drawing_bounds(geometry, dates, timeframe):
     else:
         stamps, anchors = stamps.floor('min'), anchors.floor('min')
     if geometry['kind'] in ('rectangle', 'fib'):
-        first, last = sorted(anchors)
+        first, last = min(anchors), max(anchors)
         prices = (_fib_prices(geometry) if geometry['kind'] == 'fib'
                   else tuple(sorted(point[1] for point in geometry['points'])))
         return [prices if (geometry['extendLeft'] or stamp >= first)

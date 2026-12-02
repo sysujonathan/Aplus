@@ -15,7 +15,7 @@ from workbench.store import Store
 
 def test_minute_tools_and_switches_preserve_one_saved_document(tmp_path):
     result = run_node('chart_intraday_drawings.cjs')
-    assert result['ok'] and len(result['kinds']) == 11
+    assert result['ok'] and len(result['kinds']) == 12
     daily = pd.DataFrame([dict(date=day, open=10, high=11, low=9, close=10, volume=100)
                           for day in result['dates']])
     context = dict(frame=daily, minute_series=pd.DataFrame(result['minutes']), code='sz.159570',
@@ -28,14 +28,16 @@ def test_minute_tools_and_switches_preserve_one_saved_document(tmp_path):
     for state in result['states']:
         bridge.save_state(state)
         saved = store.chart_document(boot['identity'])
-        if len(state['objects']) != 12:
+        if len(state['objects']) != 13:
             continue
         signature = json.dumps([(obj['id'], obj['points'], obj['created_at']) for obj in saved['drawings']])
         if expected is None:
             expected = signature
         assert signature == expected
     reopened = workspace_boot(store, context)
-    assert len(reopened['drawings']) == 12
+    assert len(reopened['drawings']) == 13
+    assert reopened['drawings'][-1]['fibExtension']
+    assert reopened['drawings'][-1]['c']['value'] == 10.6
     assert reopened['drawings'][1]['a']['date'] == '2026-10-30 11:05:00'
     assert reopened['drawings'][1]['priceBasis'] == '不复权'
     other = workspace_boot(store, dict(context, code='sz.159571'))

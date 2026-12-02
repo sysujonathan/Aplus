@@ -181,8 +181,10 @@ def drawing_to_frontend(obj, dates, timeframe="daily"):
         value["a"] = _front_point(points[0], dates, timeframe)
         if len(points) > 1:
             value["b"] = _front_point(points[1], dates, timeframe)
-        if kind == "channel":
+        if kind == "channel" or (kind == "fib" and len(points) == 3):
             value["c"] = _front_point(points[2], dates, timeframe)
+            if kind == "fib":
+                value["fibExtension"] = True
     if kind == "fib" and "fibLevels" not in value:
         colors = value.get("color", "#4caf50")
         value["fibLevels"] = [
@@ -224,6 +226,10 @@ def drawing_from_frontend(value, rows):
         offset = max(.000001, abs(b[1] - a[1]) * .34)
         third = _store_point(value["c"], rows) if value.get("c") else [a[0], a[1] + offset]
         points = [a, b, third]
+    elif kind == "fib" and value.get("fibExtension") is True:
+        if not value.get("c"):
+            raise ValueError("趋势型斐波那契扩展需要第三个锚点")
+        points = [a, b, _store_point(value["c"], rows)]
     elif kind in ("ray", "horizontal", "vertical", "up", "down", "text"):
         points = [a]
     else:

@@ -246,6 +246,10 @@ assert.deepEqual(Array.from(blindMtf),[null,null,30]);
 vm.runInContext(['dashPattern','drawUserObject','drawSelectionHandles','arrowMarkerPoints','drawArrowHead','calculateEma','clamp','visibleWindow','objectVisibleAtTimeframe','timeAxisTicks','registerPolygon','fibLevelPrice'].map(extract).join('\n'),context);
 assert.ok(Math.abs(context.fibLevelPrice({a:{value:16},b:{value:81},fibLog:true,fibReverse:true},
   {value:.25}) - 54) < 1e-9);
+const extensionAnchors={a:{value:10}, b:{value:15}, c:{value:12}, fibExtension:true};
+assert.equal(context.fibLevelPrice(extensionAnchors,{value:1}),17);
+assert.equal(context.fibLevelPrice({...extensionAnchors,fibReverse:true},{value:1}),7);
+assert.ok(Math.abs(context.fibLevelPrice({...extensionAnchors,fibLog:true},{value:1})-18)<1e-9);
 context.channel={id:'channel',type:'channel',a:{index:0,value:10},b:{index:10,value:20},c:{index:5,value:22},color:'#fff',width:2,fill:false};
 vm.runInContext('drawUserObject(ctx,testView,channel)',context);
 assert.deepEqual(paths.slice(0,3).map(p=>p.points),[[[0,10],[10,20]],[[0,13.5],[10,23.5]],[[0,17],[10,27]]]);

@@ -490,6 +490,31 @@ def test_fib_alert_follows_selected_log_levels_and_pauses_when_hidden(tmp_path):
     assert paused['drawing_levels'] == [0, 1]
 
 
+def test_trend_fib_extension_round_trips_three_anchors_and_alerts(tmp_path):
+    from workbench.market import save_dataset
+
+    store = Store(tmp_path)
+    frame = bars(closes=[11, 15, 16, 18])
+    code = 'sz.000001'
+    save_dataset(store, code, frame.iloc[:3], 'baostock', '前复权')
+    boot = workspace_boot(store, dict(frame=frame.iloc[:3], code=code, timeframe='daily',
+        context_kind='watch', record={'source': 'baostock', 'adjustment': '前复权'}))
+    bridge = ChartBridge(store, boot, clock=lambda: '2026-01-07T20:00:00+08:00')
+    extension = dict(id='extension', type='fib', fibExtension=True, fibExtend='right',
+        priceBasis='前复权', a={'index':0, 'value':10}, b={'index':1, 'value':15},
+        c={'index':2, 'value':12}, fibLevels=[dict(value=1, enabled=True)])
+    bridge.save_state(dict(objects=[extension], timeframe='daily'))
+    stored = store.chart_document(boot['identity'])['drawings'][0]
+    assert stored['points'] == [[date, price] for date, price in zip(frame.date, [10,15,12])]
+    restored = drawing_to_frontend(stored, list(pd.to_datetime(frame.date)), 'daily')
+    assert restored['fibExtension'] and restored['c'] == {'index':2, 'date':'2026-01-07', 'value':12.}
+    alert = bridge.create_drawing_alert('extension', 'daily', 'cross_up', '', 'bar_close', None,
+                                        drawing_levels=[0])['alert']
+    assert alert['drawing_geometry']['fibExtension']
+    _, event = evaluate_alert(alert, frame, now='2026-01-08T20:00:00+08:00')
+    assert event and event['price'] == 18
+
+
 @pytest.mark.parametrize('timeframe', ['weekly', 'monthly'])
 def test_aggregate_view_save_preserves_original_drawing_coordinates(tmp_path, timeframe):
     store = Store(tmp_path)
