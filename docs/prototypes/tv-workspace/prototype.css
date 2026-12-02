@@ -111,6 +111,8 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .session { color: #ffb74d; font-weight: 700; }
 .ohlc { color: #b8bbc2; flex-shrink:0; }
 .ohlc b { color: #d8d9dd; }
+.chart-style-setting {display:flex; align-items:center; justify-content:space-between; gap:16px; margin:8px 0}
+.chart-style-setting input[type="number"] {width:6em}
 #readoutDate { color:#b8c9df; margin-right:6px; }
 .replay-mode-badge { display: none; height: 26px; padding: 0 9px; border: 1px solid #3d3d3d; border-radius: 5px; background: #252525; color: #d6d7da; }
 .replay-mode-badge.visible { display: block; }

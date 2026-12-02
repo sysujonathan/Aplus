@@ -1017,4 +1017,24 @@ assert.deepEqual(markerCenters,[[10,88],[20,86],[30,89],[40,92]]);
 areaFills.length = 0;
 newStyles.drawHlcArea(styleCtx,hollowView);
 assert.deepEqual(areaFills,['rgba(82,182,167,.25)','rgba(74,115,217,.25)']);
+
+const clippingBands = [];
+styleCtx.rect = (...args)=>clippingBands.push(args);
+styleCtx.clip = ()=>{};
+styleCtx.setLineDash = ()=>{};
+Object.assign(newStyles,{
+  indicatorSettings:{baseline_level:25,baseline_source:'high',column_source:'close'},
+  clamp:(value,low,high)=>Math.min(high,Math.max(low,value)),
+  AplusChartIndicators:context.AplusChartIndicators
+});
+vm.runInContext(['drawBaselineChart','drawPriceColumns','volumeCandleWidths'].map(extract).join('\n'),newStyles);
+const classicView = {...hollowView,low:5,high:25,top:75,plotHeight:20,left:1,plotWidth:80};
+newStyles.drawBaselineChart(styleCtx,classicView);
+assert.deepEqual(clippingBands,[[1,75,80,15],[1,90,80,5]]);
+bodyMarks.length = 0;
+newStyles.drawPriceColumns(styleCtx,classicView);
+assert.deepEqual(bodyMarks.map(mark=>[mark.y,mark.height]),[[88,7],[86,9],[89,6],[92,3]]);
+assert.deepEqual(Array.from(newStyles.volumeCandleWidths([
+  {volume:10},{volume:20},{volume:0},{volume:null}
+],10)),[4.5,9,1,null]);
 console.log(JSON.stringify({ok:true}));
