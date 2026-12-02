@@ -304,13 +304,13 @@ function syncIndicatorLegend() {
 }
 syncIndicatorLegend();
 renderWorkspace();
+let editingAlertDrawingId = null;
 document.querySelector('#alertTarget').addEventListener('change', event => {
   document.querySelector('#alertEmaLength').disabled = event.target.value !== 'ema';
   syncAlertConditionFields();
 });
 document.querySelector('#alertTarget').dispatchEvent(new Event('change'));
 
-let editingAlertDrawingId = null;
 window.openAlertEditor = (id, drawingId = null) => {
   const alert = id ? chartAlerts.find(item => item.id === id) : null;
   editingAlertId = alert?.id || null;
