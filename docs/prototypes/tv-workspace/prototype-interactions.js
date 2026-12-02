@@ -606,6 +606,17 @@ function drawCloseSeries(ctx, view, type) {
     ctx.lineTo(x, close);
   });
   ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 2; ctx.stroke();
+  if (type === 'markedLine') {
+    const radius = Math.min(3, Math.max(.5, view.candleWidth * .2));
+    ctx.fillStyle = '#2962ff';
+    ctx.beginPath();
+    rows.forEach((row, index) => {
+      const x = xGlobal(begin + index), close = y(row.close);
+      ctx.moveTo(x + radius, close);
+      ctx.arc(x, close, radius, 0, Math.PI * 2);
+    });
+    ctx.fill();
+  }
   if (type === 'area') {
     const baseline = view.top + view.plotHeight;
     ctx.lineTo(xGlobal(begin + rows.length - 1), baseline);
@@ -639,6 +650,83 @@ function drawPriceBars(ctx, view, showOpen) {
     ctx.lineTo(x + tickWidth, close);
     ctx.stroke();
   });
+  ctx.restore();
+}
+
+function drawHollowCandles(ctx, view) {
+  const {rows, xGlobal, begin, y, candleWidth} = view;
+  const bodyWidth = Math.max(1, candleWidth * .62);
+  ctx.save();
+  ctx.lineWidth = 1;
+  rows.forEach((row, index) => {
+    const absoluteIndex = begin + index;
+    const priorClose = bars[absoluteIndex - 1]?.close ?? row.open;
+    const color = row.close >= priorClose ? '#f5f5f5' : '#2962ff';
+    const x = xGlobal(absoluteIndex);
+    const open = y(row.open), close = y(row.close);
+    const high = y(row.high), low = y(row.low);
+    const top = Math.min(open,close), bottom = Math.max(open,close);
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x, Math.min(high,low)); ctx.lineTo(x,top);
+    ctx.moveTo(x,bottom); ctx.lineTo(x,Math.max(high,low));
+    ctx.stroke();
+    const height = Math.max(1,bottom - top);
+    if (row.close > row.open) ctx.strokeRect(x - bodyWidth/2,top,bodyWidth,height);
+    else {
+      ctx.fillStyle = color;
+      ctx.fillRect(x - bodyWidth/2,top,bodyWidth,height);
+    }
+  });
+  ctx.restore();
+}
+
+function drawHighLowChart(ctx, view) {
+  const {rows, xGlobal, begin, y, candleWidth} = view;
+  const bodyWidth = Math.max(1,candleWidth * .62);
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.font = '11px Segoe UI';
+  rows.forEach((row, index) => {
+    const x = xGlobal(begin + index);
+    const high = y(row.high), low = y(row.low);
+    const top = Math.min(high,low), bottom = Math.max(high,low);
+    ctx.fillStyle = '#5787e5';
+    ctx.fillRect(x - bodyWidth/2,top,bodyWidth,Math.max(1,bottom-top));
+    if (candleWidth < 26) return;
+    const highLabel = chartPrice(row.high), lowLabel = chartPrice(row.low);
+    if (Math.max(ctx.measureText(highLabel).width,ctx.measureText(lowLabel).width) + 6 > candleWidth) return;
+    const [topLabel,bottomLabel] = high <= low ? [highLabel,lowLabel] : [lowLabel,highLabel];
+    ctx.fillStyle = '#cbd6ec';
+    ctx.fillText(topLabel,x,top-4);
+    ctx.fillText(bottomLabel,x,bottom+13);
+  });
+  ctx.restore();
+}
+
+function drawHlcArea(ctx, view) {
+  const {rows, xGlobal, begin, y} = view;
+  const points = {};
+  for (const field of ['high','close','low']) {
+    points[field] = rows.map((row,index)=>[xGlobal(begin+index),y(row[field])]);
+  }
+  ctx.save();
+  for (const [field,color] of [['high','rgba(82,182,167,.25)'],['low','rgba(74,115,217,.25)']]) {
+    ctx.beginPath();
+    ctx.moveTo(...points.close[0]);
+    points.close.slice(1).forEach(point=>ctx.lineTo(...point));
+    points[field].slice().reverse().forEach(point=>ctx.lineTo(...point));
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+  for (const [field,color] of [['high','#52b6a7'],['low','#628cf3'],['close','#dce7fa']]) {
+    ctx.beginPath();
+    points[field].forEach((point,index)=>index ? ctx.lineTo(...point) : ctx.moveTo(...point));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = field === 'close' ? 2 : 1;
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -829,11 +917,19 @@ function renderWorkspace(mode = 'all') {
   }
   const chartType = indicatorSettings.chart_type;
   const openReadout = document.querySelector('#readoutOpen');
-  if (openReadout) openReadout.hidden = chartType === 'hlcBars';
-  if (chartType === 'line' || chartType === 'area' || chartType === 'stepLine') {
+  if (openReadout) openReadout.hidden = ['hlcBars','hlcArea','highLow'].includes(chartType);
+  const closeReadout = document.querySelector('#readoutClose');
+  if (closeReadout) closeReadout.hidden = chartType === 'highLow';
+  if (['line','area','stepLine','markedLine'].includes(chartType)) {
     drawCloseSeries(ctx, canvas._view, chartType);
   } else if (chartType === 'ohlcBars' || chartType === 'hlcBars') {
     drawPriceBars(ctx, canvas._view, chartType === 'ohlcBars');
+  } else if (chartType === 'hollowCandles') {
+    drawHollowCandles(ctx, canvas._view);
+  } else if (chartType === 'highLow') {
+    drawHighLowChart(ctx, canvas._view);
+  } else if (chartType === 'hlcArea') {
+    drawHlcArea(ctx, canvas._view);
   } else {
     const bodyWidth = max(1, candleWidth * .62);
     ctx.lineWidth = 1.2;

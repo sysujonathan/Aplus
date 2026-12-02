@@ -84,7 +84,8 @@ class WorkspaceControls:
         self._extra_chart_type = tk.StringVar(master=self.top)
         more_types = self._menu(self.chart_type_more)
         for kind,label in [('ohlcBars','OHLC 棒形图'),('hlcBars','HLC 棒形图'),('stepLine','阶梯线'),
-                           ('heikinAshi','平均K线')]:
+                           ('heikinAshi','平均K线'),('hollowCandles','空心蜡烛'),('highLow','高低价图'),
+                           ('markedLine','带标记折线'),('hlcArea','HLC 面积图')]:
             more_types.add_radiobutton(label=label,variable=self._extra_chart_type,
                 value=kind,command=lambda k=kind:self.command('chartType',k))
         self.chart_type_more.configure(menu=more_types)

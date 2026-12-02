@@ -505,8 +505,10 @@ function chartControlMenu(title, choices) {
   openWorkspaceModal('chartControlModal');
 }
 const chartTypeLabels = {
-  candles:'蜡烛图', ohlcBars:'OHLC 棒形图', hlcBars:'HLC 棒形图', heikinAshi:'平均K线',
-  line:'折线图', stepLine:'阶梯线', area:'面积图'
+  candles:'蜡烛图', hollowCandles:'空心蜡烛', heikinAshi:'平均K线',
+  ohlcBars:'OHLC 棒形图', hlcBars:'HLC 棒形图', highLow:'高低价图',
+  line:'折线图', stepLine:'阶梯线', markedLine:'带标记折线',
+  area:'面积图', hlcArea:'HLC 面积图'
 };
 function setChartType(type) {
   if (!Object.hasOwn(chartTypeLabels,type)) return false;
