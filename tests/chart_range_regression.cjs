@@ -17,6 +17,11 @@ assert.equal(duration(result.elapsed),'3分');
 assert.equal(result.bars,3);
 assert.equal(result.volume,30);
 assert.equal(result.ticks,6);
+const indexed = {a:{...points.a,index:0},b:{...points.b,index:3}};
+const unexpectedLookup = () => assert.fail('visible canonical anchors should use their verified indexes');
+assert.equal(measure(indexed,minutes,'m1',unexpectedLookup,4,.001,'+08:00').bars,3);
+assert.equal(read(minutes,4,{...indexed,b:{...indexed.b,index:2}}).bars,3,
+  'a stale projected index must fall back to the canonical date');
 assert.ok(Math.abs(result.percent-.5357142857)<1e-9);
 const reverse = read(minutes,4,{a:points.b,b:points.a});
 assert.equal(reverse.volume,30);

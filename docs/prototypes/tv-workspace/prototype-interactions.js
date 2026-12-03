@@ -1280,6 +1280,7 @@ function drawRangeMeasurement(ctx, view, object, ax, ay, bx, by, draft) {
     registerSegment(object.id,start,center,finish,center);
   }
   if (object.showLabel === false) return;
+  if (finish < view.left || start > view.width - view.right) return;
   const ranges = window.AplusChartRanges;
   const readout = ranges.measure(object,bars,activeTimeframeUnit,chartCoordinates.indexForDate,
     replayIndex+1,Number(chartBoot.priceStep),chartBoot.externalMarket ? 'Z' : '+08:00');
@@ -1294,7 +1295,7 @@ function drawRangeMeasurement(ctx, view, object, ax, ay, bx, by, draft) {
     lines.push([change,pct,readout.ticks == null ? '' : `${signed(readout.ticks)}${readout.ticks} 跳`].filter(Boolean).join(' · '));
   }
   if (object.rangeVolume !== false && readout.volume != null) lines.push(`区间内量 ${formatBarVolume(readout.volume)}`);
-  if (!lines.length || finish < view.left || start > view.width - view.right) return;
+  if (!lines.length) return;
   ctx.font = '11px Segoe UI'; ctx.textAlign = 'center';
   const width = Math.max(...lines.map(line=>ctx.measureText(line).width)) + 12;
   const height = lines.length*15 + 6;
