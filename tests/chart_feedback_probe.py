@@ -7,6 +7,168 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def verify_zone_alerts(window, store, boot, market, clock):
+    from unittest.mock import Mock, patch
+
+    from gui.chart_alerts import ChartAlertMonitor
+    from workbench.market import save_dataset
+
+    fixture = market.tail(8).reset_index(drop=True).copy()
+    prices = [20, 21, 21, 21, 21, 23, 27, 19]
+    fixture = fixture.assign(open=prices, close=prices,
+                             high=[p + .1 for p in prices], low=[p - .1 for p in prices])
+    date = fixture.date.tolist()
+    monitor = ChartAlertMonitor(Mock(_active_chart_workspaces=set()), store, clock=lambda: clock[0])
+
+    def load_through(index):
+        save_dataset(store, boot['symbol'], fixture.iloc[:index + 1],
+                     boot['source'], boot['adjustment'])
+
+    def alerts():
+        return {alert['name']: alert for alert in store.chart_document(boot['identity'])['alerts']}
+
+    def wait_page(expression):
+        deadline = time.monotonic() + 12
+        while not window.evaluate_js(expression):
+            assert time.monotonic() < deadline, (expression,
+                window.evaluate_js("document.querySelector('#toast')?.textContent"))
+            time.sleep(.05)
+
+    def wait_alert(name, condition, slots=None):
+        expected = json.dumps([name, condition, slots], ensure_ascii=False)
+        wait_page(f"""(() => {{
+          const [name,condition,slots]={expected};
+          return chartAlerts.some(alert=>alert.name===name&&alert.condition===condition&&
+            (slots===null||JSON.stringify(alert.drawing_levels)===JSON.stringify(slots)))&&
+            !document.querySelector('#modalBackdrop').classList.contains('show');
+        }})()""")
+
+    def submit(condition, name=None, slots=()):
+        window.evaluate_js(f"""(() => {{
+          const condition=document.querySelector('#alertCondition');
+          condition.value={json.dumps(condition)};
+          condition.dispatchEvent(new Event('change'));
+          if(condition.selectedOptions[0]?.disabled)throw Error('alert condition disabled');
+          const name={json.dumps(name, ensure_ascii=False)};
+          if(name!==null)document.querySelector('#alertName').value=name;
+          const slots={json.dumps(list(slots))};
+          const fields=[...document.querySelectorAll('#alertFibFields select')];
+          slots.forEach((slot,index)=>{{
+            fields[index].value=String(slot);
+            if(fields[index].value!==String(slot)||fields[index].parentElement.hidden)
+              throw Error('requested Fibonacci slot is unavailable');
+          }});
+          document.querySelector('#createAlert').click();
+        }})()""")
+
+    load_through(1)
+    clock[0] = date[1] + 'T19:00:10+08:00'
+    window.evaluate_js("""(() => {
+      const view=canvas._view, start=bars.length-8;
+      const point=(index,value)=>({index,value,x:view.xGlobal(index),y:view.y(value)});
+      magnetEnabled=false;
+      startTool('rectangle');placeDrawing(point(start+2,22));placeDrawing(point(start+3,20));
+      const box=userObjects.at(-1);
+      startTool('fib');placeDrawing(point(start,18));placeDrawing(point(start+1,26));
+      const fib=userObjects.at(-1);
+      fib.fibExtend='right';
+      fib.fibLevels=[0,.5,1].map(value=>({value,enabled:true,color:'#2962ff'}));
+      window.zoneProbe={box:box.id,fib:fib.id,saved:false};
+      savePrototypeState().then(()=>{zoneProbe.saved=!bridgeSaveFailed;});
+    })()""")
+    wait_page("window.zoneProbe?.saved===true")
+
+    def quick_alert(tool):
+        window.evaluate_js(f"""(() => {{
+          const object=userObjects.find(item=>item.id===zoneProbe[{json.dumps(tool)}]);
+          selectObject(object.id,canvas._view.xGlobal(object.b.index),canvas._view.y(bars.at(-1).close));
+          const button=document.querySelector('#selectedObject [data-quick-control="alert"]');
+          if(!button||button.disabled)throw Error('drawing quickbar alert button missing');
+          button.click();
+        }})()""")
+
+    quick_alert('box')
+    submit('enter_channel', '矩形左界')
+    wait_alert('矩形左界', 'enter_channel')
+    window.evaluate_js("""(() => {
+      const box=userObjects.find(item=>item.id===zoneProbe.box);
+      const view=canvas._view, rect=canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,
+        clientX:rect.left+view.xGlobal((box.a.index+box.b.index)/2),
+        clientY:rect.top+view.y((box.a.value+box.b.value)/2)}));
+      const item=[...document.querySelectorAll('#plotContextMenu.show button')]
+        .find(button=>button.textContent==='添加跟随此绘图的收盘提醒');
+      if(!item)throw Error('rectangle context alert entry missing');
+      item.click();
+    })()""")
+    submit('exit_channel', '矩形右界')
+    wait_alert('矩形右界', 'exit_channel')
+
+    with patch('gui.chart_alerts.messagebox.showwarning') as notice:
+        def verify_close(index, triggered):
+            load_through(index)
+            snapshot = {name: len(alert['events']) for name, alert in alerts().items()}
+            clock[0] = date[index] + 'T18:59:59+08:00'
+            monitor.poll()
+            assert monitor.last_error is None, monitor.last_error
+            assert {name: len(alert['events']) for name, alert in alerts().items()} == snapshot
+
+            clock[0] = date[index] + 'T19:00:00+08:00'
+            notice.reset_mock()
+            monitor.poll()
+            assert monitor.last_error is None, monitor.last_error
+            updated = alerts()
+            assert {name for name, alert in updated.items()
+                    if len(alert['events']) > snapshot[name]} == set(triggered)
+            assert notice.call_count == bool(triggered)
+            for name in triggered:
+                event = updated[name]['events'][-1]
+                assert event['bar'] == date[index] and event['price'] == prices[index]
+            monitor.poll()
+            assert alerts() == updated
+            assert notice.call_count == bool(triggered)
+
+        verify_close(2, ['矩形左界'])
+        verify_close(3, [])
+        verify_close(4, ['矩形右界'])
+
+        quick_alert('fib')
+        submit('cross_up', '斐波那契档位', [1])
+        wait_alert('斐波那契档位', 'cross_up', [1])
+        verify_close(5, ['斐波那契档位'])
+        wait_page("chartAlerts.find(a=>a.name==='斐波那契档位')?.events.length===1")
+        edit = "openAlertEditor(chartAlerts.find(a=>a.name==='斐波那契档位').id)"
+        window.evaluate_js(edit)
+        assert window.evaluate_js(f"document.querySelector('#alertStatus').textContent.includes('{date[5]}')")
+        submit('exit_channel', slots=[0, 2])
+        wait_alert('斐波那契档位', 'exit_channel', [0, 2])
+        assert len(alerts()['斐波那契档位']['events']) == 1
+        verify_close(6, ['斐波那契档位'])
+        wait_page("chartAlerts.find(a=>a.name==='斐波那契档位')?.events.length===2")
+        window.evaluate_js(edit)
+        submit('cross_down', slots=[1])
+        wait_alert('斐波那契档位', 'cross_down', [1])
+        assert len(alerts()['斐波那契档位']['events']) == 2
+
+        window.evaluate_js("""(() => {
+          selectObject(zoneProbe.fib,200,180);
+          openObjectSettings();
+          const slot=document.querySelector('[data-fib-level-enabled="1"]');
+          if(!slot?.checked)throw Error('active Fibonacci slot checkbox is missing');
+          slot.click();
+          closeObjectSettings();
+        })()""")
+        wait_page("chartAlerts.find(a=>a.name==='斐波那契档位')?.enabled===false")
+        paused = alerts()['斐波那契档位']
+        assert '隐藏' in paused['status']
+        window.evaluate_js(edit)
+        assert window.evaluate_js("document.querySelector('#alertStatus').textContent.includes('已暂停')")
+        window.evaluate_js('closeWorkspaceModal()')
+        verify_close(7, [])
+        assert alerts()['斐波那契档位'] == paused
+    return {'rectangleEdges': date[2:5:2], 'fibEvents': date[5:7], 'paused': True}
+
+
 def run(folder):
     import math
     import pandas as pd
@@ -25,7 +187,8 @@ def run(folder):
     context = dict(code='sh.600000', name='合成标的·使用反馈验收', timeframe='daily',
         frame=frame, record=dict(source='synthetic-feedback', adjustment='qfq'))
     boot = workspace_boot(store, context)
-    bridge = ChartBridge(store, boot)
+    clock = ['2026-12-02T18:00:00+08:00']
+    bridge = ChartBridge(store, boot, clock=lambda: clock[0])
     page, _ = _materialize_page(folder / 'chart.json', boot)
     window = webview.create_window('Aplus isolated feedback verification', page.as_uri(),
         js_api=bridge, hidden=False, width=1100, height=760, min_size=(200, 200))
@@ -178,6 +341,7 @@ def run(folder):
                     time.sleep(.05)
                 assert window.evaluate_js('feedbackErrors') == []
             results['cursorReopened'] = ['cross', 'dot', 'arrow', 'highlight']
+            results['zoneAlerts'] = verify_zone_alerts(window, store, boot, frame, clock)
             for width, height in ((480, 360), (800, 520)):
                 previous = window.evaluate_js('innerWidth')
                 window.resize(width, height)
