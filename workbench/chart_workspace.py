@@ -591,21 +591,21 @@ def anchored_vwap(frame, start):
     return ((price * volume).cumsum() / weight).where(valid.cummin()).reindex(frame.index)
 
 
-def _drawing_bounds(geometry, frame, timeframe):
-    """Project both closes in bar space using exact anchor dates or periods."""
+def drawing_period_index(values, timeframe):
+    """Map saved anchors and bar labels to the same display periods."""
     rule = {'weekly': 'W-FRI', 'monthly': 'M'}.get(timeframe)
-    stamps = pd.DatetimeIndex(pd.to_datetime(frame.date))
-    anchors = pd.DatetimeIndex([pd.Timestamp(point[0]) for point in geometry['points']])
+    stamps = pd.DatetimeIndex(pd.to_datetime(values, format='mixed'))
     if stamps.tz is not None:
         stamps = stamps.tz_convert('Asia/Shanghai').tz_localize(None)
-    if anchors.tz is not None:
-        anchors = anchors.tz_convert('Asia/Shanghai').tz_localize(None)
     if rule:
-        stamps, anchors = stamps.to_period(rule), anchors.to_period(rule)
-    elif timeframe == 'daily':
-        stamps, anchors = stamps.normalize(), anchors.normalize()
-    else:
-        stamps, anchors = stamps.floor('min'), anchors.floor('min')
+        return stamps.to_period(rule)
+    return stamps.normalize() if timeframe == 'daily' else stamps.floor('min')
+
+
+def _drawing_bounds(geometry, frame, timeframe):
+    """Project both closes in bar space using exact anchor dates or periods."""
+    stamps = drawing_period_index(frame.date, timeframe)
+    anchors = drawing_period_index([point[0] for point in geometry['points']], timeframe)
     if geometry['kind'] in ('rectangle', 'fib'):
         first, last = min(anchors), max(anchors)
         prices = (_fib_prices(geometry) if geometry['kind'] == 'fib'
