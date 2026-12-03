@@ -33,4 +33,13 @@ const mixed = measure({a:{date:'2026-11-17 09:30',value:10},b:{date:'2026-11-17T
   [],'m1',lookup,0,undefined,'+08:00');
 assert.equal(mixed.elapsed,2*3600_000);
 assert.equal(mixed.ticks,null);
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../docs/prototypes/tv-workspace/chart-coordinates.js'),'utf8'),context);
+const {indexForDate} = context.window.AplusChartCoordinates;
+const weeks = ['2026-11-06','2026-11-13','2026-11-20'].map(date => ({date}));
+const weeklyMeasure = (a,b) => measure({a:{date:a,value:10},b:{date:b,value:11}},
+  weeks,'weekly',indexForDate,weeks.length,.01,'+08:00');
+const projected = weeklyMeasure('2026-11-04','2026-11-18');
+assert.equal(projected.elapsed,14*86400_000);
+assert.equal(projected.bars,null);
+assert.equal(weeklyMeasure(weeks[0].date,weeks[2].date).bars,2);
 console.log(JSON.stringify({ok:true}));
