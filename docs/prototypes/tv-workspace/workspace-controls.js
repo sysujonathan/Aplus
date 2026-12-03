@@ -86,26 +86,21 @@
     }
     return axes;
   };
-  window.aplusComparisonPane = (rows, top, bottom, axes = [], left = 8) => {
+  function comparisonReturns(rows, mode) {
     refreshComparisonIdentity();
-    comparisonLegend.hidden = !comparisons.size || replayActive;
-    if (comparisonLegend.hidden) return null;
-    const eligible = [...comparisons.values()].filter(item => item.mode !== 'price' && compatibleComparison(item) &&
+    if (replayActive) return null;
+    const eligible = [...comparisons.values()].filter(item => item.mode === mode && compatibleComparison(item) &&
       item.series[activeTimeframeUnit]?.size);
+    if (!eligible.length) return null;
     const matched = [];
     rows.forEach((row, index) => {
-      if (eligible.length && row.close > 0 &&
-          eligible.every(item => item.series[activeTimeframeUnit].get(row.date) > 0)) {
+      if (row.close > 0 && eligible.every(item => item.series[activeTimeframeUnit].get(row.date) > 0)) {
         matched.push({row,index});
       }
     });
-    const hasCoverage = matched.length >= 2 && bottom - top >= 130;
-    const height = hasCoverage ? Math.min(110, Math.round((bottom - top) * .27)) : 0;
-    comparisonLegend.style.left = `${left + 4}px`;
-    comparisonLegend.style.top = `${hasCoverage ? bottom - height + 3 : top + 24}px`;
-    const lines = [];
+    if (matched.length < 2) return null;
     let low = 0, high = 0;
-    const addLine = (color, close) => {
+    const line = (symbol, color, close) => {
       const first = close(matched[0].row);
       const points = matched.map(({row,index}) => {
         const pct = (close(row) / first - 1) * 100;
@@ -113,28 +108,70 @@
         high = Math.max(high,pct);
         return {index,pct};
       });
-      lines.push({color,points});
-      return points.at(-1).pct;
+      return {symbol,color,points};
     };
-    if (hasCoverage) addLine('#d8dce4', row=>row.close);
+    const lines = [line(null, '#d8dce4', row=>row.close),
+      ...eligible.map(item => line(item.symbol,item.color,row=>item.series[activeTimeframeUnit].get(row.date)))];
+    return {base:matched[0].row.close, date:matched.at(-1).row.date, low, high, lines};
+  }
+  let priceView = null;
+  window.aplusComparisonPriceView = () => priceView;
+  window.aplusUpdateComparisonAxis = enabled => {
+    if (enabled && !priceView) {
+      priceView = {priceZoom,priceCenterOffset};
+      priceZoom = 1;
+      priceCenterOffset = 0;
+    } else if (!enabled && priceView) {
+      ({priceZoom,priceCenterOffset} = priceView);
+      priceView = null;
+    }
+  };
+  window.aplusSharedComparison = rows => comparisonReturns(rows, 'shared');
+  window.aplusComparisonPane = (rows, top, bottom, axes = [], left = 8, shared = null) => {
+    refreshComparisonIdentity();
+    comparisonLegend.hidden = !comparisons.size || replayActive;
+    if (comparisonLegend.hidden) return null;
+    const pane = bottom - top >= 130 ? comparisonReturns(rows, 'percent') : null;
+    const height = pane ? Math.min(110, Math.round((bottom - top) * .27)) : 0;
+    comparisonLegend.style.left = `${left + 4}px`;
+    comparisonLegend.style.top = `${pane ? bottom - height + 3 : top + 24}px`;
     for (const item of comparisons.values()) {
-      const data = item.series[activeTimeframeUnit];
-      const canPlot = eligible.includes(item) && hasCoverage;
-      const value = canPlot ? addLine(item.color, row=>data.get(row.date)) : null;
+      const group = item.mode === 'shared' ? shared : pane;
+      const line = group?.lines.find(line => line.symbol === item.symbol);
+      const value = line?.points.at(-1).pct;
       const live = item.live[activeTimeframeUnit];
       const axis = axes.find(axis => axis.symbol === item.symbol);
       const last = axis?.points.at(-1);
+      const available = compatibleComparison(item) && item.series[activeTimeframeUnit]?.size;
+      const missing = !available ? '当前周期无同口径行情'
+        : item.mode === 'shared' ? '共同K线不足' : '需共同K线或更大图格';
       const label = item.mode === 'price'
-        ? `${item.symbol} · ${last ? comparisonPrice(last.price) : '需共同K线或更宽图格'}`
-        : value == null
-        ? `${item.symbol} · ${eligible.includes(item) ? '需共同K线或更大图格' : '当前周期无同口径行情'}`
-        : `${item.symbol} ${value.toFixed(2)}%`;
-      item.button.textContent = `${label}${live?.unavailable ? ' · 待刷新' : ''}`;
-      item.button.title = `共同读数截至 ${last?.date || (canPlot ? matched.at(-1).row.date : '无')}，比较行情末柱 ${live?.asof || '见本地行情'}`;
+        ? `${item.symbol} · ${last ? comparisonPrice(last.price) : missing}`
+        : value == null ? `${item.symbol} · ${missing}` : `${item.symbol} ${value.toFixed(2)}%`;
+      item.label.textContent = `${label}${live?.unavailable ? ' · 待刷新' : ''}`;
+      item.label.title = `共同读数截至 ${last?.date || (line ? group.date : '无')}，比较行情末柱 ${live?.asof || '见本地行情'}`;
     }
-    if (!hasCoverage) return null;
-    const padding = Math.max(.1, high - low) * .08;
-    return {top:bottom-height, bottom, height, low:low-padding, high:high+padding, lines};
+    if (!pane) return null;
+    const padding = Math.max(.1, pane.high - pane.low) * .08;
+    return {top:bottom-height, bottom, height, low:pane.low-padding, high:pane.high+padding, lines:pane.lines};
+  };
+  window.aplusDrawSharedComparison = (ctx, view) => {
+    const group = view.sharedComparison;
+    if (!group) return;
+    for (const {color,points} of group.lines.slice(1)) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.35;
+      ctx.beginPath();
+      let previous = -2;
+      for (const {index,pct} of points) {
+        const x = view.xGlobal(view.begin + index);
+        const y = view.y(group.base * (1 + pct / 100));
+        if (index === previous + 1) ctx.lineTo(x,y);
+        else ctx.moveTo(x,y);
+        previous = index;
+      }
+      ctx.stroke();
+    }
   };
   const comparisonPrice = value => Number(value.toPrecision(6)).toString();
   window.aplusDrawComparisonScales = (ctx, view) => {
@@ -216,33 +253,37 @@
         return false;
       }
       const old = comparisons.get(value.symbol);
-      const button = old?.button || document.createElement('button');
+      const label = old?.label || document.createElement('span');
       const wrapper = old?.wrapper || document.createElement('span');
       const color = old?.color || comparisonColors.find(value =>
         ![...comparisons.values()].some(item=>item.color===value));
-      button.type='button';
-      button.style.color=color;
-      button.setAttribute('aria-label',`切换 ${value.symbol} 的比较价格轴`);
+      label.style.color=color;
+      const picker = old?.picker || document.createElement('select');
+      picker.setAttribute('aria-label',`${value.symbol} 的比较显示方式`);
       if (!old) {
+        for (const [name,text] of [['percent','副图百分比'],['shared','主图同一百分比轴'],['price','独立价格轴']]) {
+          const option = document.createElement('option');
+          option.value = name;
+          option.textContent = text;
+          picker.append(option);
+        }
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.setAttribute('aria-label',`移除比较标的 ${value.symbol}`);
         remove.title = '移除比较标的';
         remove.textContent = '×';
         remove.onclick = () => { comparisons.delete(value.symbol); wrapper.remove(); renderWorkspace(); };
-        wrapper.append(button, remove);
+        wrapper.append(label, picker, remove);
         comparisonLegend.append(wrapper);
       }
       const series = Object.fromEntries(Object.entries(value.series).map(([unit,rows]) =>
         [unit,new Map(rows.map(row=>[row.date,row.close]))]));
-      const item = {...value,color,button,wrapper,series,live:{},mode:old?.mode || 'percent'};
-      const syncMode = () => button.setAttribute('aria-pressed', String(item.mode === 'price'));
-      button.onclick = () => {
-        item.mode = item.mode === 'price' ? 'percent' : 'price';
-        syncMode();
+      const item = {...value,color,label,picker,wrapper,series,live:{},mode:old?.mode || 'percent'};
+      picker.value = item.mode;
+      picker.onchange = () => {
+        item.mode = picker.value;
         renderWorkspace();
       };
-      syncMode();
       comparisons.set(value.symbol,item);
       renderWorkspace();
       return true;
@@ -352,7 +393,7 @@
             const x=canvas._view.xGlobal(i), y=p.price && samePrice ? canvas._view.y(p.price) : canvas._view.top;
             crosshair.style.setProperty('--cx',`${x}px`); crosshair.style.setProperty('--cy',`${y}px`);
             document.querySelector('#crossDate').textContent=p.date;
-            document.querySelector('#crossPrice').textContent=samePrice?chartPrice(p.price):'';
+            document.querySelector('#crossPrice').textContent=samePrice?(canvas._view.axisPrice || chartPrice)(p.price):'';
             crosshair.classList.add('show');
           }
         }

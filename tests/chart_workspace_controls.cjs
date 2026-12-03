@@ -22,7 +22,7 @@ const context=vm.createContext({console,structuredClone,window:{confirm:()=>true
   toolNames:{trend:'趋势线',channel:'通道'},startTool(value){context.lastTool=value;},
   closingWorkspace:false,replayActive:false,activeDrawingTool:null,activeTimeframeUnit:'daily',
   magnetEnabled:true,drawingsVisible:true,indicatorSettings:{lock_drawings:false},
-  bars:structuredClone(frame),viewOffset:0,viewCount:2,bridgeSaveFailed:false,bridgeRevision:0,
+  bars:structuredClone(frame),viewOffset:0,viewCount:2,priceZoom:2,priceCenterOffset:.3,bridgeSaveFailed:false,bridgeRevision:0,
   canvas:Object.assign(element('canvas'),{_view:null}),crosshair:element('crosshair'),
   chartPrice:String,switchProductionTimeframe(period){
     if(!context.chartBoot.series[period])return false;context.activeTimeframeUnit=period;return true;
@@ -50,6 +50,16 @@ api.aplusWorkspaceSaveFinished();
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'m5'}}),true);
 assert.equal(context.activeTimeframeUnit,'m5');
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'m60'}}),false,'no fabricated hourly candles');
+context.activeTimeframeUnit='daily';
+context.canvas._view={xGlobal:i=>i,y:price=>price,top:0};
+const crosshairValue={crosshair:{date:frame[0].date,price:11,
+  identity:context.chartBoot.identity,basis:'不复权'}};
+assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:crosshairValue}),true);
+assert.equal(element('#crossPrice').textContent,'11');
+context.canvas._view.axisPrice=price=>((price/10-1)*100).toFixed(2)+'%';
+assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:crosshairValue}),true);
+assert.equal(element('#crossPrice').textContent,'10.00%');
+context.activeTimeframeUnit='m5';
 const picker=element('#selectedObject').children[0];
 picker.value='pane';picker.listeners.change();
 assert.equal(context.userObjects.length,2);
@@ -85,7 +95,12 @@ assert.ok(Math.abs(api.aplusComparisonPane(minutes,12,420).lines[2].points[1].pc
 assert.equal(live({unavailable:true}),true);
 assert.equal(api.aplusComparisonPane(minutes,12,420).lines[2].points.at(-1).index,3);
 const legend=element('.chart-wrap').children.find(child=>child.className==='comparison-legend');
-legend.children[1].children[0].onclick();
+const chooseMode = (index, mode) => {
+  const picker = legend.children[index].children[1];
+  picker.value = mode;
+  picker.onchange();
+};
+chooseMode(1,'price');
 const axes=api.aplusComparisonScales(minutes,640);
 assert.equal(axes.length,1);
 assert.equal(axes[0].symbol,'512800');
@@ -94,9 +109,26 @@ assert.equal(api.aplusComparisonPane(minutes,12,420,axes,70).lines.length,2);
 assert.equal(api.aplusComparisonScales(minutes,240).length,0);
 assert.equal(live({asof:minutes[3].date,rows:[{...minutes[3],close:207}]}),true);
 assert.equal(api.aplusComparisonScales(minutes,640)[0].points.at(-1).price,207);
+chooseMode(0,'shared');
+const shared = api.aplusSharedComparison(minutes);
+assert.equal(shared.base,11);
+assert.equal(shared.lines.length,2);
+assert.equal(shared.lines[1].points[0].pct,0);
+assert.ok(Math.abs(shared.lines[1].points.at(-1).pct-1)<1e-9);
+assert.equal(api.aplusComparisonPane(minutes,12,420,axes,70,shared),null);
+assert.equal(api.aplusSharedComparison(minutes.slice(2)).base,12,'panning rebases at the new first visible common timestamp');
+assert.equal(api.aplusSharedComparison(minutes.slice(3)),null,'one common close cannot qualify for an overlay');
+api.aplusUpdateComparisonAxis(true);
+assert.equal(context.priceZoom,1);
+assert.equal(context.priceCenterOffset,0);
+context.priceZoom=3;
+api.aplusUpdateComparisonAxis(false);
+assert.equal(context.priceZoom,2);
+assert.equal(context.priceCenterOffset,.3);
 context.replayActive=true;
 assert.equal(api.aplusComparisonPane(minutes,12,420),null);
 assert.equal(api.aplusComparisonScales(minutes,640).length,0);
+assert.equal(api.aplusSharedComparison(minutes),null);
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'daily'}}),false);
 assert.equal(api.aplusWorkspaceCommand({kind:'compare',value:{source:'other',adjustment:'不复权',series:{}}}),false);
 console.log(JSON.stringify({ok:true,scopeCopy:true,pendingPreserved:true,peerUndoPreserved:true}));

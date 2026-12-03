@@ -68,6 +68,8 @@ print('first_run_ok',mode)
     assert 'first_run_ok '+mode in result.stdout
 
 
+# The real preflight initializes Tk, so give it a fresh Windows Tcl process.
+@pytest.mark.native_process
 def test_installed_startup_error_is_reported_after_binding(tmp_path,monkeypatch):
     from workbench import installed_runtime as runtime, strategies
     import launch_dashboard
