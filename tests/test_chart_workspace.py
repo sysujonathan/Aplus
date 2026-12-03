@@ -515,6 +515,20 @@ def test_trend_fib_extension_round_trips_three_anchors_and_alerts(tmp_path):
     assert event and event['price'] == 18
 
 
+def test_compatible_vwap_uses_weekly_anchor_and_draws_only_visible_prices():
+    from gui.chart_workspace import ChartWorkspaceDialog
+    from workbench.chart_workspace import _drawing_bounds
+
+    frame = bars(['2026-11-13', '2026-11-20', '2026-11-27'], [10., 12., 14.]).assign(volume=1.)
+    chart = ChartWorkspaceDialog.__new__(ChartWorkspaceDialog)
+    chart.frame, chart.timeframe, chart.replay_index = frame, 'weekly', 1
+    chart._info = dict(candles=frame.to_dict('records'), candle_x=[20, 40, 60],
+                       price_bounds=(0, 20), price_y=(0, 100))
+    drawing = dict(kind='anchoredVwap', points=[['2026-11-11', 10.]])
+    assert chart._anchored_vwap_coordinates(drawing) == [(20., 50.), (40., 45.)]
+    assert _drawing_bounds(drawing, frame.iloc[:2], 'weekly') == [(10., 10.), (11., 11.)]
+
+
 def test_anchored_vwap_alert_follows_weighted_curve_and_waits_for_volume(tmp_path):
     from workbench.chart_workspace import anchored_vwap
     from workbench.market import save_dataset
