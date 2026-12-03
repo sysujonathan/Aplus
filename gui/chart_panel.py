@@ -1172,6 +1172,8 @@ class ChartGrid(ttk.Frame):
     def _refresh_active_styles(self):
         for index, slot in enumerate(self._slots):
             slot.set_active(index == self._active_slot)
+        if self._comparison_live is not None:
+            self._comparison_live.wake()
         if self.controls:
             self.controls.activate()
 

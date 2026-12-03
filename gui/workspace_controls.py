@@ -548,7 +548,7 @@ class WorkspaceControls:
             return
         old = self.states.get(index, {})
         self.states[index] = state
-        if index == self.grid._active_slot and state.get('comparisonSymbols'):
+        if index == self.grid._active_slot and (state.get('comparisonSymbols') or old.get('comparisonSymbols')):
             self.grid.refresh_live_comparisons()
         if not state.get('replay') and not state.get('replayFollower') and hasattr(self, '_live_view_states'):
             self._live_view_states[index] = state
