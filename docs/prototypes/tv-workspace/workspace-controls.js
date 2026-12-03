@@ -44,28 +44,89 @@
   });
   const actions = {undo:'undoAction',redo:'redoAction',alert:'openAlert',replay:'startReplay',
     snapshot:'snapshot',objects:'togglePanel'};
-  let comparison=null;
-  const comparisonLabel=document.createElement('button');
-  comparisonLabel.style.cssText='position:absolute;left:8px;top:75px;z-index:7;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:4px 7px;max-width:90%;font-size:11px';
-  comparisonLabel.hidden=true; document.querySelector('.chart-wrap').append(comparisonLabel);
-  comparisonLabel.onclick=()=>{comparison=null;comparisonLabel.hidden=true;renderWorkspace();};
-  const originalRender=renderWorkspace;
-  renderWorkspace=function(...args) {
-    originalRender(...args);
-    if (!comparison || !canvas._view) return;
-    const source=comparison.series[activeTimeframeUnit];
-    comparisonLabel.textContent=`比较 ${comparison.symbol} · ${source?'可见区间涨跌幅 %':'当前周期无同源行情'} · ×移除`;
-    if (!source) return;
-    const data=new Map(source.map(row=>[row.date,row.close])),view=canvas._view;
-    const rows=view.rows.filter(row=>data.has(row.date));
-    if (rows.length<2) return;
-    const baseline=data.get(rows[0].date),primary=rows[0].close,values=rows.map(row=>({row,pct:(data.get(row.date)/baseline-1)*100}));
-    const ctx=canvas.getContext('2d');ctx.save();ctx.beginPath();ctx.rect(view.left,view.top,view.plotWidth,view.plotHeight);ctx.clip();ctx.strokeStyle='#bda0ff';ctx.lineWidth=1.5;ctx.beginPath();
-    values.forEach(({row,pct},n)=>{
-      const x=view.xGlobal(bars.findIndex(item=>item.date===row.date)),y=view.y(primary*(1+pct/100));
-      n?ctx.lineTo(x,y):ctx.moveTo(x,y);
-    });ctx.stroke();ctx.restore();
-    comparisonLabel.textContent=`比较 ${comparison.symbol} ${values.at(-1).pct.toFixed(2)}% · 首个共同可见日归零 · ×移除`;
+  const comparisons = new Map();
+  const comparisonLegend = document.createElement('div');
+  comparisonLegend.className = 'comparison-legend';
+  comparisonLegend.hidden = true;
+  document.querySelector('.chart-wrap').append(comparisonLegend);
+  const comparisonColors = ['#bda0ff','#5bd7b2','#ffb454','#65baff','#f589b4'];
+  let comparisonIdentity = chartBoot.identity;
+  const minutePeriod = () => /^m\d+$/.test(activeTimeframeUnit);
+  const compatibleComparison = value => minutePeriod()
+    ? !chartBoot.externalMarket && value.minuteSource === '腾讯分钟行情' && value.minuteAdjustment === '不复权'
+    : value.source === chartBoot.source && value.adjustment === chartBoot.adjustment;
+  window.aplusComparisonPane = (rows, top, bottom) => {
+    if (comparisonIdentity !== chartBoot.identity) {
+      comparisons.clear();
+      comparisonLegend.replaceChildren();
+      comparisonIdentity = chartBoot.identity;
+    }
+    comparisonLegend.hidden = !comparisons.size || replayActive;
+    if (comparisonLegend.hidden) return null;
+    const eligible = [...comparisons.values()].filter(item => compatibleComparison(item) &&
+      item.series[activeTimeframeUnit]?.size);
+    const matched = [];
+    rows.forEach((row, index) => {
+      if (eligible.length && row.close > 0 &&
+          eligible.every(item => item.series[activeTimeframeUnit].get(row.date) > 0)) {
+        matched.push({row,index});
+      }
+    });
+    const hasCoverage = matched.length >= 2 && bottom - top >= 130;
+    const height = hasCoverage ? Math.min(110, Math.round((bottom - top) * .27)) : 0;
+    comparisonLegend.style.top = `${hasCoverage ? bottom - height + 3 : top + 24}px`;
+    const lines = [];
+    let low = 0, high = 0;
+    const addLine = (color, close) => {
+      const first = close(matched[0].row);
+      const points = matched.map(({row,index}) => {
+        const pct = (close(row) / first - 1) * 100;
+        low = Math.min(low,pct);
+        high = Math.max(high,pct);
+        return {index,pct};
+      });
+      lines.push({color,points});
+      return points.at(-1).pct;
+    };
+    if (hasCoverage) addLine('#d8dce4', row=>row.close);
+    for (const item of comparisons.values()) {
+      const data = item.series[activeTimeframeUnit];
+      const canPlot = eligible.includes(item) && hasCoverage;
+      const value = canPlot ? addLine(item.color, row=>data.get(row.date)) : null;
+      item.button.textContent = value == null
+        ? `${item.symbol} · ${eligible.includes(item) ? '需共同K线或更大图格' : '当前周期无同口径行情'} ×`
+        : `${item.symbol} ${value.toFixed(2)}% ×`;
+    }
+    if (!hasCoverage) return null;
+    const padding = Math.max(.1, high - low) * .08;
+    return {top:bottom-height, bottom, height, low:low-padding, high:high+padding, lines};
+  };
+  window.aplusDrawComparisonPane = (ctx, view) => {
+    const pane = view.comparisonPane;
+    if (!pane) return;
+    const {left, width, right, plotWidth, begin, xGlobal} = view;
+    const top = pane.top + 18;
+    const plotHeight = Math.max(1, pane.height - 22);
+    const y = value => top + (pane.high - value) * plotHeight / (pane.high - pane.low);
+    ctx.save();
+    ctx.strokeStyle = '#424650';
+    ctx.beginPath();ctx.moveTo(left, pane.top+.5);ctx.lineTo(width, pane.top+.5);ctx.stroke();
+    ctx.fillStyle = '#aab2bd';ctx.font='10px Segoe UI';ctx.textAlign='left';
+    ctx.fillText('0%',width-right+8,y(0)+3);
+    ctx.beginPath();ctx.rect(left,top,plotWidth,plotHeight);ctx.clip();
+    ctx.beginPath();ctx.moveTo(left,y(0));ctx.lineTo(width-right,y(0));ctx.stroke();
+    for (const {color,points} of pane.lines) {
+      ctx.strokeStyle=color;ctx.lineWidth=1.35;ctx.beginPath();
+      let previous = -2;
+      for (const {index,pct} of points) {
+        const x=xGlobal(begin+index);
+        if (index === previous+1) ctx.lineTo(x,y(pct));
+        else ctx.moveTo(x,y(pct));
+        previous=index;
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
   };
   window.aplusWorkspaceCommand = command => {
     if (closingWorkspace) return false;
@@ -74,9 +135,33 @@
       document.body.classList.toggle('workspace-inactive',value!==true);
       return true;
     }
+    if (kind==='linkedReplay' && (value === null || (typeof value === 'string' &&
+        /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}.*)?$/.test(value)))) {
+      setLinkedReplayClock(value);
+      return true;
+    }
+    if (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff &&
+        !document.querySelector('#linkedReplayCurtain').hidden) return false;
     if(kind==='compare') {
-      if(!value?.series || value.source!==chartBoot.source || value.adjustment!==chartBoot.adjustment)return false;
-      comparison=value;comparisonLabel.hidden=false;renderWorkspace();return true;
+      if (!value?.series || !value.symbol || !compatibleComparison(value) || replayActive) return false;
+      if (!comparisons.has(value.symbol) && comparisons.size === comparisonColors.length) {
+        showToast('最多同时比较五个标的，请先移除一个');
+        return false;
+      }
+      const old = comparisons.get(value.symbol);
+      const button = old?.button || document.createElement('button');
+      const color = old?.color || comparisonColors.find(value =>
+        ![...comparisons.values()].some(item=>item.color===value));
+      button.type='button';
+      button.style.color=color;
+      button.title='从首根共同可见K线计算涨跌幅。白线为主图，点此移除比较标的';
+      button.onclick=()=>{comparisons.delete(value.symbol);button.remove();renderWorkspace();};
+      if (!old) comparisonLegend.append(button);
+      const series = Object.fromEntries(Object.entries(value.series).map(([unit,rows]) =>
+        [unit,new Map(rows.map(row=>[row.date,row.close]))]));
+      comparisons.set(value.symbol,{...value,color,button,series});
+      renderWorkspace();
+      return true;
     }
     if (kind==='tool') {
       if (value==='smile') return startTool(value) === true;
@@ -143,7 +228,8 @@
       if (!button) return false;button.click();return true;
     }
     if (kind==='sync') {
-      if (replayActive || activeDrawingTool || pending || !value || applying) return false;
+      if (replayActive || (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff) ||
+          activeDrawingTool || pending || !value || applying) return false;
       applying=true;
       try {
         if (value.timeframe && activeTimeframeUnit!==value.timeframe && !switchProductionTimeframe(value.timeframe,false)) return false;
@@ -176,11 +262,14 @@
   canvas.addEventListener('mousemove', event => {
     if (!canvas._view) return;
     const rect=canvas.getBoundingClientRect(), view=canvas._view;
-    const index=Math.floor(view.begin+(event.clientX-rect.left-view.left)/view.candleWidth);
+    const index=Math.floor(view.begin+(event.clientX-rect.left-(view.candleLeft ?? view.left))/view.candleWidth);
     const row=bars[index];
     const y=event.clientY-rect.top;
-    const price=view.high-(y-view.top)/(view.plotHeight||1)*(view.high-view.low);
-    pointer=row&&y>=view.top&&y<=view.height-view.bottom?{date:row.date,price,identity:chartBoot.identity,basis:priceBasis()}:null;
+    const price = view.priceAtY ? view.priceAtY(y) : view.high-(y-view.top)/(view.plotHeight||1)*(view.high-view.low);
+    pointer = row && y >= view.top && y <= view.height-view.bottom
+      ? {date:row.date,price:y <= view.top+view.plotHeight ? price : null,
+         identity:chartBoot.identity,basis:priceBasis()}
+      : null;
   });
   canvas.addEventListener('mouseleave',()=>{pointer=null;});
   window.aplusWorkspaceState = () => {
@@ -191,13 +280,16 @@
       indicatorSettings[key]===false;
     return {identity:chartBoot.identity,symbol:chartBoot.symbol,timeframe:activeTimeframeUnit,
       chartType:indicatorSettings.chart_type||'candles',
-      asof:bars.at(-1)?.date,tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
+      asof:replayActive && typeof replayCutoffDate !== 'undefined' ? replayCutoffDate : bars.at(-1)?.date,
+      tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
       locked:Boolean(indicatorSettings.lock_drawings),hidden,
       removeLocked:Boolean(indicatorSettings.remove_locked),
       drawingCount:userObjects.length,indicatorCount:indicatorSettings.ema?1:0,
       available:Object.keys(chartBoot.series||{}),
       time:bars[Math.min(end,bars.length-1)]?.date,range:[bars[begin]?.date,bars[Math.min(end,bars.length-1)]?.date],
       crosshair:pointer,dirty:pending>0||bridgeSaveFailed,replay:replayActive,
+      replayFollower:typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff !== null,
+      replayCutoff:typeof replayCutoffDate !== 'undefined' ? replayCutoffDate : null,
       saveError:bridgeSaveFailed?document.querySelector('.save-state').textContent:''};
   };
   window.aplusWorkspaceDrawings = (objects, revision) => {

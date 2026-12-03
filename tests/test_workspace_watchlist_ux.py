@@ -113,6 +113,42 @@ def test_delayed_minute_layout_keeps_saved_period_until_command_ack(tmp_path):
     assert store.load_ui_preferences('chart_layouts')['data']['layouts'][0]['panes'][0]['range']==desired['range']
 
 
+def test_workspace_link_groups_and_layout_replay_clock(tmp_path):
+    from types import SimpleNamespace
+    from gui.workspace_controls import WorkspaceControls
+    from workbench.workspace_layouts import panes_linked
+
+    store = Store(tmp_path)
+    layout = new_layout('六图', 2, 3)
+    assert panes_linked(layout, 0, 5)
+    layout.update(linkGroups={'0':'A', '1':'A', '2':'B', '3':'off'}, replayAll=True)
+    saved = store.save_ui_preferences('chart_layouts', {'layouts':[layout]}, 0)['data']['layouts'][0]
+    loaded = validate_layout(saved)
+    assert panes_linked(loaded, 0, 1)
+    assert not panes_linked(loaded, 0, 2)
+    assert not panes_linked(loaded, 3, 4)
+    assert panes_linked(loaded, 4, 5)
+    sent = []
+    hosts = [SimpleNamespace(token=f'token-{i}', command=lambda kind, value, i=i:
+             not sent.append((i, kind, value))) for i in range(4)]
+    controls = WorkspaceControls.__new__(WorkspaceControls)
+    controls.grid = SimpleNamespace(_slots=[SimpleNamespace(_embedded=host) for host in hosts], _active_slot=0)
+    controls.replay_all = SimpleNamespace(get=lambda:loaded['replayAll'])
+    controls._replay_owner, controls._replay_sent, controls._replay_clear = None, {}, set()
+    first = dict(token=hosts[0].token, replay=True, replayCutoff='2026-11-17 10:15')
+    controls.states = {0:first}
+    controls._sync_replay_clock(0, {}, first)
+    assert sent == [(i, 'linkedReplay', first['replayCutoff']) for i in range(1, 4)]
+    controls.grid._active_slot = 2  # Selecting a follower keeps the original clock.
+    second = {**first, 'replayCutoff':'2026-11-17 10:20'}
+    controls.states[0] = second
+    controls._sync_replay_clock(0, first, second)
+    assert sent[-3:] == [(i, 'linkedReplay', second['replayCutoff']) for i in range(1, 4)]
+    controls._sync_replay_clock(0, second, {**second, 'replay':False})
+    assert set(sent[-3:]) == {(i, 'linkedReplay', None) for i in range(1, 4)}
+    assert controls._replay_owner is None
+
+
 def test_instrument_precision_preserves_value_and_average_cost():
     from gui.trade_management import _price
     assert _price(1.286,'sz.159570')=='1.286'
