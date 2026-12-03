@@ -337,6 +337,46 @@ def test_web_workspace_alert_is_forward_only_store_alert(tmp_path):
     assert saved['alerts'][0]['events'] == []
 
 
+def test_drawing_alert_tracks_saved_line_without_replaying_old_closes(tmp_path):
+    from gui.chart_alerts import load_alert_frame
+    from workbench.chart_workspace import evaluate_alert
+    from workbench.market import save_dataset
+
+    store = Store(tmp_path)
+    frame = bars()
+    code = 'sz.000001'
+    save_dataset(store, code, frame, 'baostock', '前复权')
+    context = dict(frame=frame, record={'source':'baostock','adjustment':'前复权'},
+                   code=code, timeframe='daily', context_kind='watch')
+    boot = workspace_boot(store, context)
+    clock = ['2026-01-30T20:00:00+08:00']
+    bridge = ChartBridge(store, boot, clock=lambda:clock[0])
+    level = dict(id='support', type='horizontal', a={'index':3, 'value':12.0},
+                 priceBasis='前复权', color='#2962ff', width=1)
+    bridge.save_state(dict(objects=[level], timeframe='daily'))
+    alert = bridge.create_drawing_alert('support', 'daily', 'cross_up', '跟随支撑', 'bar_close', None)['alert']
+    assert alert['drawing_id'] == 'support' and alert['value'] == 12.
+    clock[0] = '2026-02-02T20:00:00+08:00'
+    new_state = bridge.save_state(dict(objects=[{**level, 'a':{'index':3, 'value':12.3}}], timeframe='daily'))
+    alert = new_state['alerts'][0]
+    assert alert['value'] == 12.3 and alert['active_after'] == clock[0]
+    following = pd.concat([frame, pd.DataFrame([
+        dict(date='2026-02-02', open=12., high=12.4, low=11.8, close=12.4, volume=1000),
+        dict(date='2026-02-03', open=12., high=12.4, low=11.8, close=12.2, volume=1000),
+        dict(date='2026-02-04', open=12.2, high=12.6, low=12.2, close=12.5, volume=1000),
+    ])], ignore_index=True)
+    save_dataset(store, code, following, 'baostock', '前复权')
+    reference = load_alert_frame(store, boot['identity'], alert, clock[0])
+    alert, event = evaluate_alert(alert, reference, now=clock[0])
+    assert event is None
+    later = '2026-02-04T20:00:00+08:00'
+    reference = load_alert_frame(store, boot['identity'], alert, later)
+    _, event = evaluate_alert(alert, reference, now=later)
+    assert event['price'] == 12.5
+    deleted = bridge.save_state(dict(objects=[], timeframe='daily'))['alerts'][0]
+    assert not deleted['enabled'] and '已移除' in deleted['status']
+
+
 @pytest.mark.parametrize('timeframe', ['weekly', 'monthly'])
 def test_aggregate_view_save_preserves_original_drawing_coordinates(tmp_path, timeframe):
     store = Store(tmp_path)

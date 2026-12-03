@@ -304,16 +304,20 @@ function syncIndicatorLegend() {
 }
 syncIndicatorLegend();
 renderWorkspace();
+let editingAlertDrawingId = null;
 document.querySelector('#alertTarget').addEventListener('change', event => {
   document.querySelector('#alertEmaLength').disabled = event.target.value !== 'ema';
   syncAlertConditionFields();
 });
 document.querySelector('#alertTarget').dispatchEvent(new Event('change'));
 
-window.openAlertEditor = id => {
+window.openAlertEditor = (id, drawingId = null) => {
   const alert = id ? chartAlerts.find(item => item.id === id) : null;
   editingAlertId = alert?.id || null;
-  document.querySelector('#alertModal header b').textContent = alert ? '编辑提醒' : '创建提醒';
+  editingAlertDrawingId = alert?.drawing_id || drawingId;
+  const linked = Boolean(editingAlertDrawingId);
+  document.querySelector('#alertModal header b').textContent = linked ? '跟随水平绘图的收盘提醒'
+    : alert ? '编辑提醒' : '创建提醒';
   document.querySelector('#createAlert').textContent = alert ? '保存' : '创建';
   const fields = {alertName:'name', alertPrice:'value', alertCondition:'condition',
     alertTarget:'target', alertEmaLength:'ema_length', alertFrequency:'frequency', alertTimeframe:'timeframe',
@@ -329,6 +333,11 @@ window.openAlertEditor = id => {
     document.querySelector('#alertTimeframe').value = storedAlertPeriod(activeTimeframeUnit);
   }
   document.querySelector('#alertTimeframe [value="4h"]').hidden = alert?.timeframe !== '4h';
+  document.querySelector('#alertTimeframe').disabled = linked;
+  document.querySelector('#alertTarget').disabled = linked;
+  document.querySelectorAll('#alertCondition option').forEach(option => {
+    option.disabled = linked && !['cross','cross_up','cross_down'].includes(option.value);
+  });
   const expires = alert?.expires ? new Date(alert.expires) : null;
   document.querySelector('#alertExpires').value = expires ?
     new Date(expires.getTime() + 8 * 3600000).toISOString().slice(0, 16) : '';
