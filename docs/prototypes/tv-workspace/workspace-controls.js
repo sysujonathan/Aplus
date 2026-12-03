@@ -93,9 +93,13 @@
       const data = item.series[activeTimeframeUnit];
       const canPlot = eligible.includes(item) && hasCoverage;
       const value = canPlot ? addLine(item.color, row=>data.get(row.date)) : null;
-      item.button.textContent = value == null
-        ? `${item.symbol} · ${eligible.includes(item) ? '需共同K线或更大图格' : '当前周期无同口径行情'} ×`
-        : `${item.symbol} ${value.toFixed(2)}% ×`;
+      const live = item.live[activeTimeframeUnit];
+      const label = value == null
+        ? `${item.symbol} · ${eligible.includes(item) ? '需共同K线或更大图格' : '当前周期无同口径行情'}`
+        : `${item.symbol} ${value.toFixed(2)}%`;
+      item.button.textContent = `${label}${live?.unavailable ? ' · 待刷新' : ''} ×`;
+      const matchedTime = canPlot ? matched.at(-1).row.date : null;
+      item.button.title = `白线为主图，点此移除。共同读数截至 ${matchedTime || '无'}，比较行情末柱 ${live?.asof || '见本地行情'}`;
     }
     if (!hasCoverage) return null;
     const padding = Math.max(.1, high - low) * .08;
@@ -159,7 +163,26 @@
       if (!old) comparisonLegend.append(button);
       const series = Object.fromEntries(Object.entries(value.series).map(([unit,rows]) =>
         [unit,new Map(rows.map(row=>[row.date,row.close]))]));
-      comparisons.set(value.symbol,{...value,color,button,series});
+      comparisons.set(value.symbol,{...value,color,button,series,live:{}});
+      renderWorkspace();
+      return true;
+    }
+    if (kind === 'compareLive') {
+      const item = comparisons.get(value?.symbol);
+      if (!item || value.unit !== activeTimeframeUnit || !minutePeriod() || replayActive ||
+          !compatibleComparison(item)) return true;
+      const current = item.live[value.unit];
+      if (value.unavailable) {
+        item.live[value.unit] = {...current, unavailable:true};
+      } else {
+        if (current?.asof && value.asof < current.asof) return true;
+        const existing = item.series[value.unit] || new Map();
+        if ([...existing.keys()].some(date => date > value.asof)) return true;
+        for (const row of value.rows) existing.set(row.date, row.close);
+        const dates = [...existing.keys()].sort();
+        item.series[value.unit] = new Map(dates.slice(-8000).map(date=>[date,existing.get(date)]));
+        item.live[value.unit] = {asof:value.asof};
+      }
       renderWorkspace();
       return true;
     }
@@ -286,6 +309,7 @@
       removeLocked:Boolean(indicatorSettings.remove_locked),
       drawingCount:userObjects.length,indicatorCount:indicatorSettings.ema?1:0,
       available:Object.keys(chartBoot.series||{}),
+      comparisonSymbols:[...comparisons.keys()],
       time:bars[Math.min(end,bars.length-1)]?.date,range:[bars[begin]?.date,bars[Math.min(end,bars.length-1)]?.date],
       crosshair:pointer,dirty:pending>0||bridgeSaveFailed,replay:replayActive,
       replayFollower:typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff !== null,
