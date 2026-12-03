@@ -631,6 +631,17 @@ vm.runInContext('renderWorkspace()',context);
 relativeView = context.canvas._view;
 assert.equal(relativeView.axisPrice(relativeView.rows[0].close),'100.00');
 assert.equal(relativeView.axisPrice(relativeView.rows[0].close*1.1),'110.00');
+const horizontal = {id:'relative-horizontal',type:'horizontal',
+  a:{index:relativeView.begin,date:relativeView.rows[0].date,value:42}};
+for (const scale of ['percent','index100']) {
+  context.indicatorSettings.price_scale = scale;
+  vm.runInContext('renderWorkspace()',context);
+  relativeView = context.canvas._view;
+  labels.length = 0;
+  context.drawUserObject(ctx,relativeView,horizontal);
+  assert.ok(labels.includes(relativeView.axisPrice(42)),`horizontal label must use the ${scale} axis`);
+  assert.equal(horizontal.a.value,42,'relative axes must preserve the saved price anchor');
+}
 assert.equal(context.relativePriceAxis('index100',0),null);
 context.indicatorSettings.price_scale = 'linear';
 context.bars = relativeRows;
