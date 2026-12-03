@@ -13,12 +13,12 @@ window.AplusChartRanges = (() => {
     const indexes = [a,b].map(point => indexForDate(rows,dateOf(point),timeframe));
     const [left,right] = [...indexes].sort((first,second)=>first-second);
     const known = left >= 0 && right < end;
+    const exact = known && timestamp(rows[indexes[0]].date,timezone) === start &&
+      timestamp(rows[indexes[1]].date,timezone) === finish;
     const step = /^m\d+$/.test(timeframe) ? Number(timeframe.slice(1)) * 60_000
       : timeframe === 'daily' ? 86_400_000 : 0;
     let volume = null;
-    if (known && right - left > 1 && step &&
-        timestamp(rows[indexes[0]].date,timezone) === start &&
-        timestamp(rows[indexes[1]].date,timezone) === finish) {
+    if (exact && right - left > 1 && step) {
       let sum = 0, previous = timestamp(rows[left].date,timezone), complete = true;
       for (let index = left + 1; index <= right; index++) {
         const row = rows[index], stamp = timestamp(row.date,timezone);
@@ -34,7 +34,7 @@ window.AplusChartRanges = (() => {
     const change = b.value - a.value;
     return {
       elapsed:Number.isFinite(start) && Number.isFinite(finish) ? Math.abs(finish-start) : null,
-      bars:known ? right - left : null,
+      bars:exact ? right - left : null,
       volume, change,
       percent:a.value > 0 ? change / a.value * 100 : null,
       ticks:Number.isFinite(tick) && tick > 0 ? Math.round(change / tick) : null,
