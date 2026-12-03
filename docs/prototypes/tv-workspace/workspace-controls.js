@@ -105,7 +105,7 @@
       return switchProductionTimeframe(value);
     }
     if (kind==='chartType') {
-      if (!['candles','line'].includes(value)) return false;
+      if (!['candles','line','area'].includes(value)) return false;
       setChartType(value);return true;
     }
     if (kind==='defaultScope') { if (!['pane','layout','global'].includes(value)) return false; workspace.defaultScope=value; return true; }
@@ -190,7 +190,7 @@
     const hidden=scope==='all'?!drawingsVisible&&indicatorSettings.indicators_visible===false&&indicatorSettings.strategy_visible===false:
       indicatorSettings[key]===false;
     return {identity:chartBoot.identity,symbol:chartBoot.symbol,timeframe:activeTimeframeUnit,
-      chartType:indicatorSettings.chart_type==='line'?'line':'candles',
+      chartType:indicatorSettings.chart_type||'candles',
       asof:bars.at(-1)?.date,tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
       locked:Boolean(indicatorSettings.lock_drawings),hidden,
       removeLocked:Boolean(indicatorSettings.remove_locked),

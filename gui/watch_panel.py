@@ -869,33 +869,39 @@ class WatchPanel(ttk.Frame):
 class ManualWatchDialog(tk.Toplevel):
     """A security and optional note, never a trading-plan form."""
 
-    def __init__(self, parent, store, on_added):
+    def __init__(self, parent, store, on_added, *, select_title=None, include_external=True):
         super().__init__(parent)
         from .data import StockNameLookup, code_names
         self.store, self.on_added = store, on_added
         from workbench.external_quotes import EXTERNAL_WATCH_NAMES
-        self.lookup = StockNameLookup({**code_names(store), **EXTERNAL_WATCH_NAMES})
-        self.title('添加关注')
+        self.lookup = StockNameLookup({**code_names(store), **(EXTERNAL_WATCH_NAMES if include_external else {})})
+        self.select_title = select_title
+        self.include_external = include_external
+        self.title(select_title or '添加关注')
         self.transient(parent.winfo_toplevel())
         self.resizable(False, False)
         self.query = tk.StringVar()
         self.notes = tk.StringVar()
         body = ttk.Frame(self, padding=16)
         body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(body, text='输入股票 / ETF 代码、名称或 BTC / ES').pack(anchor=tk.W)
+        prompt = '输入股票 / ETF 代码或名称'
+        if include_external:
+            prompt += '，也可输入 BTC / ES'
+        ttk.Label(body, text=prompt).pack(anchor=tk.W)
         self.entry = ttk.Entry(body, textvariable=self.query, width=38)
         self.entry.pack(fill=tk.X, pady=8)
         self.matches = tk.Listbox(body, height=5, exportselection=False)
         self.matches.pack(fill=tk.X)
         self.matches.bind('<<ListboxSelect>>', self._choose)
         self.entry.bind('<KeyRelease>', self._suggest)
-        ttk.Label(body, text='备注（可不填）').pack(anchor=tk.W, pady=(12, 4))
-        ttk.Entry(body, textvariable=self.notes).pack(fill=tk.X)
-        self.error = tk.StringVar(value='只加入关注，不扫描、不建立交易计划。')
+        if not select_title:
+            ttk.Label(body, text='备注（可不填）').pack(anchor=tk.W, pady=(12, 4))
+            ttk.Entry(body, textvariable=self.notes).pack(fill=tk.X)
+        self.error = tk.StringVar(value='' if select_title else '只加入关注，不扫描、不建立交易计划。')
         ttk.Label(body, textvariable=self.error, wraplength=360).pack(anchor=tk.W, pady=10)
         actions = ttk.Frame(body)
         actions.pack(fill=tk.X)
-        ttk.Button(actions, text='加入关注', command=self._save).pack(side=tk.RIGHT)
+        ttk.Button(actions, text=select_title or '加入关注', command=self._save).pack(side=tk.RIGHT)
         ttk.Button(actions, text='取消', command=self.destroy, bootstyle='secondary').pack(side=tk.RIGHT, padx=8)
         self.bind('<Return>', lambda _event: self._save())
         self.bind('<Escape>', lambda _event: self.destroy())
@@ -920,17 +926,20 @@ class ManualWatchDialog(tk.Toplevel):
             self.query.set(code + ' ' + name)
 
     def _save(self):
+        from workbench.market import code_of
         from workbench.external_quotes import watch_code
         query = self.query.get().strip()
         try:
             try:
-                code = watch_code(query.split()[0] if query else '')
+                parse_code = watch_code if self.include_external else code_of
+                code = parse_code(query.split()[0] if query else '')
             except ValueError:
                 exact = [(c, n) for c, n in self.lookup.names.items() if n == query]
                 if len(exact) != 1:
-                    raise ValueError('请输入六位代码、BTC 或 ES，也可从匹配列表选择')
+                    raise ValueError('请从匹配列表选择，或输入完整证券代码')
                 code = exact[0][0]
-            code = self.store.add_manual_watch(code, self.lookup.names.get(code, ''), self.notes.get())
+            if not self.select_title:
+                code = self.store.add_manual_watch(code, self.lookup.names.get(code, ''), self.notes.get())
         except ValueError as exc:
             self.error.set(str(exc))
             return

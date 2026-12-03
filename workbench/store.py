@@ -393,6 +393,33 @@ class Store:
                            ('chart_strategy_visibility:' + scope, dumps(visible), changed))
         return value['revision']
 
+    def cached_tencent_minutes(self, code, unit):
+        from .market import code_of
+        if unit not in ('m1', 'm5'):
+            raise ValueError('无效的分钟缓存周期')
+        key = f'tencent_chart_minutes:{code_of(code)}:{unit}'
+        rows = self.rows('SELECT value FROM meta WHERE key=?', (key,))
+        return json.loads(rows[0]['value']) if rows else []
+
+    def cache_tencent_minutes(self, code, unit, bars):
+        """Retain recent verified closes independently of strategy data."""
+        from .market import code_of
+        if unit not in ('m1', 'm5'):
+            raise ValueError('无效的分钟缓存周期')
+        if not bars:
+            return
+        key = f'tencent_chart_minutes:{code_of(code)}:{unit}'
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
+            saved = json.loads(row['value']) if row else []
+            by_date = {bar['date']:bar for bar in saved}
+            by_date.update((bar['date'], bar) for bar in bars)
+            merged = [by_date[date] for date in sorted(by_date)[-8000:]]
+            if merged != saved:
+                db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                           (key, dumps(merged)))
+
     def save_chart_series(self, identity, timeframe, frame, *, label='手工导入真实分钟行情'):
         """Persist an immutable analysis-only series under the new runtime root."""
         if timeframe not in ('5m',):

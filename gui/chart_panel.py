@@ -390,7 +390,7 @@ class ChartPanel(native_ttk.Frame):
         self._intraday_on = True
         if self._intraday_poller is None:
             from workbench.live_minutes import HourlyHistory, IntradaySource, MinutePoller
-            self._intraday_source = self._minute_fetch or IntradaySource()
+            self._intraday_source = self._minute_fetch or IntradaySource(store=self.store)
             fetch = self._hourly_fetch or self._minute_fetch
             self._hourly = HourlyHistory(fetch=fetch) if fetch is not None else HourlyHistory()
             self._intraday_poller = MinutePoller(fetch=self._intraday_source)

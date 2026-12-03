@@ -276,7 +276,7 @@ class HoldingTradeChartDialog(ClosedTradeChartDialog):
                  auto_quotes=False, minute_fetch=None, prime_minutes=True, hourly_fetch=None):
         from workbench.holding_chart import load_holding_chart
         from workbench.live_minutes import HourlyHistory, IntradaySource, MinutePoller
-        fetch = minute_fetch or IntradaySource()
+        fetch = minute_fetch or IntradaySource(store=store)
         self._reference_cancel = threading.Event()
         self._reference_after = None
         self._reference_results = queue.Queue()

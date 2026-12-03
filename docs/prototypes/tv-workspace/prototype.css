@@ -130,7 +130,7 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 #chartCanvas { z-index: 1; cursor: crosshair; touch-action: none; }
 #chartForegroundCanvas { z-index: 2; pointer-events: none; }
 #chartCanvas.price-scale { cursor: ns-resize; }
-#chartCanvas.time-scale { cursor: ew-resize; }
+#chartCanvas.time-scale, #chartCanvas.right-margin-edge { cursor: ew-resize; }
 #chartCanvas.drawing { cursor: crosshair; }
 .quote-buttons { position: absolute; top: 12px; left: 14px; display: flex; align-items: center; gap: 12px; z-index: 4; }
 .quote { width: 72px; height: 48px; border: 1px solid currentColor; border-radius: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11px; background: rgba(11,11,11,.86); }
@@ -192,6 +192,7 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .chart-nav-controls.visible { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 .chart-nav-controls button { width: 28px; height: 28px; border: 0; border-radius: 4px; background: #2a2a2a; box-shadow: 0 3px 10px #0008; color: #d9d9dc; font-size: 22px; line-height: 1; }
 .chart-nav-controls button:hover { background: #444; color: white; }
+.chart-nav-controls button[aria-pressed="true"] { color: var(--blue); }
 .rangebar { position: absolute; bottom: 0; left: 0; right: 0; height: 39px; z-index: 5; display: flex; align-items: center; background: rgba(13,13,13,.96); border-top: 1px solid #2a2a2a; }
 .rangebar nav { display: flex; padding-left: 9px; }
 .rangebar button { height: 31px; border: 0; background: transparent; padding: 0 10px; color: #c9cbd0; }
@@ -200,6 +201,10 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .rangebar .adj { margin: 0 6px 0 10px; padding: 0 7px; border-radius: 5px; background: #353535; }
 
 .chart-crosshair { display: none; position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.price-scale-controls{position:absolute;right:5px;bottom:42px;z-index:4}
+.price-scale-controls button{padding:3px 6px;font-size:11px;border:1px solid #444;border-radius:4px;background:#17181a;color:#b9bec5}
+.price-scale-controls button[aria-pressed="true"]{background:#264d73;color:#fff;border-color:#3c78ad}
+#volumeLegend { position: absolute; left: 12px; z-index: 2; pointer-events: none; color: #c8cbd2; background: var(--bg); font: 11px "Segoe UI", sans-serif; padding: 0 3px; }
 .chart-crosshair.show { display: block; }
 .cross-x, .cross-y { position: absolute; opacity: .8; }
 .cross-x { top: 0; bottom: 39px; width: 1px; border-left: 1px dashed #8e8e8e; left: var(--cx); }
