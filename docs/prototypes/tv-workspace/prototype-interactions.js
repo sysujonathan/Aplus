@@ -567,8 +567,9 @@ function storedAlertPeriod(unit) {
   return ({m1:'1m',m5:'5m',m15:'15m',m30:'30m',m60:'1h'})[unit] || unit;
 }
 
-function formatBarVolume(value) {
-  return Number.isFinite(value) && value >= 0 ? value.toLocaleString('zh-CN', {maximumFractionDigits:8}) : '—';
+function formatBarVolume(value, partial = false) {
+  if (!Number.isFinite(value) || value < 0) return '—';
+  return value.toLocaleString('zh-CN', {maximumFractionDigits:8}) + (partial ? '（部分）' : '');
 }
 
 function drawVolumePane(ctx, view) {
@@ -794,8 +795,9 @@ function drawPriceColumns(ctx, view) {
 }
 
 function volumeCandleWidths(rows, candleWidth) {
-  const largest = rows.reduce((max,row)=>Number.isFinite(row.volume) ? Math.max(max,row.volume) : max,0);
-  return rows.map(row=>Number.isFinite(row.volume) && row.volume >= 0
+  const known = row => !row.volumePartial && Number.isFinite(row.volume) && row.volume >= 0;
+  const largest = rows.reduce((max,row)=>known(row) ? Math.max(max,row.volume) : max,0);
+  return rows.map(row=>known(row)
     ? Math.max(1,largest > 0 ? candleWidth*.9*row.volume/largest : 0) : null);
 }
 
@@ -863,7 +865,8 @@ function renderWorkspace(mode = 'all') {
   if (volumeLegend && !volumeLegend.hidden) {
     volumeLegend.style.top = `${volumePane.top + 2}px`;
     const index = hoverPoint ? Math.round(hoverPoint.index) : replayIndex;
-    volumeLegend.textContent = `成交量  ${formatBarVolume(index <= replayIndex ? bars[index]?.volume : null)}`;
+    const row = index <= replayIndex ? bars[index] : null;
+    volumeLegend.textContent = `成交量  ${formatBarVolume(row?.volume,row?.volumePartial)}`;
   }
   if (!rows.length) {
     if (renderBase) { ctx.clearRect(0, 0, width, height); ctx.fillStyle=css('--bg');ctx.fillRect(0,0,width,height); }
@@ -1882,7 +1885,7 @@ function updateCrosshair(point) {
   }
   crosshair.style.setProperty('--cy', `${cursorY}px`);
   document.querySelector('#crossPrice').textContent = inVolume
-    ? formatBarVolume(row?.volume) : chartPrice(price);
+    ? formatBarVolume(row?.volume,row?.volumePartial) : chartPrice(price);
   document.querySelector('#crossDate').textContent = date;
   crosshair.classList.toggle('show',cursorMode==='cross'||Boolean(activeDrawingTool));
   const indicator=document.querySelector('#cursorIndicator');

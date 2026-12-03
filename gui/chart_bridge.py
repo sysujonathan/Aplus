@@ -58,12 +58,16 @@ def _bars(frame):
     missing = [key for key in required if key not in frame]
     if missing:
         raise ValueError("图表行情缺少字段：" + "、".join(missing))
+    columns = (*required, "volume_partial") if "volume_partial" in frame else required
     rows = []
-    for row in frame.loc[:, required].itertuples(index=False):
-        rows.append({
+    for row in frame.loc[:, columns].itertuples(index=False):
+        candle = {
             "date": str(row.date), "open": float(row.open), "high": float(row.high),
             "low": float(row.low), "close": float(row.close), "volume": float(row.volume),
-        })
+        }
+        if getattr(row, "volume_partial", False):
+            candle["volumePartial"] = True
+        rows.append(candle)
     if not rows:
         raise ValueError("图表没有可显示的真实行情")
     return rows
@@ -91,6 +95,8 @@ def _resample(frame, rule):
         close=("close", "last"),
     )
     output["volume"] = grouped.volume.sum(min_count=1)
+    known = grouped.volume.count()
+    output["volume_partial"] = known.gt(0) & known.lt(grouped.size())
     output = output.dropna(subset=["open", "high", "low", "close"]).reset_index()
     output["date"] = output["date"].dt.strftime("%Y-%m-%d")
     return output

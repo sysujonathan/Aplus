@@ -63,6 +63,7 @@
       if(!old)groups.set(key,{...row,date,volume});
       else {
         old.high=Math.max(old.high,row.high);old.low=Math.min(old.low,row.low);old.close=row.close;
+        if(row.volumePartial || (old.volume===null)!==(volume===null))old.volumePartial=true;
         if(volume!==null)old.volume=(old.volume??0)+volume;
       }
     });return [...groups.values()];

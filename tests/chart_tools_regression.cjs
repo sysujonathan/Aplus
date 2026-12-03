@@ -1046,10 +1046,45 @@ assert.deepEqual(bodyMarks.map(mark=>[mark.y,mark.height]),[[88,7],[86,9],[89,6]
 assert.deepEqual(Array.from(newStyles.volumeCandleWidths([
   {volume:10},{volume:20},{volume:0},{volume:null}
 ],10)),[4.5,9,1,null]);
+vm.runInContext(extract('renderWorkspace'),context);
+context.canvas.getContext = ()=>ctx;
+context.volumeCandleWidths = newStyles.volumeCandleWidths;
+context.chartBoot = {production:true};
+context.indicatorSettings.chart_type = 'volumeCandles';
 for (const unit of ['weekly','monthly']) {
-  const grouped = context.AplusChartIndicators.aggregate([
+  const indicators = context.AplusChartIndicators;
+  const grouped = indicators.aggregate([
     {date:'2026-11-02',volume:null}, {date:'2026-11-03',volume:NaN}, {date:'2026-12-01',volume:100},
   ],unit);
   assert.deepEqual(Array.from(newStyles.volumeCandleWidths(grouped,10)),[null,9]);
+
+  const daily = [
+    {date:'2026-11-02',volume:40}, {date:'2026-11-03',volume:null}, {date:'2026-12-01',volume:100},
+  ].map(row=>({open:10,high:12,low:9,close:11,...row}));
+  const full = indicators.aggregate(daily,unit);
+  const series = {daily,[unit]:full};
+  const before = indicators.replayFrame(series,unit,'2026-11-02');
+  const after = indicators.replayFrame(series,unit,'2026-11-03');
+  assert.equal(before.rows[0].volumePartial,undefined,'a future missing day must not affect the visible bar');
+  assert.equal(after.rows[0].volumePartial,true);
+  assert.equal(after.rows[0].volume,40);
+  assert.equal(full[0].volumePartial,true);
+  assert.equal(indicators.aggregate([{...daily[0],volume:null},{...daily[1],volume:40}],unit)[0].volumePartial,true);
+  assert.deepEqual(Array.from(newStyles.volumeCandleWidths(full,10)),[null,9]);
+  assert.deepEqual(Array.from(newStyles.volumeCandleWidths([{volume:200,volumePartial:true},full[1]],10)),[null,9],
+    'an incomplete sum must not normalize the widths of known volumes');
+
+  context.activeTimeframeUnit = unit;
+  context.viewCount = 2;
+  context.viewOffset = 0;
+  for (const [frame, replaying, expectedWarning] of [
+    [{rows:full,index:1},false,true], [before,true,false], [after,true,true],
+  ]) {
+    context.bars = frame.rows;
+    context.replayIndex = frame.index;
+    context.replayActive = replaying;
+    vm.runInContext('renderWorkspace()',context);
+    assert.equal(element('#volumeCandleData').hidden,!expectedWarning,`${unit} volume warning`);
+  }
 }
 console.log(JSON.stringify({ok:true}));
