@@ -1053,9 +1053,14 @@ class ChartWorkspaceDialog:
         doc = deepcopy(self.history.value); events = []
         now = datetime.now(timezone.utc).isoformat()
         from .chart_alerts import load_alert_frame
+        from workbench.chart_workspace import refresh_drawing_alert
         for index, alert in enumerate(doc['alerts']):
             if (alert['code'],alert['source'],alert['adjustment']) != (
                     self.code,self.source,self.adjustment):
+                continue
+            alert = refresh_drawing_alert(alert, doc['drawings'], now)
+            doc['alerts'][index] = alert
+            if not alert.get('enabled', True):
                 continue
             frame = load_alert_frame(self.store, self.identity, alert, now)
             if frame is None or frame.empty:
@@ -1235,9 +1240,12 @@ class ChartWorkspaceDialog:
 
     def _save(self):
         try:
+            from workbench.chart_workspace import refresh_document_drawing_alerts
             doc=deepcopy(self.history.value); doc['revision']=self.revision
+            refresh_document_drawing_alerts(doc, datetime.now(timezone.utc).isoformat())
             revision=self.store.save_chart_document(self.identity,doc,self.revision)
             self.revision=revision; self.history.value['revision']=revision
+            self.history.value['alerts']=doc['alerts']
             for stack in (self.history.undo_stack,self.history.redo_stack):
                 for item in stack:item['revision']=revision
             return True

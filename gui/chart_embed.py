@@ -178,6 +178,13 @@ class ChartSessionBridge:
                                                     ema_length, frequency, expires,
                                                     upper, lower, bars)
 
+    def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is None:
+                raise ValueError('尚未选择真实行情')
+            return self.current.create_drawing_alert(drawing_id, timeframe, condition, name, frequency, expires)
+
     def activate_context(self):
         with self._lock:
             request = deepcopy(self.pending)
