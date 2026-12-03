@@ -1484,6 +1484,9 @@ function placeDrawing(point, snapPrice = true) {
     color: '#2962ff', width: 2, dash: 'solid', alpha: 1, visible: true, createdAtIndex: replayActive ? replayIndex : bars.length - 1,
     createdAtDate: replayActive ? replayCutoffDate || bars[replayIndex].date : bars.at(-1).date
   };
+  if (!/^m\d+$/.test(activeTimeframeUnit) && chartBoot.basisDataset) {
+    object.priceDataset = chartBoot.basisDataset;
+  }
   if (object.type === 'fib') {
     Object.assign(object, loadFibTemplate(extension) || {});
     if (extension) Object.assign(object,{fibExtension:true,c:snapped,fibTrendLine:object.fibTrendLine ?? true});
@@ -1532,6 +1535,9 @@ function finishPath(point = null) {
   const object = { id: `path-${Date.now()}`, type: 'path', a: points[0], b: points.at(-1), points, color: '#2962ff', width: 2, dash: 'solid', alpha: 1, visible: true, startStyle:'none',endStyle:'arrow',createdAtIndex: replayActive ? replayIndex : bars.length - 1,
     priceBasis: /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment,
     createdAtDate: replayActive ? replayCutoffDate || bars[replayIndex].date : bars.at(-1).date };
+  if (!/^m\d+$/.test(activeTimeframeUnit) && chartBoot.basisDataset) {
+    object.priceDataset = chartBoot.basisDataset;
+  }
   Object.assign(object,structuredClone(drawingTemplates.path || {}));
   // Old polyline objects/templates keep their saved geometry. New drawings use
   // the Path tool seen in the trader's favourites, rather than closing a shape.
@@ -1995,6 +2001,41 @@ function openAlertForDrawing(object) {
   window.openAlertEditor(null, object.id);
 }
 
+function canCopyDrawingBasis(object) {
+  if (!object || !chartBoot.basisDataset || replayActive ||
+      !window.pywebview?.api?.preview_drawing_price_basis ||
+      ['long','short','icon'].includes(object.type)) return false;
+  const target = /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment : chartBoot.adjustment;
+  if (!['不复权','前复权'].includes(target)) return false;
+  return target === '前复权' ? object.priceBasis === '不复权'
+    : object.priceBasis === '前复权' && object.priceDataset === chartBoot.basisDataset;
+}
+
+async function copyDrawingBasis(object) {
+  const identity = chartBoot.identity, token = chartBoot.sessionToken, unit = activeTimeframeUnit;
+  const current = () => chartBoot.identity === identity && chartBoot.sessionToken === token
+    && activeTimeframeUnit === unit && !replayActive && userObjects.some(obj => obj.id === object.id);
+  try {
+    await bridgeSaveChain;
+    if (!current()) return;
+    if (bridgeSaveFailed) throw new Error('请先保存当前图表修改');
+    const copy = await window.pywebview.api.preview_drawing_price_basis(object.id, unit, token ?? null);
+    if (!copy || !current()) return;
+    chartCoordinates.projectObject(copy, bars, unit);
+    const workspace = chartBoot.workspace;
+    if (workspace) copy.shareScope = {kind:'pane',layout:workspace.layout,pane:workspace.pane};
+    rememberObjects();
+    userObjects.push(copy);
+    selectObject(copy.id);
+    updateObjectTree();
+    savePrototypeState();
+    renderWorkspace();
+    showToast('已按当前复权口径添加副本');
+  } catch (error) {
+    showToast(error.message || String(error));
+  }
+}
+
 function openPlotMenu(event) {
   const view = canvas._view;
   if (!view) return;
@@ -2031,6 +2072,9 @@ function openPlotMenu(event) {
     }]);
   }
   if (object) {
+    if (canCopyDrawingBasis(object)) {
+      choices.push(['按当前复权口径复制绘图', () => copyDrawingBasis(object)]);
+    }
     if (canAlertAtDrawing(object)) {
       choices.push(['添加跟随此绘图的收盘提醒', () => openAlertForDrawing(object)]);
     }
