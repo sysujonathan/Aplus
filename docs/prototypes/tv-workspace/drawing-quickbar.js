@@ -145,7 +145,7 @@ function syncDrawingQuickbar(object) {
       button.id=({lineColor:'quickColor',fillColor:'quickColor',width:'quickWidth',settings:'quickSettings',delete:'quickDelete',template:'quickTemplate'})[control]||'quick-'+control;
       const priceAlert = control === 'alert' && ['ray','horizontal'].includes(object.type);
       const unavailable = quickUnavailable.has(control) && !priceAlert;
-      const title = priceAlert ? '按此线的价格设置提醒' : quickNames[control];
+      const title = priceAlert ? '添加跟随此线的收盘提醒' : quickNames[control];
       button.title=unavailable?`${title} · 功能暂未实现`:title;button.setAttribute('aria-label',button.title);
       if(unavailable){button.setAttribute('aria-disabled','true');button.classList.add('quick-unimplemented');}
       if(control==='width'){button.classList.add('quick-width');button.innerHTML='<i class="quick-width-preview"></i><span></span>';}
@@ -193,7 +193,7 @@ document.querySelector('#selectedObject').addEventListener('click',event=>{
       return;
     }
     closeChartColorPicker();
-    openAlertAtPrice(object.a.value);
+    openAlertAtPrice(object.a.value, object.id);
     return;
   }
   if (quickUnavailable.has(control)) return;
