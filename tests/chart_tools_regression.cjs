@@ -1012,6 +1012,15 @@ bodyMarks.length = 0;
 newStyles.drawHighLowChart(styleCtx,{...hollowView,y:value=>value});
 assert.deepEqual(bodyMarks.map(mark=>[mark.y,mark.height]),[[8,5],[12,5],[9,5],[7,6]],
   'full high-low range must also render on an inverted axis');
+const edgeLabels = [];
+const labelCtx = {...styleCtx, measureText:()=>({width:14}),
+  fillText:(label,x,y)=>edgeLabels.push([label,y])};
+for (const reverse of [false,true]) {
+  edgeLabels.length=0;
+  newStyles.drawHighLowChart(labelCtx,{...hollowView,rows:[{high:20,low:10}],top:42,
+    plotHeight:482,candleWidth:37.7,y:value=>(value===20)===reverse?521.92:44.08});
+  assert.deepEqual(edgeLabels,reverse?[['10',42],['20',511]]:[['20',42],['10',511]]);
+}
 newStyles.drawCloseSeries(styleCtx,hollowView,'markedLine');
 assert.deepEqual(markerCenters,[[10,88],[20,86],[30,89],[40,92]]);
 areaFills.length = 0;
