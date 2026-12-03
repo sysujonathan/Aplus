@@ -9,8 +9,13 @@ window.AplusChartRanges = (() => {
 
   function measure({a,b}, rows, timeframe, indexForDate, end, tick, timezone) {
     const dateOf = point => point.date || rows[Math.round(point.index)]?.date;
-    const start = timestamp(dateOf(a), timezone), finish = timestamp(dateOf(b), timezone);
-    const indexes = [a,b].map(point => indexForDate(rows,dateOf(point),timeframe));
+    const dates = [dateOf(a), dateOf(b)];
+    const start = timestamp(dates[0], timezone), finish = timestamp(dates[1], timezone);
+    const indexes = [a,b].map((point, index) => {
+      const position = Math.round(point.index);
+      return rows[position]?.date === dates[index] && dates[index] != null
+        ? position : indexForDate(rows, dates[index], timeframe);
+    });
     const [left,right] = [...indexes].sort((first,second)=>first-second);
     const known = left >= 0 && right < end;
     const exact = known && timestamp(rows[indexes[0]].date,timezone) === start &&
