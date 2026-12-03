@@ -84,10 +84,14 @@ def _alert_expiry(value):
 def _resample(frame, rule):
     value = frame.loc[:, ("date", "open", "high", "low", "close", "volume")].copy()
     value.index = pd.to_datetime(value.pop("date"))
-    output = value.resample(rule).agg(
+    value["volume"] = value["volume"].where(value["volume"].ge(0) & value["volume"].lt(float("inf")))
+    grouped = value.resample(rule)
+    output = grouped.agg(
         open=("open", "first"), high=("high", "max"), low=("low", "min"),
-        close=("close", "last"), volume=("volume", "sum"),
-    ).dropna().reset_index()
+        close=("close", "last"),
+    )
+    output["volume"] = grouped.volume.sum(min_count=1)
+    output = output.dropna(subset=["open", "high", "low", "close"]).reset_index()
     output["date"] = output["date"].dt.strftime("%Y-%m-%d")
     return output
 

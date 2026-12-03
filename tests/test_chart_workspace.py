@@ -278,6 +278,18 @@ def test_custom_chart_style_can_hide_volume_and_reports_ema_coordinates():
     assert info['price_bounds'][0] < min(frame.low) and info['price_bounds'][1] > max(frame.high)
 
 
+@pytest.mark.parametrize('unit', ['weekly', 'monthly'])
+def test_chart_boot_retains_missing_volume_in_calendar_bars(tmp_path, unit):
+    import math
+    frame = bars(['2026-11-02', '2026-11-03', '2026-12-01'], [10., 11., 12.]).assign(
+        volume=[float('nan'), float('nan'), 100.])
+    boot = workspace_boot(Store(tmp_path), dict(frame=frame, code='sz.000001', timeframe='daily',
+        record={'source':'tickflow','adjustment':'前复权'}))
+    first, second = boot['series'][unit]
+    assert math.isnan(first['volume'])
+    assert second['volume'] == 100.
+
+
 def test_weekly_and_monthly_views_are_derived_only_from_real_daily_bars():
     frame = bars(pd.bdate_range('2026-01-05',periods=30).strftime('%Y-%m-%d').tolist())
     weekly = resample_daily(frame,'weekly'); monthly = resample_daily(frame,'monthly')

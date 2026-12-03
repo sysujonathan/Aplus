@@ -1037,4 +1037,10 @@ assert.deepEqual(bodyMarks.map(mark=>[mark.y,mark.height]),[[88,7],[86,9],[89,6]
 assert.deepEqual(Array.from(newStyles.volumeCandleWidths([
   {volume:10},{volume:20},{volume:0},{volume:null}
 ],10)),[4.5,9,1,null]);
+for (const unit of ['weekly','monthly']) {
+  const grouped = context.AplusChartIndicators.aggregate([
+    {date:'2026-11-02',volume:null}, {date:'2026-11-03',volume:NaN}, {date:'2026-12-01',volume:100},
+  ],unit);
+  assert.deepEqual(Array.from(newStyles.volumeCandleWidths(grouped,10)),[null,9]);
+}
 console.log(JSON.stringify({ok:true}));
