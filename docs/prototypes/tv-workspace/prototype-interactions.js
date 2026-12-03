@@ -687,6 +687,9 @@ function drawHighLowChart(ctx, view) {
   ctx.save();
   ctx.textAlign = 'center';
   ctx.font = '11px Segoe UI';
+  ctx.textBaseline = 'top';
+  const labelHeight = 13;
+  const clipTop = view.top, clipBottom = view.top + view.plotHeight;
   rows.forEach((row, index) => {
     const x = xGlobal(begin + index);
     const high = y(row.high), low = y(row.low);
@@ -697,9 +700,12 @@ function drawHighLowChart(ctx, view) {
     const highLabel = chartPrice(row.high), lowLabel = chartPrice(row.low);
     if (Math.max(ctx.measureText(highLabel).width,ctx.measureText(lowLabel).width) + 6 > candleWidth) return;
     const [topLabel,bottomLabel] = high <= low ? [highLabel,lowLabel] : [lowLabel,highLabel];
+    if (bottom < clipTop || top > clipBottom || view.plotHeight < 2 * labelHeight) return;
+    const upper = Math.max(clipTop, Math.min(top - 4 - labelHeight, clipBottom - 2 * labelHeight));
+    const lower = Math.max(upper + labelHeight, Math.min(bottom + 2, clipBottom - labelHeight));
     ctx.fillStyle = '#cbd6ec';
-    ctx.fillText(topLabel,x,top-4);
-    ctx.fillText(bottomLabel,x,bottom+13);
+    ctx.fillText(topLabel,x,upper);
+    ctx.fillText(bottomLabel,x,lower);
   });
   ctx.restore();
 }
