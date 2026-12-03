@@ -354,6 +354,7 @@ def workspace_boot(store, context):
         "symbol": str(context["code"]), "displaySymbol": str(context["code"]).split(".")[-1],
         "name": str(context.get("name") or context["code"]), "source": source,
         "adjustment": adjustment, "timeframe": timeframe, "series": series,
+        "basisDataset": record.get('id') if timeframe == 'daily' and adjustment == '前复权' else None,
         "displayTimeframe": str(context.get('display_timeframe') or timeframe),
         "startTimeframe": start_timeframe, "live": live,
         "snapshotHistory": snapshot_history,
@@ -588,6 +589,28 @@ class ChartBridge:
         return self.create_price_alert(None, condition, name, timeframe=timeframe,
                                        frequency=frequency, expires=expires, drawing_id=drawing_id,
                                        drawing_levels=drawing_levels)
+
+    def preview_drawing_price_basis(self, drawing_id, unit, session_token=None):
+        from workbench.drawing_price_basis import copy_to_price_basis
+        from workbench.workspace_layouts import drawing_visible
+
+        if self.boot.get('externalMarket') or unit not in (
+                'm1', 'm5', 'm15', 'm30', 'm60', 'daily', 'weekly', 'monthly'):
+            raise ValueError('该图表暂不支持复权换算')
+        values = self.store.chart_document(self.identity)['drawings']
+        drawing = next((obj for obj in values if obj['id'] == drawing_id
+                        and drawing_visible(obj, self.boot.get('workspace'))), None)
+        if drawing is None:
+            raise ValueError('未找到已保存的绘图')
+        intraday = unit.startswith('m') and unit != 'monthly'
+        if intraday and (self.boot.get('live') or {}).get('adjustment') != '不复权':
+            raise ValueError('当前分钟图没有已确认的不复权行情')
+        target = '不复权' if intraday else self.boot['adjustment']
+        rows = self.boot['series'].get(unit) or self.boot['bars']
+        copied = copy_to_price_basis(self.store, drawing, code=self.boot['symbol'],
+            source=self.boot['source'], target=target, adjusted_snapshot=self.boot.get('basisDataset'),
+            created_at=rows[-1]['date'])
+        return drawing_to_frontend(copied, [pd.Timestamp(row['date']) for row in rows], unit)
 
     def update_alert(self, alert_id, changes):
         """Edit without replaying historical closes or losing monitor writes."""
