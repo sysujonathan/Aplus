@@ -219,6 +219,8 @@ window.openEmaSettings = () => {
 };
 document.querySelector('[title="技术指标"]').addEventListener('click', () => chartControlMenu('指标', [
   {label:'EMA 设置', action:window.openEmaSettings},
+  {label:'均线叠加', action:openExtraEmaSettings},
+  {label:'指标模板', action:openIndicatorTemplates, disabled:!window.pywebview?.api?.read_indicator_templates},
   {label:indicatorSettings.volume ? '隐藏成交量' : '显示成交量', action:() => {
     rememberObjects();
     indicatorSettings.volume = !indicatorSettings.volume;
@@ -226,6 +228,126 @@ document.querySelector('[title="技术指标"]').addEventListener('click', () =>
     renderWorkspace();
   }},
 ]));
+function syncExtraEmaLegend(index) {
+  const host = document.querySelector('#extraEmaLegend');
+  host.hidden = indicatorSettings.indicators_visible === false || !extraEmaSeries.length;
+  if (host.hidden) return;
+  const state = extraEmaSeries.map(item => [item.length, item.color, item.values[index]]);
+  const signature = JSON.stringify(state);
+  if (host.dataset.emaLegend === signature) return;
+  host.dataset.emaLegend = signature;
+  host.replaceChildren();
+  for (const [length, color, value] of state) {
+    const label = document.createElement('span');
+    label.style.color=color;
+    label.textContent=`EMA ${length} ${Number.isFinite(value) ? chartPrice(value) : '—'}`;
+    host.append(label);
+  }
+}
+
+function updateExtraEmas(values) {
+  rememberObjects();
+  indicatorSettings.extra_emas = values;
+  calculateEma();
+  savePrototypeState();
+  renderWorkspace();
+}
+
+function openExtraEmaSettings() {
+  const host = document.querySelector('#extraEmaList');
+  const items = indicatorSettings.extra_emas;
+  host.replaceChildren();
+  items.forEach((item,index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = `移除 EMA ${item.length}`;
+    button.style.color = item.color;
+    button.onclick = () => {
+      updateExtraEmas(items.filter((_,i)=>i!==index));
+      openExtraEmaSettings();
+    };
+    host.append(button);
+  });
+  document.querySelector('#addExtraEma').disabled = items.length >= 4;
+  openWorkspaceModal('extraEmaModal');
+}
+document.querySelector('#addExtraEma').onclick = () => {
+  const length = Number(document.querySelector('#extraEmaLength').value);
+  if (!Number.isInteger(length) || length < 1 || length > 500) {
+    showToast('请输入 1–500 的整数长度');
+    return;
+  }
+  if (indicatorSettings.extra_emas.length >= 4) return;
+  const color = document.querySelector('#extraEmaColor').value;
+  updateExtraEmas([...indicatorSettings.extra_emas,{length,color}]);
+  openExtraEmaSettings();
+};
+
+function displayIndicatorSettings(settings) {
+  return Object.fromEntries(Object.entries(settings).filter(([key]) =>
+    key === 'ema' || key.startsWith('ema_') || key === 'volume' || key === 'extra_emas'));
+}
+
+let indicatorTemplates = {revision:0,data:{}};
+const templateList = document.querySelector('#indicatorTemplateList');
+const templateStatus = document.querySelector('#indicatorTemplateStatus');
+function renderIndicatorTemplates() {
+  templateList.replaceChildren();
+  for (const [name, settings] of Object.entries(indicatorTemplates.data)) {
+    const row = document.createElement('div');
+    row.className = 'indicator-template-row';
+    const apply = document.createElement('button');
+    apply.type = 'button';
+    apply.textContent = name;
+    apply.title = '应用指标模板';
+    apply.onclick = () => {
+      rememberObjects();
+      Object.assign(indicatorSettings, structuredClone(displayIndicatorSettings(indicatorDefaults)),
+        structuredClone(displayIndicatorSettings(settings)));
+      calculateEma();
+      savePrototypeState();
+      updateObjectTree();
+      closeWorkspaceModal();
+      renderWorkspace();
+      showToast(`已套用指标模板：${name}`);
+    };
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '删除';
+    remove.onclick = () => {
+      if (window.confirm(`删除模板「${name}」？`)) changeIndicatorTemplate(name, null);
+    };
+    row.append(apply,remove);
+    templateList.append(row);
+  }
+}
+
+async function openIndicatorTemplates() {
+  try {
+    indicatorTemplates = await window.pywebview.api.read_indicator_templates();
+    templateStatus.textContent = '';
+    renderIndicatorTemplates();
+    openWorkspaceModal('indicatorTemplateModal');
+  } catch (error) { showToast(error.message || String(error)); }
+}
+
+let changingIndicatorTemplate = false;
+async function changeIndicatorTemplate(name, settings) {
+  if (changingIndicatorTemplate) return;
+  changingIndicatorTemplate = true;
+  try {
+    indicatorTemplates = await window.pywebview.api.change_indicator_template(
+      name,settings,indicatorTemplates.revision);
+    renderIndicatorTemplates();
+    templateStatus.textContent = settings ? '已保存指标模板' : '已删除指标模板';
+  } catch (error) {
+    templateStatus.textContent = error.message || String(error);
+  } finally {
+    changingIndicatorTemplate = false;
+  }
+}
+document.querySelector('#saveIndicatorTemplate').onclick = () => changeIndicatorTemplate(
+  document.querySelector('#indicatorTemplateName').value,displayIndicatorSettings(indicatorSettings));
 document.querySelector('#logPriceScale')?.addEventListener('click', toggleLogPriceScale);
 document.querySelector('#openChartLayout').addEventListener('click', () => {
   const available = chartBoot.embedded && chartBoot.layoutSupported;
