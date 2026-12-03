@@ -18,6 +18,7 @@ class LiveComparisonRefresh:
         self.worker = LatestRefresh(self._load)
         self.timer = None
         self.active = None
+        self.target = None
         self.due = {}
         self.phase = None
         self.boundary = set()
@@ -50,8 +51,21 @@ class LiveComparisonRefresh:
         return host, host.token, unit, tuple(symbols[:5])
 
     def wake(self):
-        if not self.closed and self.timer is None and (self.active or self._target()):
+        if self.closed:
+            return
+        target = self._track_target()
+        if self.timer is None and target:
             self.timer = self.grid.after(10, self._poll)
+
+    def _track_target(self):
+        target = self._target()
+        if target != self.target:
+            self.target = target
+            self.worker.invalidate()
+            self.active = None
+            self.due.clear()
+            self.boundary.clear()
+        return target
 
     def close(self):
         self.closed = True
@@ -62,9 +76,9 @@ class LiveComparisonRefresh:
 
     def _poll(self):
         self.timer = None
-        target = self._target()
+        target = self._track_target()
         reply = self.worker.poll()
-        if reply:
+        if reply and reply[1] is self.active:
             _, (host, token, unit, code, _), payload, error = reply
             self.active = None
             if target and target[:3] == (host, token, unit) and code in target[3]:
