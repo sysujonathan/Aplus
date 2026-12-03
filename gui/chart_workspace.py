@@ -22,7 +22,7 @@ from PIL import ImageDraw, ImageTk
 
 from workbench.chart_workspace import (
     History, POINT_COUNTS, TOOLS, aggregate_minutes, anchored_vwap, create_alert, evaluate_alert,
-    fib_projection_price, identity,
+    drawing_period_index, fib_projection_price, identity,
     make_drawing, minute_frame, risk_readout, session_counts, validate_document,
 )
 from .chart_renderer import render_chart
@@ -551,13 +551,23 @@ class ChartWorkspaceDialog:
                 yield ratio, price, x1, x2, y
 
     def _anchored_vwap_coordinates(self, obj):
+        candles = self._info.get('candles', [])
+        xs = self._info.get('candle_x', [])
+        bounds, price_y = self._info.get('price_bounds'), self._info.get('price_y')
+        if not candles or not xs or not bounds or not price_y:
+            return []
         frame = self._render_frame()
-        anchor = pd.Timestamp(obj['points'][0][0])
-        dates = pd.DatetimeIndex(pd.to_datetime(frame.date))
-        matches = dates.get_indexer([anchor])
-        values = dict(zip(dates, anchored_vwap(frame, matches[0])))
-        return [self._xy((row['date'], value)) for row in self._info.get('candles', [])
-                if math.isfinite(value := values.get(pd.Timestamp(row['date']), math.nan))]
+        dates = drawing_period_index(frame.date, self.timeframe)
+        anchor = drawing_period_index([obj['points'][0][0]], self.timeframe)
+        if not dates.is_unique or anchor[0] not in dates:
+            return []
+        values = pd.Series(anchored_vwap(frame, dates.get_loc(anchor[0])).to_numpy(), index=dates)
+        visible = drawing_period_index([row['date'] for row in candles], self.timeframe)
+        low, high = map(float, bounds)
+        top, bottom = map(float, price_y)
+        scale = (bottom - top) / (high - low or 1)
+        return [(float(x), bottom - (value - low) * scale)
+                for x, value in zip(xs, values.reindex(visible)) if math.isfinite(value)]
 
     def _draw_object(self, obj, *, selected=False):
         points = [self._xy(point) for point in obj['points']]
