@@ -1189,7 +1189,7 @@ function drawUserObject(ctx, view, object, draft = false) {
     const start = object.type === 'horizontal' ? left : ax;
     ctx.beginPath(); ctx.moveTo(start, ay); ctx.lineTo(plotRight, ay); ctx.stroke();
     registerSegment(object.id, start, ay, plotRight, ay);
-    if (object.showPrice !== false) {ctx.font='11px Segoe UI';ctx.textAlign='right';ctx.fillText(chartPrice(object.a.value),plotRight-6,ay-6);}
+    if (object.showPrice !== false) {ctx.font='11px Segoe UI';ctx.textAlign='right';ctx.fillText((view.axisPrice || chartPrice)(object.a.value),plotRight-6,ay-6);}
   } else if (object.type === 'rectangle') {
     const startX=object.extendLeft?left:Math.min(ax,bx);
     const endX=object.extendRight?plotRight:Math.max(ax,bx);
