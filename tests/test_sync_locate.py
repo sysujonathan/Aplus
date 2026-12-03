@@ -116,15 +116,22 @@ def test_corrupt_manifest_rejected_after_discovery(store, tmp_path):
     assert {table: store.rows(f'SELECT * FROM {table}') for table in before} == before
 
 
-@pytest.fixture
-def toolbar(store):
-    import threading
+@pytest.fixture(scope='module')
+def tcl_event_loop():
     import tkinter as tk
+
+    # Keep one real Tcl queue for the module. Each toolbar case below still
+    # owns its callbacks and cancels them before the next case.
+    return tk.Tcl()
+
+
+@pytest.fixture
+def toolbar(store, tcl_event_loop):
+    import threading
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    # Tcl timers exercise the real Tk event queue without requiring a display.
-    root = tk.Tcl()
+    root = tcl_event_loop
     main_thread = threading.get_ident()
 
     def after(*args):
