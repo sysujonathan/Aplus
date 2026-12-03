@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import math
 import queue
 import re
+import sqlite3
 import threading
 import time
 import urllib.request
@@ -331,6 +333,21 @@ def coarse_series(history, live, minutes):
     return merged.sort_values('date').reset_index(drop=True)
 
 
+def cached_tencent_period(store, code, unit, *, before=None):
+    """Read one native or fully aggregated period from verified Tencent rows."""
+    if unit not in PERIODS:
+        raise ValueError('无效的分钟周期')
+    raw = store.cached_tencent_minutes(code, 'm1' if unit == 'm1' else 'm5')
+    if before:
+        raw = [item for item in raw if item['date'] < before]
+    if not raw or unit in ('m1', 'm5'):
+        return raw
+    # Pass only complete intraday groups into an alert or paged history.
+    from .chart_workspace import aggregate_minutes
+    frame = aggregate_minutes(pd.DataFrame(raw), PERIODS[unit], closing_labelled=True)
+    return minute_rows(frame) if frame is not None and len(frame) else []
+
+
 def chart_minute_series(frame, hourly=None):
     """Offer the available display periods from the existing live transport."""
     series = {'m5': minute_rows(frame)}
@@ -435,11 +452,26 @@ class IntradaySource:
 
     SKELETON_SECONDS = 900
 
-    def __init__(self, fetch=fetch_minute_bars, clock=lambda: datetime.now(CHINA)):
+    def __init__(self, fetch=fetch_minute_bars, clock=lambda: datetime.now(CHINA), *, store=None):
         self.fetch = fetch
         self.clock = clock
+        self.store = store
         self._skeleton = {}
         self._at = {}
+
+    def _cache_closes(self, code, unit, frame, moment):
+        if self.store is None or frame is None:
+            return
+        # Tencent labels the forming bar with its future close. Keep it out
+        # of the persistent cache until its closing minute has elapsed.
+        edge = moment.astimezone(CHINA).strftime('%Y-%m-%d %H:%M')
+        try:
+            rows = minute_rows(frame)
+            self.store.cache_tencent_minutes(code, unit, [
+                row for row in rows if row['date'] < edge
+            ])
+        except (OSError, ValueError, sqlite3.Error):
+            logging.getLogger(__name__).exception('分钟图缓存写入失败')
 
     def skeleton(self, code, moment=None, *, force=False):
         moment = moment or self.clock()
@@ -452,6 +484,7 @@ class IntradaySource:
             held = self.fetch(code, moment, period='m5', count=MAX_BARS)
         except Exception:
             return self._skeleton.get(code)
+        self._cache_closes(code, 'm5', held, moment)
         self._skeleton[code] = held
         self._at[code] = moment
         return held
@@ -465,6 +498,7 @@ class IntradaySource:
             if skeleton is not None and len(skeleton) >= 2:
                 return skeleton
             raise
+        self._cache_closes(code, 'm1', tail, moment)
         merged = merge_live_tail(skeleton, tail)
         if merged is None and tail is not None:
             # The skeleton is blocked but the tail is not: a short five-minute

@@ -33,7 +33,8 @@ const classList = { toggle: noOp };
 const element = { style: {}, classList };
 const state = new Map();
 const context = vm.createContext({
-  window: {}, structuredClone, canvas, bars, viewCount: 204, viewOffset: 0, RIGHT_MARGIN_BARS: 12, DEFAULT_VISIBLE_BARS: 204,
+  window: {}, structuredClone, canvas, bars, viewCount: 204, viewOffset: 0, RIGHT_MARGIN_BARS: 12,
+  DEFAULT_RIGHT_MARGIN_BARS: 12, DEFAULT_VISIBLE_BARS: 204,
   replayIndex: bars.length - 1, replayActive: false, activeTimeframeUnit: 'daily',
   chartBoot: { production: true }, userObjects: [], drawingsVisible: false, selectedId: null,
   wrap: { getBoundingClientRect: () => ({ width: 1200, height: 680 }) },
@@ -52,7 +53,7 @@ vm.runInContext(fs.readFileSync(path.join(assets, 'chart-coordinates.js'), 'utf8
 context.chartCoordinates = context.window.AplusChartCoordinates;
 context.chartCoordinates.configure({ daily: dates });
 vm.runInContext(['clamp','sizeCanvas','saveViewState','loadPrototypeState','visibleWindow','panLimits','timeAxisTicks',
-  'renderWorkspace','drawReplayBoundary','panViewFromGesture','zoomAround','resetChartView','drawUserObject','dashPattern'].map(extract).join('\n'), context);
+  'volumePaneFor','drawVolumePane','renderWorkspace','drawReplayBoundary','panViewFromGesture','zoomAround','resetChartView','drawUserObject','dashPattern'].map(extract).join('\n'), context);
 vm.runInContext(fs.readFileSync(path.join(assets, 'drawing-settings.js'), 'utf8'), context);
 context.chartBoot.state = { view: { count: 204, offset: 0 } };
 const render = () => context.renderWorkspace();
