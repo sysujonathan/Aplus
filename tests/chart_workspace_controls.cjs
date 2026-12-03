@@ -50,6 +50,16 @@ api.aplusWorkspaceSaveFinished();
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'m5'}}),true);
 assert.equal(context.activeTimeframeUnit,'m5');
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'m60'}}),false,'no fabricated hourly candles');
+context.activeTimeframeUnit='daily';
+context.canvas._view={xGlobal:i=>i,y:price=>price,top:0};
+const crosshairValue={crosshair:{date:frame[0].date,price:11,
+  identity:context.chartBoot.identity,basis:'不复权'}};
+assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:crosshairValue}),true);
+assert.equal(element('#crossPrice').textContent,'11');
+context.canvas._view.axisPrice=price=>((price/10-1)*100).toFixed(2)+'%';
+assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:crosshairValue}),true);
+assert.equal(element('#crossPrice').textContent,'10.00%');
+context.activeTimeframeUnit='m5';
 const picker=element('#selectedObject').children[0];
 picker.value='pane';picker.listeners.change();
 assert.equal(context.userObjects.length,2);

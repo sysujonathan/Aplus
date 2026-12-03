@@ -393,7 +393,7 @@
             const x=canvas._view.xGlobal(i), y=p.price && samePrice ? canvas._view.y(p.price) : canvas._view.top;
             crosshair.style.setProperty('--cx',`${x}px`); crosshair.style.setProperty('--cy',`${y}px`);
             document.querySelector('#crossDate').textContent=p.date;
-            document.querySelector('#crossPrice').textContent=samePrice?(view.axisPrice || chartPrice)(p.price):'';
+            document.querySelector('#crossPrice').textContent=samePrice?(canvas._view.axisPrice || chartPrice)(p.price):'';
             crosshair.classList.add('show');
           }
         }
