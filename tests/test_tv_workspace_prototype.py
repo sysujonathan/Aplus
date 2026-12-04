@@ -38,6 +38,15 @@ def test_production_tool_geometry_and_blind_rendering_in_javascript():
     assert run_node('chart_tools_regression.cjs')['ok']
 
 
+def test_volume_profile_estimation_and_replay_in_javascript(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
+    assert 'src="chart-volume-profile.js?build=' in page.read_text(encoding='utf-8')
+    assert (target / 'chart-volume-profile.js').read_bytes() == (PROTOTYPE / 'chart-volume-profile.js').read_bytes()
+    assert run_node('chart_volume_profile.cjs')['ok']
+
+
 def test_range_measurement_script_is_available_in_materialized_workspace(tmp_path):
     from gui.chart_shell import _materialize_page
 
