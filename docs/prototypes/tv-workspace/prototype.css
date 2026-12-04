@@ -111,6 +111,8 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .session { color: #ffb74d; font-weight: 700; }
 .ohlc { color: #b8bbc2; flex-shrink:0; }
 .ohlc b { color: #d8d9dd; }
+.chart-style-setting {display:flex; align-items:center; justify-content:space-between; gap:16px; margin:8px 0}
+.chart-style-setting input[type="number"] {width:6em}
 #readoutDate { color:#b8c9df; margin-right:6px; }
 .replay-mode-badge { display: none; height: 26px; padding: 0 9px; border: 1px solid #3d3d3d; border-radius: 5px; background: #252525; color: #d6d7da; }
 .replay-mode-badge.visible { display: block; }
@@ -200,6 +202,7 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .price-scale-controls button[aria-pressed="true"]{background:#264d73;color:#fff;border-color:#3c78ad}
 #relativePriceUnavailable{margin-right:6px;padding:3px 6px;background:#17181a;color:#ddd;font-size:11px}
 #volumeLegend { position: absolute; left: 12px; z-index: 2; pointer-events: none; color: #c8cbd2; background: var(--bg); font: 11px "Segoe UI", sans-serif; padding: 0 3px; }
+#autoVwapLegend { position:absolute; left:12px; top:90px; z-index:2; max-width:70%; pointer-events:none; color:#73cabc; background:var(--bg); padding:0 3px; font:11px "Segoe UI",sans-serif; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .chart-crosshair.show { display: block; }
 .cross-x, .cross-y { position: absolute; opacity: .8; }
 .cross-x { top: 0; bottom: 39px; width: 1px; border-left: 1px dashed #8e8e8e; left: var(--cx); }

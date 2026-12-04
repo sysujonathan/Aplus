@@ -220,8 +220,38 @@ window.openEmaSettings = () => {
   syncEmaSmoothingInputs();
   openWorkspaceModal('emaModal');
 };
+const autoVwapFields = {anchor:'autoVwapAnchor',length:'autoVwapLength',source:'autoVwapSource',
+  offset:'autoVwapOffset',bandMode:'autoVwapBandMode',color:'autoVwapColor',width:'autoVwapWidth'};
+const autoVwapBandFields = [...document.querySelectorAll('[data-auto-vwap-band]')];
+const syncAutoVwapFields = () => {
+  document.getElementById('autoVwapLength').disabled =
+    !['highestHigh','lowestLow','highestVolume'].includes(document.getElementById('autoVwapAnchor').value);
+};
+function openAutoVwapSettings() {
+  const options = autoVwapOptions(indicatorSettings.auto_vwap);
+  document.getElementById('autoVwapEnabled').checked = options.enabled;
+  for (const [key,id] of Object.entries(autoVwapFields)) document.getElementById(id).value = options[key];
+  autoVwapBandFields.forEach((field,index)=>{field.value = options.bands[index];});
+  syncAutoVwapFields();
+  openWorkspaceModal('autoVwapModal');
+}
+document.getElementById('autoVwapAnchor').addEventListener('change',syncAutoVwapFields);
+document.getElementById('saveAutoVwap').addEventListener('click',()=>{
+  const modal = document.getElementById('autoVwapModal');
+  for (const field of modal.querySelectorAll('input[type="number"]:not([disabled])')) {
+    if (!field.value || !field.reportValidity()) {showToast('请输入范围内的数值');return;}
+  }
+  const values = Object.fromEntries(Object.entries(autoVwapFields).map(([key,id])=>[key,document.getElementById(id).value]));
+  values.bands = autoVwapBandFields.map(field=>Number(field.value));
+  values.enabled = document.getElementById('autoVwapEnabled').checked;
+  rememberObjects();
+  indicatorSettings.auto_vwap = autoVwapOptions(values);
+  closeWorkspaceModal();
+  savePrototypeState();updateObjectTree();renderWorkspace();
+});
 document.querySelector('[title="技术指标"]').addEventListener('click', () => chartControlMenu('指标', [
   {label:'EMA 设置', action:window.openEmaSettings},
+  {label:'自动锚定 VWAP', action:openAutoVwapSettings},
   {label:indicatorSettings.volume ? '隐藏成交量' : '显示成交量', action:() => {
     rememberObjects();
     indicatorSettings.volume = !indicatorSettings.volume;
@@ -507,9 +537,68 @@ function chartControlMenu(title, choices) {
   }
   openWorkspaceModal('chartControlModal');
 }
+const chartTypeLabels = {
+  candles:'蜡烛图', hollowCandles:'空心蜡烛', heikinAshi:'平均K线', volumeCandles:'成交量蜡烛',
+  ohlcBars:'OHLC 棒形图', hlcBars:'HLC 棒形图', highLow:'高低价图',
+  line:'折线图', stepLine:'阶梯线', markedLine:'带标记折线',
+  area:'面积图', hlcArea:'HLC 面积图', baseline:'基准线图', columns:'价格柱状图'
+};
+function openChartStyleSettings() {
+  const type = indicatorSettings.chart_type;
+  const fields = {
+    baseline:[['baseline_source','价格来源','source','close'],['baseline_level','基准线高度 (%)','number',50]],
+    columns:[['column_source','价格来源','source','close'],['column_previous_close','按前一收盘价着色','checkbox',true]],
+    volumeCandles:[['volume_candle_previous_close','按前一收盘价着色','checkbox',false]]
+  }[type];
+  if (!fields) return;
+  document.querySelector('#chartControlTitle').textContent = chartTypeLabels[type];
+  const body = document.querySelector('#chartControlBody');
+  body.replaceChildren();
+  for (const [key,label,kind,defaultValue] of fields) {
+    const wrapper = document.createElement('label');
+    wrapper.className = 'chart-style-setting';
+    wrapper.textContent = label;
+    const control = document.createElement(kind === 'source' ? 'select' : 'input');
+    if (kind === 'source') {
+      const sources = {close:'收盘价',open:'开盘价',high:'最高价',low:'最低价',
+        hl2:'(H+L)/2',hlc3:'(H+L+C)/3',ohlc4:'(O+H+L+C)/4'};
+      for (const [value,name] of Object.entries(sources)) control.add(new Option(name,value));
+    } else {
+      control.type = kind;
+      if (kind === 'number') {
+        control.min = '0';
+        control.max = '100';
+        control.step = '1';
+      }
+    }
+    const old = indicatorSettings[key] ?? defaultValue;
+    if (kind === 'checkbox') control.checked = Boolean(old);
+    else control.value = old;
+    control.addEventListener('change',()=>{
+      const value = kind === 'checkbox' ? control.checked :
+        kind === 'number' ? control.valueAsNumber : control.value;
+      if (!control.checkValidity() || (kind === 'number' && !Number.isFinite(value))) {
+        control.value = indicatorSettings[key] ?? defaultValue;
+        return;
+      }
+      rememberObjects();
+      indicatorSettings[key] = value;
+      savePrototypeState();
+      renderWorkspace();
+    });
+    wrapper.append(control);
+    body.append(wrapper);
+  }
+  openWorkspaceModal('chartControlModal');
+}
 function setChartType(type) {
+  if (!Object.hasOwn(chartTypeLabels,type)) return false;
+  if (type === indicatorSettings.chart_type) return true;
   rememberObjects();indicatorSettings.chart_type=type;savePrototypeState();renderWorkspace();
   syncChartTypeButtons();
+  const row = bars[Math.min(replayIndex,bars.length-1)];
+  if (row) updateReadout(row);
+  return true;
 }
 function syncChartTypeButtons(){
   document.querySelector('[title="折线"]').classList.toggle('active-box',indicatorSettings.chart_type==='line');
@@ -517,11 +606,11 @@ function syncChartTypeButtons(){
 }
 syncChartTypeButtons();
 document.querySelector('[title="折线"]').addEventListener('click',()=>setChartType('line'));
-document.querySelector('[title="K线类型"]').addEventListener('click',()=>chartControlMenu('图表类型',[
-  {label:`${indicatorSettings.chart_type==='candles'?'✓ ':''}蜡烛图`,action:()=>setChartType('candles')},
-  {label:`${indicatorSettings.chart_type==='line'?'✓ ':''}折线图`,action:()=>setChartType('line')},
-  {label:`${indicatorSettings.chart_type==='area'?'✓ ':''}面积图`,action:()=>setChartType('area')}
-]));
+document.querySelector('[title="K线类型"]').addEventListener('click',()=>chartControlMenu('图表类型',
+  Object.entries(chartTypeLabels).map(([type,label])=>({
+    label:indicatorSettings.chart_type===type ? `✓ ${label}` : label,
+    action:()=>setChartType(type)
+  }))));
 window.openChartIconPicker=()=>chartControlMenu('选择图标',[
   ...['★','●','✓','!','?','↑','↓'].map(text=>({label:text,action:()=>{
     startTool('text',document.querySelector('[data-tool="smile"]'));pendingDrawingText=text;

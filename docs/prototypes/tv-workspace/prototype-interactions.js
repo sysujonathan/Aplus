@@ -20,6 +20,8 @@ let panAnimation = null;
 let panInertiaEnabled = true;
 try { panInertiaEnabled = localStorage.getItem(tvStateKey+'-pan-inertia') !== 'off'; } catch (_) {}
 let activeTimeframeUnit = 'daily';
+let heikinAshiSource;
+const heikinAshiCache = [];
 const focusDate = chartBoot.evidence?.bo_date || '2026-06-22';
 const focusStartIndex = Math.max(0, bars.findIndex(row => row.date === focusDate));
 const focusIndex = index => {
@@ -32,9 +34,10 @@ const toolNames = {
   horizontal: '水平线', vertical: '垂直线',
   short: '空头仓位', rectangle: '矩形', up: '向上箭头', down: '向下箭头',
   arrow: '箭头标记', path: '路径', channel: '平行通道', text: '文字', ruler: '测量',
-  anchoredVwap: '锚定 VWAP'
+  anchoredVwap: '锚定 VWAP', fixedVolumeProfile: '固定范围成交量分布图', anchoredVolumeProfile: '锚定成交量分布图',
+  dateRange: '日期范围', datePriceRange: '日期和价格范围'
 };
-const onePointTools = new Set(['ray', 'horizontal', 'vertical', 'up', 'down', 'text', 'anchoredVwap']);
+const onePointTools = new Set(['ray', 'horizontal', 'vertical', 'up', 'down', 'text', 'anchoredVwap', 'anchoredVolumeProfile']);
 const fibLevelDefaults = [
   [0, true, '#4caf50'], [.236, false, '#4caf50'], [.382, false, '#4caf50'], [.5, true, '#4caf50'],
   [.618, false, '#4caf50'], [.786, false, '#4caf50'], [1, true, '#4caf50'], [1.618, false, '#4caf50'],
@@ -149,7 +152,8 @@ const indicatorDefaults = {ema:true, ema_length:20, ema_source:'close', ema_offs
   ema_price_labels:true,ema_values:true,ema_inputs:true,ema_precision:'default',
   ema_timeframe:'chart',ema_wait_close:true,ema_smooth_visible:true,ema_bb_visible:true,
   ema_smooth_alpha:1,ema_bb_upper_alpha:1,ema_bb_lower_alpha:1,
-  ema_bb_upper_color:'#26a69a',ema_bb_lower_color:'#26a69a',ema_bb_fill_color:'#26a69a',ema_bb_fill_alpha:.1};
+  ema_bb_upper_color:'#26a69a',ema_bb_lower_color:'#26a69a',ema_bb_fill_color:'#26a69a',ema_bb_fill_alpha:.1,
+  auto_vwap:null};
 let indicatorSettings = {...indicatorDefaults,
   ...Object.fromEntries(Object.entries(chartBoot.settings || {}).filter(([key]) => key in indicatorDefaults)),
   ...Object.fromEntries(Object.entries(initialPrototypeState.indicators || {}).filter(([key]) => key in indicatorDefaults))};
@@ -283,6 +287,24 @@ function visibleWindow() {
   const begin = Math.max(0, Math.round(maxEnd - viewCount - viewOffset));
   const end = Math.min(maxEnd, begin + viewCount + RIGHT_MARGIN_BARS);
   return { begin, end, data: bars.slice(begin, end) };
+}
+
+function heikinAshiAt(index) {
+  if (indicatorSettings.chart_type !== 'heikinAshi' || index < 0 || index > replayIndex || !bars[index]) return null;
+  // The feed replaces every row object on a period switch, backfill or refresh.
+  if (heikinAshiSource !== bars[0]) {
+    heikinAshiSource = bars[0];
+    heikinAshiCache.length = 0;
+  }
+  for (let i = heikinAshiCache.length; i <= index; i++) {
+    heikinAshiCache.push(AplusChartIndicators.heikinAshiRow(bars[i],heikinAshiCache[i-1]));
+  }
+  return heikinAshiCache[index];
+}
+
+function heikinAshiWindow(visible) {
+  if (!heikinAshiAt(visible.end - 1)) return null;
+  return heikinAshiCache.slice(visible.begin,visible.end);
 }
 
 function panLimits() {
@@ -547,8 +569,9 @@ function storedAlertPeriod(unit) {
   return ({m1:'1m',m5:'5m',m15:'15m',m30:'30m',m60:'1h'})[unit] || unit;
 }
 
-function formatBarVolume(value) {
-  return Number.isFinite(value) && value >= 0 ? value.toLocaleString('zh-CN', {maximumFractionDigits:8}) : '—';
+function formatBarVolume(value, partial = false) {
+  if (!Number.isFinite(value) || value < 0) return '—';
+  return value.toLocaleString('zh-CN', {maximumFractionDigits:8}) + (partial ? '（部分）' : '');
 }
 
 function drawVolumePane(ctx, view) {
@@ -568,16 +591,36 @@ function drawVolumePane(ctx, view) {
   ctx.restore();
 }
 
-function drawCloseSeries(ctx, view, filled) {
+function drawCloseSeries(ctx, view, type) {
   const {rows, xGlobal, begin, y} = view;
   ctx.save();
   ctx.beginPath();
   rows.forEach((row, i) => {
-    if (i) ctx.lineTo(xGlobal(begin + i), y(row.close));
-    else ctx.moveTo(xGlobal(begin), y(row.close));
+    const x = xGlobal(begin + i), close = y(row.close);
+    if (i === 0) {
+      ctx.moveTo(x, close);
+      return;
+    }
+    if (type === 'stepLine') {
+      const boundary = (xGlobal(begin + i - 1) + x) / 2;
+      ctx.lineTo(boundary, y(rows[i - 1].close));
+      ctx.lineTo(boundary, close);
+    }
+    ctx.lineTo(x, close);
   });
   ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 2; ctx.stroke();
-  if (filled) {
+  if (type === 'markedLine') {
+    const radius = Math.min(3, Math.max(.5, view.candleWidth * .2));
+    ctx.fillStyle = '#2962ff';
+    ctx.beginPath();
+    rows.forEach((row, index) => {
+      const x = xGlobal(begin + index), close = y(row.close);
+      ctx.moveTo(x + radius, close);
+      ctx.arc(x, close, radius, 0, Math.PI * 2);
+    });
+    ctx.fill();
+  }
+  if (type === 'area') {
     const baseline = view.top + view.plotHeight;
     ctx.lineTo(xGlobal(begin + rows.length - 1), baseline);
     ctx.lineTo(xGlobal(begin), baseline);
@@ -587,6 +630,177 @@ function drawCloseSeries(ctx, view, filled) {
     ctx.fillStyle = gradient; ctx.fill();
   }
   ctx.restore();
+}
+
+function drawPriceBars(ctx, view, showOpen) {
+  const {rows, xGlobal, begin, y, candleWidth} = view;
+  const tickWidth = Math.max(1, Math.min(7, candleWidth * .38));
+  ctx.save();
+  ctx.lineWidth = 1.2;
+  rows.forEach((row, i) => {
+    const x = xGlobal(begin + i);
+    const close = y(row.close);
+    ctx.strokeStyle = row.close >= row.open ? '#f5f5f5' : '#2962ff';
+    ctx.beginPath();
+    ctx.moveTo(x, y(row.high));
+    ctx.lineTo(x, y(row.low));
+    if (showOpen) {
+      const open = y(row.open);
+      ctx.moveTo(x - tickWidth, open);
+      ctx.lineTo(x, open);
+    }
+    ctx.moveTo(x, close);
+    ctx.lineTo(x + tickWidth, close);
+    ctx.stroke();
+  });
+  ctx.restore();
+}
+
+function drawHollowCandles(ctx, view) {
+  const {rows, xGlobal, begin, y, candleWidth} = view;
+  const bodyWidth = Math.max(1, candleWidth * .62);
+  ctx.save();
+  ctx.lineWidth = 1;
+  rows.forEach((row, index) => {
+    const absoluteIndex = begin + index;
+    const priorClose = bars[absoluteIndex - 1]?.close ?? row.open;
+    const color = row.close >= priorClose ? '#f5f5f5' : '#2962ff';
+    const x = xGlobal(absoluteIndex);
+    const open = y(row.open), close = y(row.close);
+    const high = y(row.high), low = y(row.low);
+    const top = Math.min(open,close), bottom = Math.max(open,close);
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x, Math.min(high,low)); ctx.lineTo(x,top);
+    ctx.moveTo(x,bottom); ctx.lineTo(x,Math.max(high,low));
+    ctx.stroke();
+    const height = Math.max(1,bottom - top);
+    if (row.close > row.open) ctx.strokeRect(x - bodyWidth/2,top,bodyWidth,height);
+    else {
+      ctx.fillStyle = color;
+      ctx.fillRect(x - bodyWidth/2,top,bodyWidth,height);
+    }
+  });
+  ctx.restore();
+}
+
+function drawHighLowChart(ctx, view) {
+  const {rows, xGlobal, begin, y, candleWidth} = view;
+  const bodyWidth = Math.max(1,candleWidth * .62);
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.font = '11px Segoe UI';
+  ctx.textBaseline = 'top';
+  const labelHeight = 13;
+  const clipTop = view.top, clipBottom = view.top + view.plotHeight;
+  rows.forEach((row, index) => {
+    const x = xGlobal(begin + index);
+    const high = y(row.high), low = y(row.low);
+    const top = Math.min(high,low), bottom = Math.max(high,low);
+    ctx.fillStyle = '#5787e5';
+    ctx.fillRect(x - bodyWidth/2,top,bodyWidth,Math.max(1,bottom-top));
+    if (candleWidth < 26) return;
+    const highLabel = chartPrice(row.high), lowLabel = chartPrice(row.low);
+    if (Math.max(ctx.measureText(highLabel).width,ctx.measureText(lowLabel).width) + 6 > candleWidth) return;
+    const [topLabel,bottomLabel] = high <= low ? [highLabel,lowLabel] : [lowLabel,highLabel];
+    if (bottom < clipTop || top > clipBottom || view.plotHeight < 2 * labelHeight) return;
+    const upper = Math.max(clipTop, Math.min(top - 4 - labelHeight, clipBottom - 2 * labelHeight));
+    const lower = Math.max(upper + labelHeight, Math.min(bottom + 2, clipBottom - labelHeight));
+    ctx.fillStyle = '#cbd6ec';
+    ctx.fillText(topLabel,x,upper);
+    ctx.fillText(bottomLabel,x,lower);
+  });
+  ctx.restore();
+}
+
+function drawHlcArea(ctx, view) {
+  const {rows, xGlobal, begin, y} = view;
+  const points = {};
+  for (const field of ['high','close','low']) {
+    points[field] = rows.map((row,index)=>[xGlobal(begin+index),y(row[field])]);
+  }
+  ctx.save();
+  for (const [field,color] of [['high','rgba(82,182,167,.25)'],['low','rgba(74,115,217,.25)']]) {
+    ctx.beginPath();
+    ctx.moveTo(...points.close[0]);
+    points.close.slice(1).forEach(point=>ctx.lineTo(...point));
+    points[field].slice().reverse().forEach(point=>ctx.lineTo(...point));
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+  for (const [field,color] of [['high','#52b6a7'],['low','#628cf3'],['close','#dce7fa']]) {
+    ctx.beginPath();
+    points[field].forEach((point,index)=>index ? ctx.lineTo(...point) : ctx.moveTo(...point));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = field === 'close' ? 2 : 1;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawBaselineChart(ctx, view) {
+  const {rows, xGlobal, begin, y, top, plotHeight, left, plotWidth} = view;
+  const source = indicatorSettings.baseline_source || 'close';
+  const lowY = y(view.low), highY = y(view.high);
+  const level = Number(indicatorSettings.baseline_level ?? 50);
+  const fraction = clamp(Number.isFinite(level) ? level : 50,0,100) / 100;
+  const baseY = lowY + (highY-lowY)*fraction;
+  const points = rows.map((row,index)=>[xGlobal(begin+index),y(AplusChartIndicators.source(row,source))]);
+  const bands = [
+    {edge:highY,stroke:'#52b6a7',fill:'rgba(82,182,167,.23)'},
+    {edge:lowY,stroke:'#628cf3',fill:'rgba(98,140,243,.23)'}
+  ];
+  for (const band of bands) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left,Math.min(band.edge,baseY),plotWidth,Math.abs(band.edge-baseY));
+    ctx.clip();
+    ctx.beginPath();
+    ctx.moveTo(points[0][0],baseY);
+    points.forEach(point=>ctx.lineTo(...point));
+    ctx.lineTo(points.at(-1)[0],baseY);
+    ctx.closePath();
+    ctx.fillStyle = band.fill;
+    ctx.fill();
+    ctx.beginPath();
+    points.forEach((point,index)=>index ? ctx.lineTo(...point) : ctx.moveTo(...point));
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = band.stroke;
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (baseY <= top || baseY >= top+plotHeight) return;
+  ctx.save();
+  ctx.beginPath();ctx.moveTo(left,baseY);ctx.lineTo(left+plotWidth,baseY);
+  ctx.strokeStyle = '#9299a6';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4,4]);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPriceColumns(ctx, view) {
+  const {rows, xGlobal, begin, y, candleWidth} = view;
+  const source = indicatorSettings.column_source || 'close';
+  const width = Math.max(1,candleWidth*.7);
+  const base = y(view.low);
+  ctx.save();
+  rows.forEach((row,index) => {
+    const x = xGlobal(begin+index), value = y(AplusChartIndicators.source(row,source));
+    const previous = indicatorSettings.column_previous_close !== false
+      ? (bars[begin+index-1]?.close ?? row.open) : row.open;
+    ctx.fillStyle = row.close >= previous ? '#f5f5f5' : '#2962ff';
+    ctx.fillRect(x-width/2,Math.min(value,base),width,Math.max(1,Math.abs(value-base)));
+  });
+  ctx.restore();
+}
+
+function volumeCandleWidths(rows, candleWidth) {
+  const known = row => !row.volumePartial && Number.isFinite(row.volume) && row.volume >= 0;
+  const largest = rows.reduce((max,row)=>known(row) ? Math.max(max,row.volume) : max,0);
+  return rows.map(row=>known(row)
+    ? Math.max(1,largest > 0 ? candleWidth*.9*row.volume/largest : 0) : null);
 }
 
 function logPriceBounds(low, high) {
@@ -670,6 +884,7 @@ function renderWorkspace(mode = 'all') {
     const normalize = value => ({raw:'不复权',none:'不复权',qfq:'前复权',hfq:'后复权'})[value] || value;
     const basis = normalize(/^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || chartBoot.adjustment : chartBoot.adjustment);
     basisNote.hidden = !visibleObjects.some(object => {
+      if (object.type === 'dateRange') return false;
       const original = normalize(object.priceBasis || chartBoot.adjustment);
       return original && basis && original !== basis;
     });
@@ -713,7 +928,8 @@ function renderWorkspace(mode = 'all') {
   if (volumeLegend && !volumeLegend.hidden) {
     volumeLegend.style.top = `${volumePane.top + 2}px`;
     const index = hoverPoint ? Math.round(hoverPoint.index) : replayIndex;
-    volumeLegend.textContent = `成交量  ${formatBarVolume(index <= replayIndex ? bars[index]?.volume : null)}`;
+    const row = index <= replayIndex ? bars[index] : null;
+    volumeLegend.textContent = `成交量  ${formatBarVolume(row?.volume,row?.volumePartial)}`;
   }
   if (!rows.length) {
     if (unavailable) unavailable.hidden = true;
@@ -725,7 +941,8 @@ function renderWorkspace(mode = 'all') {
   }
   const {min, max} = Math;
   let priceLow = Infinity, priceHigh = -Infinity;
-  for (const row of rows) {
+  const heikinRows = indicatorSettings.chart_type === 'heikinAshi' ? heikinAshiWindow(visible) : null;
+  for (const row of heikinRows ? rows.concat(heikinRows) : rows) {
     priceLow = min(priceLow, row.low);
     priceHigh = max(priceHigh, row.high);
   }
@@ -770,6 +987,7 @@ function renderWorkspace(mode = 'all') {
   canvas._view.axisPrice = axisPrice;
   background._view = canvas._view;
   if(foreground)foreground._view = canvas._view;
+  canvas._view.heikinClose = heikinRows?.at(-1)?.close;
 
   if (renderBase) {
   ctx.clearRect(0, 0, width, height);
@@ -849,14 +1067,37 @@ function renderWorkspace(mode = 'all') {
       ctx.stroke();
     }ctx.restore();
   }
-  if (indicatorSettings.chart_type === 'line' || indicatorSettings.chart_type === 'area') {
-    drawCloseSeries(ctx, canvas._view, indicatorSettings.chart_type === 'area');
+  const chartType = indicatorSettings.chart_type;
+  const openReadout = document.querySelector('#readoutOpen');
+  if (openReadout) openReadout.hidden = ['hlcBars','hlcArea','highLow'].includes(chartType);
+  const closeReadout = document.querySelector('#readoutClose');
+  if (closeReadout) closeReadout.hidden = chartType === 'highLow';
+  const volumeWidths = chartType === 'volumeCandles' ? volumeCandleWidths(rows,candleWidth) : null;
+  const volumeWarning = document.querySelector('#volumeCandleData');
+  if (volumeWarning) volumeWarning.hidden = !volumeWidths?.includes(null);
+  if (['line','area','stepLine','markedLine'].includes(chartType)) {
+    drawCloseSeries(ctx, canvas._view, chartType);
+  } else if (chartType === 'ohlcBars' || chartType === 'hlcBars') {
+    drawPriceBars(ctx, canvas._view, chartType === 'ohlcBars');
+  } else if (chartType === 'hollowCandles') {
+    drawHollowCandles(ctx, canvas._view);
+  } else if (chartType === 'highLow') {
+    drawHighLowChart(ctx, canvas._view);
+  } else if (chartType === 'hlcArea') {
+    drawHlcArea(ctx, canvas._view);
+  } else if (chartType === 'baseline') {
+    drawBaselineChart(ctx, canvas._view);
+  } else if (chartType === 'columns') {
+    drawPriceColumns(ctx, canvas._view);
   } else {
-    const bodyWidth = max(1, candleWidth * .62);
+    const defaultWidth = max(1, candleWidth * .62);
     ctx.lineWidth = 1.2;
-    rows.forEach((row, index) => {
+    (heikinRows || rows).forEach((row, index) => {
       const px = xFor(index, candleLeft, candleWidth);
-      const color = row.close >= row.open ? '#f5f5f5' : '#2962ff';
+      const previous = volumeWidths && indicatorSettings.volume_candle_previous_close
+        ? (bars[visible.begin+index-1]?.close ?? row.open) : row.open;
+      const color = row.close >= previous ? '#f5f5f5' : '#2962ff';
+      const bodyWidth = volumeWidths ? (volumeWidths[index] ?? 1) : defaultWidth;
       ctx.strokeStyle = color; ctx.fillStyle = color;
       ctx.beginPath(); ctx.moveTo(px, y(row.high)); ctx.lineTo(px, y(row.low)); ctx.stroke();
       const openY = y(row.open), closeY = y(row.close);
@@ -871,6 +1112,7 @@ function renderWorkspace(mode = 'all') {
   if (indicatorSettings.strategy_visible !== false && activeTimeframeUnit === evidenceUnit
       && (chartBoot.production || !replayActive || replayIndex >= focusIndex(57))) drawStrategyEvidence(ctx, canvas._view, levelTags);
   drawHoldingLevels(ctx, canvas._view, levelTags);
+  if (typeof drawAutoVwap === 'function') drawAutoVwap(ctx, canvas._view);
   ctx.restore();
 
   const topContext = foregroundContext || ctx;
@@ -1054,13 +1296,15 @@ function drawReplayBoundary(ctx, view) {
   ctx.restore();
 }
 
-function anchoredVwapPoints(rows, anchor, end) {
+function anchoredVwapPoints(rows, anchor, end, source = 'hlc3') {
   const points = [];
   let weight = 0, mean = 0, squared = 0;
   for (let index = anchor; index >= 0 && index < end; index++) {
-    const {high,low,close,volume} = rows[index];
-    const price = (high + low + close) / 3;
-    if (![high,low,close].every(value => Number.isFinite(value) && value > 0)
+    const {open,high,low,close,volume} = rows[index];
+    const inputs = source === 'close' ? [close] : source === 'hl2' ? [high,low]
+      : source === 'ohlc4' ? [open,high,low,close] : [high,low,close];
+    const price = inputs.reduce((sum,value)=>sum + value,0) / inputs.length;
+    if (!inputs.every(value => Number.isFinite(value) && value > 0)
         || !Number.isFinite(volume) || volume < 0) break;
     if (volume > 0) {
       weight += volume;
@@ -1071,6 +1315,136 @@ function anchoredVwapPoints(rows, anchor, end) {
     if (weight > 0) points.push({index,value:mean,deviation:Math.sqrt(Math.max(0,squared / weight))});
   }
   return points;
+}
+
+function autoVwapOptions(raw = null) {
+  const value = raw || {};
+  const anchors = ['auto','session','week','month','quarter','year','decade','century',
+    'highestHigh','lowestLow','highestVolume'];
+  const integer = (key, min, max, fallback) => {
+    const number = Number(value[key]);
+    return Number.isInteger(number) && number >= min && number <= max ? number : fallback;
+  };
+  return {
+    enabled: value.enabled !== false,
+    anchor: anchors.includes(value.anchor) ? value.anchor : 'auto',
+    length: integer('length',1,8000,100),
+    source: ['hlc3','hl2','ohlc4','close'].includes(value.source) ? value.source : 'hlc3',
+    offset: integer('offset',-500,500,0),
+    bandMode: value.bandMode === 'percentage' ? 'percentage' : 'deviation',
+    bands: [1,0,0].map((fallback,index) => {
+      const multiplier = Number(value.bands?.[index]);
+      return Number.isFinite(multiplier) && multiplier >= 0 && multiplier <= 100 ? multiplier : fallback;
+    }),
+    color: /^#[0-9a-f]{6}$/i.test(value.color) ? value.color : '#45c8ae',
+    width: integer('width',1,8,2),
+  };
+}
+
+function autoVwapAnchor(rows, cutoff, options, unit, continuous = false) {
+  if (!rows[cutoff]) return -1;
+  let mode = options.anchor;
+  if (mode === 'auto') {
+    mode = /^m\d+$/.test(unit) ? 'session' : ({daily:'month',weekly:'quarter',monthly:'year'})[unit];
+  }
+  const field = {highestHigh:'high',lowestLow:'low',highestVolume:'volume'}[mode];
+  if (field) {
+    const start = cutoff - options.length + 1;
+    if (!Number.isInteger(start) || start < 0 || start > cutoff) return -1;
+    let best = start;
+    for (let i = start; i <= cutoff; i++) {
+      const value = rows[i][field];
+      if (!Number.isFinite(value) || value < 0 || (field !== 'volume' && value === 0)) return -1;
+      if (mode === 'lowestLow' ? value <= rows[best][field] : value >= rows[best][field]) best = i;
+    }
+    return best;
+  }
+  const day = rows[cutoff].date.slice(0,10);
+  const startDate = new Date(`${day}T00:00:00Z`);
+  if (!Number.isFinite(startDate.getTime())) return -1;
+  const year = startDate.getUTCFullYear();
+  const month = startDate.getUTCMonth();
+  switch (mode) {
+    case 'session': break;
+    case 'week': startDate.setUTCDate(startDate.getUTCDate() - (startDate.getUTCDay() + 6) % 7); break;
+    case 'month': startDate.setUTCDate(1); break;
+    case 'quarter': startDate.setUTCMonth(month - month % 3,1); break;
+    case 'year': startDate.setUTCMonth(0,1); break;
+    case 'decade': startDate.setUTCFullYear(year - year % 10,0,1); break;
+    case 'century': startDate.setUTCFullYear(year - year % 100,0,1); break;
+    default: return -1;
+  }
+  const boundary = startDate.toISOString().slice(0,10);
+  let start = cutoff;
+  while (start > 0 && rows[start-1].date.slice(0,10) >= boundary) start--;
+  if (start === 0 && rows[start].date.slice(0,10) !== boundary) return -1;
+  if (/^m\d+$/.test(unit)) {
+    const period = Number(unit.slice(1));
+    const open = continuous ? 0 : 9 * 60 + 30;
+    const clock = rows[start].date.slice(11,16).split(':').map(Number);
+    const minute = clock[0] * 60 + clock[1];
+    const firstClose = open + (continuous ? period : Math.min(period,120));
+    if (minute !== firstClose && !(continuous && minute === open) && !(period === 1 && minute === open)) return -1;
+  }
+  return start;
+}
+
+function drawVwapLines(ctx, view, points, bands, percent, offset, hitId) {
+  const line = (multiplier, hit) => {
+    ctx.beginPath();
+    let previous = null;
+    for (const point of points) {
+      const x = view.xGlobal(point.index + offset);
+      const span = percent ? point.value / 100 : point.deviation;
+      const y = view.y(point.value + multiplier * span);
+      if (previous) {
+        ctx.lineTo(x,y);
+        if (hit) registerSegment(hit,previous.x,previous.y,x,y);
+      } else {
+        ctx.moveTo(x,y);
+        if (hit) registerRect(hit,x-5,y-5,x+5,y+5);
+      }
+      previous = {x,y};
+    }
+    ctx.stroke();
+  };
+  line(0,hitId);
+  if (!bands.length) return;
+  ctx.save();
+  ctx.globalAlpha *= .52;
+  for (const multiplier of bands) {
+    line(multiplier);
+    line(-multiplier);
+  }
+  ctx.restore();
+}
+
+function drawAutoVwap(ctx, view) {
+  const legend = document.querySelector('#autoVwapLegend');
+  const settings = indicatorSettings.indicators_visible !== false ? indicatorSettings.auto_vwap : null;
+  const options = settings ? autoVwapOptions(settings) : null;
+  if (legend) legend.hidden = !options?.enabled;
+  if (!options?.enabled) return;
+  const cutoff = Math.min(replayIndex,bars.length-1);
+  const anchor = autoVwapAnchor(bars,cutoff,options,activeTimeframeUnit,Boolean(chartBoot.externalMarket));
+  const points = anchoredVwapPoints(bars,anchor,cutoff+1,options.source);
+  const latest = points.at(-1);
+  if (legend) {
+    legend.textContent = latest && latest.index === cutoff
+      ? `自动锚定 VWAP ${chartPrice(latest.value)}`
+      : '自动锚定 VWAP · 锚点或成交量不足';
+    legend.title = anchor < 0 ? '' : `锚点 ${bars[anchor].date}`;
+  }
+  const plotted = points.filter(point => point.index + options.offset >= view.begin - 1
+    && point.index + options.offset <= view.end);
+  if (plotted.length) {
+    ctx.save();
+    ctx.strokeStyle = options.color;
+    ctx.lineWidth = options.width;
+    drawVwapLines(ctx,view,plotted,options.bands.filter(value=>value > 0),
+      options.bandMode === 'percentage',options.offset,null);
+    ctx.restore();
+  }
 }
 
 function drawAnchoredVwap(ctx, view, object, selected) {
@@ -1086,38 +1460,173 @@ function drawAnchoredVwap(ctx, view, object, selected) {
       ctx.fillText('锚定 VWAP · 请核对锚点 K 线和成交量', view.left + 8, view.top + 14);
     }
   } else {
-    const draw = (multiplier, hit = false) => {
-      ctx.beginPath();
-      let previous = null;
-      for (const point of points) {
-        const x = view.xGlobal(point.index);
-        const y = view.y(point.value + multiplier * point.deviation);
-        if (previous) {
-          ctx.lineTo(x,y);
-          if (hit) registerSegment(object.id,previous.x,previous.y,x,y);
-        } else {
-          ctx.moveTo(x,y);
-          if (hit) registerRect(object.id,x-5,y-5,x+5,y+5);
-        }
-        previous = {x,y};
-      }
-      ctx.stroke();
-    };
-    draw(0,true);
-    if (object.vwapBand) {
-      const multiplier = Math.min(10,Math.max(.1,Number(object.vwapMultiplier) || 1));
-      ctx.save();
-      ctx.globalAlpha *= .52;
-      draw(multiplier);
-      draw(-multiplier);
-      ctx.restore();
-    }
+    drawVwapLines(ctx,view,points,drawingVwapBands(object).filter(value=>value > 0),
+      object.vwapBandMode === 'percentage',0,object.id);
   }
   if (selected && anchor >= view.begin && anchor < end) {
     const x = view.xGlobal(anchor);
     const y = view.y(points[0]?.index === anchor ? points[0].value : bars[anchor].close);
     drawSelectionHandles(ctx, object, x, y, x, y);
   }
+}
+
+const volumeProfileCache = new WeakMap();
+
+function volumeProfileForRange(object, range) {
+  const unit = activeTimeframeUnit;
+  const minuteSources = chartBoot.minuteHistory || {};
+  const candidates = ['m1','m5'].map(key => ({key, rows:minuteSources[key] || chartBoot.series?.[key]}));
+  const key = [unit,range.start,range.end,object.profileRows,object.profileArea].join(':');
+  const current = volumeProfileCache.get(object);
+  // Chart refresh replaces row objects in the existing bars array.
+  const first = bars[range.start], last = bars[range.end];
+  if (current?.key === key && current.first === first && current.last === last
+      && candidates.every((candidate,i) => candidate.rows === current.finer[i])) return current.result;
+
+  const rows = bars.slice(range.start,range.end + 1);
+  let sourceUnit = unit, samples = rows;
+  if (/^m\d+$/.test(unit) && !chartBoot.externalMarket && /^腾讯/.test(chartBoot.live?.source || '')
+      && (!chartBoot.live.adjustment || chartBoot.live.adjustment === '不复权')) {
+    for (const candidate of candidates) {
+      const verified = AplusVolumeProfile.verifiedProfileMinutes(
+        rows,candidate.rows,Number(unit.slice(1)),Number(candidate.key.slice(1)));
+      if (verified) {
+        samples = verified;
+        sourceUnit = candidate.key;
+        break;
+      }
+    }
+  }
+  const profile = AplusVolumeProfile.estimateVolumeProfile(samples,object.profileRows,object.profileArea);
+  const result = profile ? {...profile,sourceUnit} : null;
+  volumeProfileCache.set(object,{key,first,last,finer:candidates.map(candidate=>candidate.rows),result});
+  return result;
+}
+
+function drawVolumeProfile(ctx, view, object, selected, draft) {
+  const loadedIndex = point => point.date
+    ? chartCoordinates.indexForDate(bars,point.date,activeTimeframeUnit) : Math.round(point.index);
+  const a = loadedIndex(object.a);
+  const b = object.type === 'fixedVolumeProfile' ? loadedIndex(object.b || object.a) : replayIndex;
+  if (a < 0 || b < 0 || a > replayIndex || b > replayIndex) {
+    if (selected) {
+      ctx.font = '11px Segoe UI';
+      ctx.fillText('成交量分布 · 当前周期未加载锚点',view.left+8,view.top+15);
+    }
+    return;
+  }
+  const start = Math.min(a,b), end = Math.max(a,b);
+  if (end < view.begin || start >= view.end) return;
+  const left = Math.max(view.left,view.xGlobal(start)-view.candleWidth/2);
+  const right = Math.min(view.width-view.right,view.xGlobal(end)+view.candleWidth/2);
+  if (right <= left) return;
+  const profile = volumeProfileForRange(object,{start,end});
+  if (!profile) {
+    if (selected) {
+      ctx.font = '11px Segoe UI';
+      ctx.fillText('成交量分布 · 当前区间缺少有效量价数据',view.left+8,view.top+15);
+    }
+  } else {
+    const width = Math.min(Math.max(12,(right-left)*.66),180,view.plotWidth*.38);
+    const peak = profile.levels[profile.peak].total;
+    const alpha = ctx.globalAlpha;
+    const bottom = view.top + view.plotHeight;
+    profile.levels.forEach((level,index) => {
+      if (!level.total) return;
+      const top = Math.max(view.top,view.y(level.high));
+      const endY = Math.min(bottom,view.y(level.low));
+      if (endY < top) return;
+      const w = width * level.total / peak;
+      const up = w * level.up / level.total;
+      const height = Math.max(2,endY-top);
+      ctx.globalAlpha = alpha * (index >= profile.first && index <= profile.last ? .78 : .38);
+      ctx.fillStyle = '#38b9a9';
+      ctx.fillRect(right-w,top,up,height);
+      ctx.fillStyle = '#5182ed';
+      ctx.fillRect(right-w+up,top,w-up,height);
+      if (!draft) registerRect(object.id,right-w,top,right,top+height);
+    });
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = object.width || 2;
+    ctx.strokeStyle = ctx.fillStyle = object.color || '#eeae64';
+    ctx.font = '11px Segoe UI';
+    ctx.textAlign = 'left';
+    if (object.profileShowLevels !== false) {
+      const reference = new Map();
+      for (const [label, price] of [['POC',profile.poc],['VAH',profile.vah],['VAL',profile.val]]) {
+        reference.set(price,reference.has(price) ? reference.get(price)+'/'+label : label);
+      }
+      for (const [price, label] of reference) {
+        const y = view.y(price);
+        ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(right,y); ctx.stroke();
+        ctx.fillText(`${label} ${chartPrice(price)}`,left+4,y-3);
+        if (!draft) registerSegment(object.id,left,y,right,y);
+      }
+    }
+    ctx.fillText(`量价估算 · ${periodLabel(profile.sourceUnit)}`,Math.max(view.left+4,right-128),view.top+14);
+  }
+  if (selected && !draft) drawSelectionHandles(ctx,object,
+    view.xGlobal(a),view.y(bars[a].close),view.xGlobal(b),view.y(bars[b].close));
+}
+
+function drawRangeMeasurement(ctx, view, object, ax, ay, bx, by, draft) {
+  const dateOnly = object.type === 'dateRange';
+  const start = Math.min(ax,bx), finish = Math.max(ax,bx);
+  const top = dateOnly ? view.top : Math.min(ay,by);
+  const bottom = dateOnly ? view.top + view.plotHeight : Math.max(ay,by);
+  if (object.fill !== false) {
+    ctx.save(); ctx.globalAlpha *= object.backgroundAlpha ?? .12;
+    ctx.fillStyle = object.backgroundColor || object.color;
+    ctx.fillRect(start,top,Math.max(1,finish-start),Math.max(1,bottom-top));
+    ctx.restore();
+  }
+  ctx.strokeRect(start,top,Math.max(1,finish-start),Math.max(1,bottom-top));
+  const center = (top+bottom)/2;
+  ctx.beginPath(); ctx.moveTo(start,center); ctx.lineTo(finish,center);
+  if (!dateOnly) {
+    const middle = (start+finish)/2;
+    ctx.moveTo(middle,top); ctx.lineTo(middle,bottom);
+  }
+  ctx.stroke();
+  if (!draft) {
+    registerSegment(object.id,start,top,start,bottom);
+    registerSegment(object.id,finish,top,finish,bottom);
+    registerSegment(object.id,start,center,finish,center);
+  }
+  if (object.showLabel === false) return;
+  if (finish < view.left || start > view.width - view.right) return;
+  const ranges = window.AplusChartRanges;
+  const readout = ranges.measure(object,bars,activeTimeframeUnit,chartCoordinates.indexForDate,
+    replayIndex+1,Number(chartBoot.priceStep),chartBoot.externalMarket ? 'Z' : '+08:00');
+  const lines = [];
+  const elapsed = [ranges.duration(readout.elapsed),readout.bars == null ? '' : `${readout.bars} 根 K 线`]
+    .filter(Boolean).join(' · ');
+  if (elapsed) lines.push(elapsed);
+  if (!dateOnly) {
+    const signed = value => value > 0 ? '+' : '';
+    const change = `${signed(readout.change)}${chartPrice(readout.change)}`;
+    const pct = readout.percent == null ? '' : `${signed(readout.percent)}${readout.percent.toFixed(2)}%`;
+    lines.push([change,pct,readout.ticks == null ? '' : `${signed(readout.ticks)}${readout.ticks} 跳`].filter(Boolean).join(' · '));
+  }
+  if (object.rangeVolume !== false && readout.volume != null) lines.push(`区间内量 ${formatBarVolume(readout.volume)}`);
+  if (!lines.length) return;
+  ctx.font = '11px Segoe UI'; ctx.textAlign = 'center';
+  const width = Math.max(...lines.map(line=>ctx.measureText(line).width)) + 12;
+  const height = lines.length*15 + 6;
+  const x = clamp((start+finish-width)/2,view.left,Math.max(view.left,view.width-view.right-width));
+  const y = clamp(dateOnly ? center+6 : bottom+4,view.top,Math.max(view.top,view.top+view.plotHeight-height));
+  ctx.fillStyle = '#202631'; ctx.fillRect(x,y,width,height);
+  ctx.fillStyle = object.textColor || '#e3e8ef';
+  lines.forEach((line,index)=>ctx.fillText(line,x+width/2,y+14+index*15));
+  if (!draft) registerRect(object.id,x,y,x+width,y+height);
+}
+
+function drawingVwapBands(object) {
+  if (Array.isArray(object.vwapBands)) return [0,1,2].map(index=>{
+    const value = Number(object.vwapBands[index]);
+    return Number.isFinite(value) && value >= 0 && value <= 100 ? value : 0;
+  });
+  return [object.vwapBand ? Math.min(10,Math.max(.1,Number(object.vwapMultiplier) || 1)) : 0,0,0];
 }
 
 function drawUserObject(ctx, view, object, draft = false) {
@@ -1140,6 +1649,18 @@ function drawUserObject(ctx, view, object, draft = false) {
 
   if (object.type === 'anchoredVwap') {
     drawAnchoredVwap(ctx, view, object, selectedObjectNow && !draft);
+    ctx.restore();
+    return;
+  }
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) {
+    drawVolumeProfile(ctx,view,object,selectedObjectNow,draft);
+    ctx.restore();
+    return;
+  }
+  if (object.type === 'dateRange' || object.type === 'datePriceRange') {
+    drawRangeMeasurement(ctx, view, object, ax, ay, bx, by, draft);
+    const y1 = object.type === 'dateRange' ? view.top + view.plotHeight/2 : ay;
+    if (selectedObjectNow && !draft) drawSelectionHandles(ctx,object,ax,y1,bx,object.type === 'dateRange' ? y1 : by);
     ctx.restore();
     return;
   }
@@ -1482,13 +2003,14 @@ function exitDrawingMode() {
 
 function placeDrawing(point, snapPrice = true) {
   const snapped = snapPrice ? snapDrawingPoint(point) : {index:Math.round(point.index), value:point.value};
-  if (activeDrawingTool === 'anchoredVwap') {
+  const timeOnly = ['anchoredVwap','dateRange','fixedVolumeProfile','anchoredVolumeProfile'].includes(activeDrawingTool);
+  if (timeOnly || activeDrawingTool === 'datePriceRange') {
     const anchor = snapped.index >= 0 && snapped.index <= replayIndex ? bars[snapped.index] : null;
     if (!anchor) {
       showToast('请选择已经加载的 K 线作为锚点');
       return;
     }
-    snapped.value = anchor.close;
+    if (timeOnly) snapped.value = anchor.close;
     snapped.date = anchor.date;
   }
   if (!draftAnchor) {
@@ -1531,6 +2053,7 @@ function placeDrawing(point, snapPrice = true) {
   if (object.type === 'short') object.stop = object.a.value + Math.abs(object.b.value - object.a.value) * .55;
   if (object.type === 'channel') object.c = snapped;
   if (object.type==='anchoredVwap')object.color='#45c8ae';
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) object.color='#eeae64';
   if (object.type==='up')object.color='#089981';
   if (object.type==='down')object.color='#f23645';
   if (['up','down'].includes(object.type))object.fontSize=14;
@@ -1712,19 +2235,20 @@ function updateCrosshair(point) {
   let price = point.value, cursorY = point.y;
   if (!inVolume && magnetEnabled && row && cursorMode === 'cross' && !activeDrawingTool && !gesture) {
     let distance = 6; // CSS pixels, independent of the price scale and screen DPI.
+    const readout = view.heikinClose === undefined ? row : heikinAshiAt(index) || row;
     for (const field of ['open', 'high', 'low', 'close']) {
-      const y = view.y(row[field]);
+      const y = view.y(readout[field]);
       const delta = Math.abs(y - point.y);
       if (delta <= distance) {
         distance = delta;
-        price = row[field];
+        price = readout[field];
         cursorY = y;
       }
     }
   }
   crosshair.style.setProperty('--cy', `${cursorY}px`);
   document.querySelector('#crossPrice').textContent = inVolume
-    ? formatBarVolume(row?.volume) : (view.axisPrice || chartPrice)(price);
+    ? formatBarVolume(row?.volume,row?.volumePartial) : (view.axisPrice || chartPrice)(price);
   document.querySelector('#crossDate').textContent = date;
   crosshair.classList.toggle('show',cursorMode==='cross'||Boolean(activeDrawingTool));
   const indicator=document.querySelector('#cursorIndicator');
@@ -1790,7 +2314,9 @@ function applyZoomSelection(start, end, zoomOut) {
   const heightFraction = clamp(Math.abs(end.y - start.y) / view.plotHeight, .08, 1);
   const toScale = view.toScale || (value => value);
   const desiredCenter = (toScale(start.value) + toScale(end.value)) / 2;
-  const rows=visibleWindow().data;
+  const visible=visibleWindow();
+  const heikinRows = indicatorSettings.chart_type === 'heikinAshi' ? heikinAshiWindow(visible) : null;
+  const rows=heikinRows ? visible.data.concat(heikinRows) : visible.data;
   const priceLow=Math.min(...rows.map(row=>row.low)),priceHigh=Math.max(...rows.map(row=>row.high));
   const padding=Math.max(priceHigh-priceLow,Math.abs(priceHigh)*.02,.01)*.08;
   const bounds = view.logarithmic ? logPriceBounds(priceLow, priceHigh) :
@@ -1806,12 +2332,38 @@ function applyZoomSelection(start, end, zoomOut) {
 
 function moveObjectFromOriginal(object, original, start, point, handle) {
   if (!object || !original) return;
+  if (original.type === 'dateRange') {
+    const delta = Math.round(point.index - start.index);
+    const indexes = ['a','b'].map(key => handle
+      ? Math.round(handle === key ? point.index : original[key].index) : Math.round(original[key].index + delta));
+    if (indexes.some(index => index < 0 || index > replayIndex || !bars[index])) return;
+    for (const [slot,key] of ['a','b'].entries()) {
+      const index = indexes[slot];
+      if (index !== Math.round(original[key].index)) {
+        object[key] = {index,value:bars[index].close,date:bars[index].date};
+      }
+    }
+    return;
+  }
   if (original.type === 'anchoredVwap') {
     const index = handle ? Math.round(point.index)
       : Math.round(original.a.index + point.index - start.index);
     if (index < 0 || index > replayIndex || !bars[index]) return;
     const row = bars[index];
     object.a = object.b = {index,value:row.close,date:row.date};
+    return;
+  }
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(original.type)) {
+    const fixed = original.type === 'fixedVolumeProfile';
+    const previous = fixed ? [original.a,original.b] : [original.a];
+    const delta = Math.round(point.index-start.index);
+    const indices = previous.map((anchor,i) => handle
+      ? Math.round(handle === (i === 0 ? 'a' : 'b') ? point.index : anchor.index)
+      : Math.round(anchor.index+delta));
+    if (indices.some(index => index < 0 || index > replayIndex || !bars[index])) return;
+    const moved = indices.map((index,i) => index === Math.round(previous[i].index) ? previous[i]
+      : {index,value:bars[index].close,date:bars[index].date});
+    [object.a,object.b] = [moved[0],moved[1] || moved[0]];
     return;
   }
   if (handle) {
@@ -2128,6 +2680,9 @@ function openPlotMenu(event) {
     if (!object.locked && !indicatorSettings.lock_drawings) {
       choices.push(['删除绘图', () => { select(); deleteSelectedDrawing(); }]);
     }
+  }
+  if (['baseline','columns','volumeCandles'].includes(indicatorSettings.chart_type)) {
+    choices.push(['图表样式设置', openChartStyleSettings]);
   }
   choices.push(['重置视图', resetChartView]);
   showPlotMenu(event, choices);
@@ -2517,6 +3072,25 @@ function renderToolSpecificSettings(object) {
   if(object.type==='trend'||(object.type==='arrow'&&!object.arrow_marker_version)){renderTrendSettings(object);return;}
   if(object.type==='channel'){renderChannelSettings(object);return;}
   const host=document.querySelector('#toolSpecificSettings');
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) {
+    const rows = Math.min(96,Math.max(8,Math.round(Number(object.profileRows)) || 24));
+    const area = Math.min(100,Math.max(1,Math.round(Number(object.profileArea)) || 70));
+    host.innerHTML = `<div class="tool-setting-stack">${commonLineSettings(object,'参考价位')}
+      <label>价位分箱数 <input type="number" min="8" max="96" step="1" data-profile-number="profileRows" value="${rows}"></label>
+      <label>价值区目标比例（%） <input type="number" min="1" max="100" step="1" data-profile-number="profileArea" value="${area}"></label>
+      <label><input type="checkbox" data-setting="profileShowLevels" ${object.profileShowLevels!==false?'checked':''}>显示 POC、VAH 和 VAL</label>
+      <p class="notice">按 K 线高低区间估算分布，按 K 线涨跌方向分色。</p></div>`;
+    bindDrawingStyle(host,object);
+    host.querySelectorAll('[data-profile-number]').forEach(input=>input.addEventListener('change',()=>{
+      const value = Number(input.value), key = input.dataset.profileNumber;
+      if (!Number.isInteger(value) || value < Number(input.min) || value > Number(input.max)) {
+        input.value = key === 'profileRows' ? rows : area;
+        return;
+      }
+      commitObjectSetting(object,key,value);
+    }));
+    return;
+  }
   const marker=['up','down','text'].includes(object.type)||Boolean(object.arrow_marker_version);
   let extra='';
   if(object.type==='rectangle'||(object.type==='path'&&!object.path_version))extra=`
@@ -2528,9 +3102,15 @@ function renderToolSpecificSettings(object) {
     <div class="setting-row"><span>起点／终点</span>${['startStyle','endStyle'].map(key=>`<select data-setting="${key}" aria-label="${key==='startStyle'?'起点':'终点'}样式">${[['none','普通'],['arrow','箭头']].map(([value,label])=>`<option value="${value}" ${(object[key]||(key==='endStyle'&&object.path_version?'arrow':'none'))===value?'selected':''}>${label}</option>`).join('')}</select>`).join('')}</div>
     <p class="notice">路径 · ${object.points?.length||2} 个转折点，可逐点拖动；双击或 Esc 结束绘制。</p>`;
   if(object.type==='ruler')extra='<label><input type="checkbox" data-setting="showLabel" '+(object.showLabel===false?'':'checked')+'>价格、涨跌幅和K线数</label>';
+  if(['dateRange','datePriceRange'].includes(object.type))extra=`
+    <label><input type="checkbox" data-setting="fill" ${object.fill===false?'':'checked'}>背景</label>
+    <label><input type="checkbox" data-setting="showLabel" ${object.showLabel===false?'':'checked'}>显示测量数据</label>
+    <label><input type="checkbox" data-setting="rangeVolume" ${object.rangeVolume===false?'':'checked'}>显示可核验区间量</label>`;
   if(object.type==='anchoredVwap')extra=`
-    <label><input type="checkbox" data-setting="vwapBand" ${object.vwapBand?'checked':''}>显示成交量加权标准差带</label>
-    <label>倍数 <input type="number" data-vwap-multiplier min=".1" max="10" step=".1" value="${Math.min(10,Math.max(.1,Number(object.vwapMultiplier) || 1))}"></label>`;
+    <label>带宽模式<select data-setting="vwapBandMode"><option value="deviation">成交量加权标准差</option><option value="percentage">百分比</option></select></label>
+    ${drawingVwapBands(object).map((value,index)=>`<label>带宽 ${index+1}
+      <input type="number" data-vwap-band="${index}" min="0" max="100" step="any" value="${value}"></label>`).join('')}
+    <p class="notice">带宽为 0 时隐藏。</p>`;
   if(object.type==='text')extra=`<textarea data-setting="text" aria-label="笔记内容">${escapeChartHtml(object.text||'')}</textarea>`;
   const extensionLabel=()=>object.extendLeft?(object.extendRight?'双向延伸':'向左延伸'):object.extendRight?'向右延伸':'不要扩大';
   const extension=object.type==='rectangle'?`<div class="setting-row"><span>延伸</span><details class="position-stats rectangle-extend"><summary><span data-extension-label>${extensionLabel()}</span><span>⌄</span></summary><div class="stats-menu">
@@ -2539,15 +3119,18 @@ function renderToolSpecificSettings(object) {
     </div></details></div>`:'';
   host.innerHTML=`<div class="tool-setting-stack">${extension}${marker?paletteSettings(object):commonLineSettings(object,object.type==='rectangle'?'边框':'线条')}${extra}</div>`;
   bindDrawingStyle(host,object);
-  host.querySelector('[data-vwap-multiplier]')?.addEventListener('change',event=>{
-    const value = Number(event.target.value);
-    if (!Number.isFinite(value) || value < .1 || value > 10) {
-      event.target.value = object.vwapMultiplier || 1;
-      showToast('标准差倍数须在 0.1 至 10 之间');
+  host.querySelectorAll('[data-vwap-band]').forEach(field=>field.addEventListener('change',()=>{
+    const values = drawingVwapBands(object);
+    const index = Number(field.dataset.vwapBand);
+    const value = Number(field.value);
+    if (!field.value || !field.reportValidity()) {
+      field.value = values[index];
+      showToast('带宽须在 0 至 100 之间');
       return;
     }
-    commitObjectSetting(object,'vwapMultiplier',value);
-  });
+    values[index] = value;
+    commitObjectSetting(object,'vwapBands',values);
+  }));
   refreshFibStylePreviews(object);
   host.querySelectorAll('.rectangle-extend input').forEach(control=>control.addEventListener('change',()=>{
     host.querySelector('[data-extension-label]').textContent=extensionLabel();
@@ -2556,6 +3139,27 @@ function renderToolSpecificSettings(object) {
 
 function renderCoordinateSettings(object) {
   const host = document.querySelector('#coordinateSettings');
+  if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) {
+    const keys = object.type === 'fixedVolumeProfile' ? ['a','b'] : ['a'];
+    host.innerHTML = keys.map((key,i)=>{
+      const point = object[key];
+      const index = point.date ? chartCoordinates.indexForDate(bars,point.date,activeTimeframeUnit) : point.index;
+      return `<label>锚点 ${i+1} K 线序号 <input type="number" min="1" max="${replayIndex+1}"
+        step="1" value="${index >= 0 ? index+1 : ''}" data-profile-anchor="${key}"></label>`;
+    }).join('');
+    host.querySelectorAll('[data-profile-anchor]').forEach(input=>input.addEventListener('change',()=>{
+      const index = Number(input.value) - 1;
+      if (!Number.isInteger(index) || index < 0 || index > replayIndex || !bars[index]) {
+        showToast('请选择已经加载的 K 线作为锚点');
+        return;
+      }
+      rememberObjects();
+      object[input.dataset.profileAnchor] = {index,value:bars[index].close,date:bars[index].date};
+      if (keys.length === 1) object.b = object.a;
+      savePrototypeState();renderWorkspace('overlay');
+    }));
+    return;
+  }
   if (object.type === 'anchoredVwap') {
     const date = object.a.date;
     const index = date ? chartCoordinates.indexForDate(bars,date,activeTimeframeUnit) : object.a.index;
@@ -2576,8 +3180,9 @@ function renderCoordinateSettings(object) {
     ? object.points.map((point,index)=>({key:`point:${index}`,point}))
     : [{key:'a',point:object.a}, ...(!onePointTools.has(object.type)?[{key:'b',point:object.b||object.a}]:[]),
        ...(object.c?[{key:'c',point:object.c}]:[])];
+  const dateOnly = object.type === 'dateRange';
   host.innerHTML = `<div class="coordinate-rows">${points.map(({key,point},index)=>`
-    <div class="coordinate-row"><b>#${index+1}（价格，K线）</b><input type="number" min="0.000001" step="any" data-coordinate-point="${key}" data-coordinate-field="value" value="${drawingPriceInput(point.value)}" aria-label="#${index+1} 价格"><input type="number" step="1" min="${chartCoordinates.bounds(bars,activeTimeframeUnit).min+1}" max="${chartCoordinates.bounds(bars,activeTimeframeUnit).max+1}" data-coordinate-point="${key}" data-coordinate-field="index" value="${Math.round(point.index)+1}" aria-label="#${index+1} K线"></div>`).join('')}
+    <div class="coordinate-row"><b>#${index+1}（${dateOnly?'K线':'价格，K线'}）</b>${dateOnly?'':`<input type="number" min="0.000001" step="any" data-coordinate-point="${key}" data-coordinate-field="value" value="${drawingPriceInput(point.value)}" aria-label="#${index+1} 价格">`}<input type="number" step="1" min="${dateOnly?1:chartCoordinates.bounds(bars,activeTimeframeUnit).min+1}" max="${dateOnly?replayIndex+1:chartCoordinates.bounds(bars,activeTimeframeUnit).max+1}" data-coordinate-point="${key}" data-coordinate-field="index" value="${Math.round(point.index)+1}" aria-label="#${index+1} K线"></div>`).join('')}
     ${['long','short'].includes(object.type)?`<label>止损价格<input id="positionStopPrice" type="number" min="0.000001" step="any" value="${object.stop}"></label>`:''}</div>`;
   host.querySelector('#positionStopPrice')?.addEventListener('change',event=>{
     const value=Number(event.target.value);if(!Number.isFinite(value)||value<=0){showToast('止损价格必须为正数');return;}
@@ -2587,6 +3192,10 @@ function renderCoordinateSettings(object) {
     const value=Number(control.value);
     const limits=chartCoordinates.bounds(bars,activeTimeframeUnit);
     const isIndex=control.dataset.coordinateField==='index';
+    if (dateOnly && (!Number.isInteger(value) || value < 1 || value > replayIndex+1 || !bars[value-1])) {
+      showToast('请选择已经加载的 K 线作为锚点');
+      return;
+    }
     if(!Number.isFinite(value)||(isIndex?(!Number.isInteger(value)||value-1<limits.min||value-1>limits.max):value<=0)){
       showToast('请输入有效的价格或K线序号');return;
     }
@@ -2597,7 +3206,10 @@ function renderCoordinateSettings(object) {
     }
     rememberObjects();
     point[control.dataset.coordinateField] = control.dataset.coordinateField === 'index' ? value-1 : value;
-    if (control.dataset.coordinateField === 'index') delete point.date;
+    if (dateOnly) {
+      point.value = bars[value-1].close;
+      point.date = bars[value-1].date;
+    } else if (isIndex) delete point.date;
     if(object.type==='path'){object.a=object.points[0];object.b=object.points.at(-1);}
     savePrototypeState(); renderWorkspace('overlay');
   }));
@@ -3267,7 +3879,7 @@ function removeChartObjects(scope) {
   rememberObjects();
   if(scope!=='indicators')userObjects=userObjects.filter(object=>!indicatorSettings.remove_locked&&
     (object.locked||indicatorSettings.lock_drawings));
-  if(scope!=='drawings'){indicatorSettings.ema=false;indicatorSettings.volume=false;}
+  if(scope!=='drawings'){indicatorSettings.ema=false;indicatorSettings.volume=false;indicatorSettings.auto_vwap=null;}
   selectedId=null;document.querySelector('#selectedObject').classList.remove('visible');
   document.querySelector('#removeModal').classList.remove('show');
   savePrototypeState();updateObjectTree();renderWorkspace();
@@ -3562,11 +4174,17 @@ document.querySelectorAll('.panel-tabs button[data-panel]').forEach(button => bu
 }));
 
 function restoreIndicatorSettings(snapshot) {
+  const oldChartType = indicatorSettings.chart_type;
   Object.keys(indicatorSettings).filter(key=>!(key in snapshot)).forEach(key=>delete indicatorSettings[key]);
   Object.assign(indicatorSettings,snapshot);
   if(typeof setChartCursor==='function'){
     indicatorSettings.cursor_mode=preferredChartCursor();
     setChartCursor(indicatorSettings.cursor_mode,false);
+  }
+  if (oldChartType !== indicatorSettings.chart_type && typeof syncChartTypeButtons === 'function') {
+    syncChartTypeButtons();
+    const row = bars[Math.min(replayIndex,bars.length-1)];
+    if (row) updateReadout(row);
   }
 }
 

@@ -28,6 +28,8 @@
     <symbol id="i-channel" viewBox="0 0 28 28"><path d="M3 20 21 3M7 25 25 8"/><circle cx="3" cy="20" r="1.5"/><circle cx="21" cy="3" r="1.5"/><circle cx="7" cy="25" r="1.5"/><circle cx="25" cy="8" r="1.5"/></symbol>
     <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 10h.01M16 10h.01M8 14c2 3 6 3 8 0"/></symbol>
     <symbol id="i-ruler" viewBox="0 0 24 24"><path d="m5 19-2-2L17 3l4 4L7 21l-2-2Z"/><path d="m13 7 2 2m-5 1 2 2m-5 1 2 2"/></symbol>
+    <symbol id="i-date-range" viewBox="0 0 24 24"><path d="M4 5v14m16-14v14M4 12h16m-13-3-3 3 3 3m10-6 3 3-3 3"/></symbol>
+    <symbol id="i-date-price-range" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 19 20 5m-5 0h5v5"/></symbol>
     <symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M10 7v6M7 10h6"/></symbol>
     <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6"/></symbol>
     <symbol id="i-magnet" viewBox="0 0 24 24"><path d="M5 4v9a7 7 0 0 0 14 0V4h-5v9a2 2 0 0 1-4 0V4H5Z"/><path d="M5 8h5m4 0h5"/></symbol>
@@ -97,7 +99,11 @@
         <button class="tool" data-tool="smile" title="图标"><svg><use href="#i-smile"/></svg></button>
         <span class="tool-divider"></span>
         <button class="tool" data-tool="ruler" title="测量"><svg><use href="#i-ruler"/></svg></button>
+        <button class="tool" data-tool="dateRange" title="日期范围" aria-label="日期范围"><svg><use href="#i-date-range"/></svg></button>
+        <button class="tool" data-tool="datePriceRange" title="日期和价格范围" aria-label="日期和价格范围"><svg><use href="#i-date-price-range"/></svg></button>
         <button class="tool" data-tool="anchoredVwap" title="锚定 VWAP" aria-label="锚定 VWAP">VW</button>
+        <button class="tool" data-tool="fixedVolumeProfile" title="固定范围成交量分布图" aria-label="固定范围成交量分布图">FR</button>
+        <button class="tool" data-tool="anchoredVolumeProfile" title="锚定成交量分布图" aria-label="锚定成交量分布图">AVP</button>
         <button class="tool" data-tool="zoom" title="放大"><svg><use href="#i-zoom"/></svg></button>
         <button class="tool" id="zoomOut" data-tool="zoomOut" title="缩小"><svg><use href="#i-zoom-out"/></svg></button>
         <button class="tool magnet on" data-tool="magnet" aria-pressed="true" title="磁铁模式：吸附最近K线的OHLC"><svg><use href="#i-magnet"/></svg></button>
@@ -112,7 +118,7 @@
         <div class="instrument-row">
           <div class="instrument-title"><span class="exchange-dot">深</span><b>升达林业 · 1天 · SZSE</b></div>
           <span class="status-dot"></span><span class="session">D</span>
-          <div class="ohlc"><span id="readoutDate"></span> 开=<b id="openValue">4.99</b>&nbsp; 高=<b id="highValue">5.19</b>&nbsp; 低=<b id="lowValue">4.88</b>&nbsp; 收=<b id="closeValue">5.01</b>&nbsp; <b class="positive">+0.12 (+2.45%)</b></div>
+          <div class="ohlc"><span id="readoutDate"></span> <span id="heikinReadout" hidden>平均K线&nbsp;</span><span id="readoutOpen">开=<b id="openValue">4.99</b>&nbsp; </span>高=<b id="highValue">5.19</b>&nbsp; 低=<b id="lowValue">4.88</b>&nbsp; <span id="readoutClose">收=<b id="closeValue">5.01</b>&nbsp; <b class="positive">+0.12 (+2.45%)</b></span><span id="volumeCandleData" hidden> · 可见区间有成交量缺值</span></div>
           <button class="replay-mode-badge" id="replayModeBadge">回放模式</button>
           <div class="currency">CNY⌄</div>
         </div>
@@ -155,6 +161,7 @@
             <button id="quickDelete" title="删除所选图形"><svg><use href="#i-trash"/></svg></button>
           </div>
           <div id="volumeLegend" hidden></div>
+          <div id="autoVwapLegend" hidden></div>
           <div class="price-scale-controls"><span id="relativePriceUnavailable" hidden>缺少有效基准价，显示线性价格</span><button id="logPriceScale" type="button" aria-pressed="false" title="对数价格轴（Alt+L）" aria-label="对数价格轴">log</button></div>
           <div class="chart-crosshair" id="crosshair"><span class="cross-x"></span><span class="cross-y"></span><em id="crossPrice">4.86</em><small id="crossDate">2026-09-30</small></div>
           <div class="zoom-selection" id="zoomSelection"></div>
@@ -277,6 +284,35 @@
       <footer><button class="secondary close-modal">取消</button><button class="primary" id="saveEmaSettings">确认</button></footer>
     </section>
 
+    <section class="modal" id="autoVwapModal">
+      <header><b>自动锚定 VWAP</b><button class="close-modal" aria-label="关闭自动锚定 VWAP 设置">×</button></header>
+      <div class="modal-body">
+        <label><input type="checkbox" id="autoVwapEnabled">显示自动锚定 VWAP</label>
+        <div class="field-row">
+          <label>锚定方式<select id="autoVwapAnchor">
+            <option value="auto">自动</option><option value="session">交易日</option>
+            <option value="week">周</option><option value="month">月</option><option value="quarter">季</option>
+            <option value="year">年</option><option value="decade">十年</option><option value="century">百年</option>
+            <option value="highestHigh">区间最高价</option><option value="lowestLow">区间最低价</option><option value="highestVolume">区间最高成交量</option>
+          </select></label>
+          <label>回看根数<input type="number" id="autoVwapLength" min="1" max="8000" step="1"></label>
+        </div>
+        <div class="field-row">
+          <label>价格来源<select id="autoVwapSource"><option value="hlc3">高低收均值</option><option value="hl2">高低均值</option><option value="ohlc4">开高低收均值</option><option value="close">收盘价</option></select></label>
+          <label>位移（根）<input type="number" id="autoVwapOffset" min="-500" max="500" step="1"></label>
+        </div>
+        <label>带宽模式<select id="autoVwapBandMode"><option value="deviation">成交量加权标准差</option><option value="percentage">百分比</option></select></label>
+        <div class="field-row">
+          <label>带宽 1<input type="number" data-auto-vwap-band min="0" max="100" step="any"></label>
+          <label>带宽 2<input type="number" data-auto-vwap-band min="0" max="100" step="any"></label>
+          <label>带宽 3<input type="number" data-auto-vwap-band min="0" max="100" step="any"></label>
+        </div>
+        <p class="notice">带宽为 0 隐藏该组。最高价、最低价和最高成交量使用指定回看范围。</p>
+        <div class="field-row"><label>颜色<input type="color" id="autoVwapColor"></label><label>线宽<input type="number" id="autoVwapWidth" min="1" max="8" step="1"></label></div>
+      </div>
+      <footer><button class="secondary close-modal">取消</button><button class="primary" id="saveAutoVwap">确认</button></footer>
+    </section>
+
     <section class="modal" id="chartLayoutModal"><header><b>图表布局</b><button class="close-modal">×</button></header><div class="modal-body layout-choices"><button data-chart-layout="1">单图</button><button data-chart-layout="4">4 图</button><button data-chart-layout="6">6 图</button><button data-chart-layout="9">9 图</button><p id="layoutAvailability"></p></div></section>
 
     <section class="modal object-modal" id="objectModal">
@@ -351,6 +387,8 @@
   <script src="historical-bars-v2.js"></script>
   <script src="prototype.js?v=20261021-1"></script>
   <script src="chart-coordinates.js"></script>
+  <script src="chart-range.js"></script>
+  <script src="chart-volume-profile.js"></script>
   <script src="chart-indicators.js"></script>
   <script src="chart-position.js"></script>
   <script src="drawing-settings.js?v=20261019-1"></script>

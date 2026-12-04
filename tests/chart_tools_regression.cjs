@@ -276,11 +276,36 @@ assert.equal(context.anchoredVwapPoints(vwapBars,-1,5).length,0);
 assert.equal(context.anchoredVwapPoints([{high:16,low:4,close:7,volume:1}],0,1)[0].value,9);
 const renderedVwap = [];
 const anchoredContext = vm.createContext({bars:vwapBars, replayIndex:1, registerRect(){}, registerSegment(){}});
-vm.runInContext(['anchoredVwapPoints','drawAnchoredVwap'].map(extract).join('\n'),anchoredContext);
+vm.runInContext(['anchoredVwapPoints','drawAnchoredVwap','drawVwapLines','drawingVwapBands','autoVwapOptions',
+  'autoVwapAnchor'].map(extract).join('\n'),anchoredContext);
 anchoredContext.drawAnchoredVwap({
   beginPath(){}, stroke(){}, moveTo(x,y){renderedVwap.push([x,y]);}, lineTo(x,y){renderedVwap.push([x,y]);},
 },{begin:0,end:5,xGlobal:i=>i,y:value=>value},{id:'avwap',a:{index:0}},false);
 assert.deepEqual(renderedVwap,[[0,10],[1,19]],'blind replay hides every sample after the exposed candle');
+const calendarBars=[
+  {date:'2026-10-30',high:100,low:4,volume:7},
+  {date:'2026-11-02',high:20,low:3,volume:9},
+  {date:'2026-11-03',high:35,low:8,volume:1},
+  {date:'2026-11-04',high:50,low:2,volume:20},
+];
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'auto'},'daily'),1);
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars.slice(1),1,{anchor:'month'},'daily'),-1,
+  'require evidence for the actual start of a truncated period');
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'highestHigh',length:2},'daily'),2);
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'lowestLow',length:2},'daily'),1);
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'highestVolume',length:2},'daily'),1);
+assert.equal(anchoredContext.autoVwapAnchor(calendarBars,2,{anchor:'highestVolume',length:4},'daily'),-1);
+const oneSession = [{date:'2026-11-03 09:35'},{date:'2026-11-03 09:40'},{date:'2026-11-03 13:05'}];
+assert.equal(anchoredContext.autoVwapAnchor(oneSession,2,{anchor:'auto'},'m5'),0);
+assert.equal(anchoredContext.autoVwapAnchor(oneSession.slice(1),1,{anchor:'session'},'m5'),-1);
+const sourceBar={open:12,high:13,low:8,close:9,volume:1};
+assert.equal(anchoredContext.anchoredVwapPoints([sourceBar],0,1,'close')[0].value,9);
+assert.equal(anchoredContext.anchoredVwapPoints([sourceBar],0,1,'ohlc4')[0].value,10.5);
+assert.deepEqual(Array.from(anchoredContext.drawingVwapBands({vwapBand:true,vwapMultiplier:1.5})),[1.5,0,0]);
+const custom = anchoredContext.autoVwapOptions({anchor:'year',enabled:false,offset:-4,bands:[.5,2,3]});
+assert.equal(custom.enabled,false);
+assert.deepEqual(Array.from(custom.bands),[.5,2,3]);
+assert.equal(custom.offset,-4);
 assert.ok(Math.abs(context.fibLevelPrice({a:{value:16},b:{value:81},fibLog:true,fibReverse:true},
   {value:.25}) - 54) < 1e-9);
 const extensionAnchors={a:{value:10}, b:{value:15}, c:{value:12}, fibExtension:true};
@@ -1035,4 +1060,137 @@ closeSaveContext.savePrototypeState(true);assert.equal(colorFlushes,1);
 // The snapshot consumed by Python below is the same edited object shape the page saves.
 if(process.env.APLUS_QUICKBAR_SNAPSHOT)fs.writeFileSync(process.env.APLUS_QUICKBAR_SNAPSHOT,
   JSON.stringify([quickFib,quickChannel,translucent,...quickEditedObjects]));
+const barsStyleView = {begin:0,candleWidth:10,xGlobal:index=>index*10+10,y:price=>100-price,
+  rows:[{open:40,high:45,low:39,close:43},{open:44,high:45,low:37,close:38}]};
+vm.runInContext(extract('drawPriceBars'),context);
+paths=[];
+context.drawPriceBars(ctx,barsStyleView,true);
+assert.deepEqual(paths[0].points,[[10,55],[10,61],[6.2,60],[10,60],[10,57],[13.8,57]]);
+paths=[];
+context.drawPriceBars(ctx,barsStyleView,false);
+assert.deepEqual(paths[0].points,[[10,55],[10,61],[10,57],[13.8,57]]);
+paths=[];
+context.drawCloseSeries(ctx,barsStyleView,'stepLine');
+assert.deepEqual(paths[0].points,[[10,57],[15,57],[15,62],[20,62]]);
+
+const sourceCandles = [
+  {open:10,high:14,low:9,close:13},
+  {open:20,high:22,low:19,close:21},
+  {open:9000,high:11000,low:8500,close:10000}
+];
+const heikinContext = vm.createContext({bars:sourceCandles,replayIndex:1,
+  indicatorSettings:{chart_type:'heikinAshi'},heikinAshiSource:null,heikinAshiCache:[]});
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../docs/prototypes/tv-workspace/chart-indicators.js'),'utf8'),heikinContext);
+vm.runInContext(['heikinAshiAt','heikinAshiWindow'].map(extract).join('\n'),heikinContext);
+assert.deepEqual({...heikinContext.heikinAshiAt(0)},{open:11.5,high:14,low:9,close:11.5});
+assert.deepEqual({...heikinContext.heikinAshiAt(1)},{open:11.5,high:22,low:11.5,close:20.5});
+assert.equal(heikinContext.heikinAshiAt(2),null,'blind replay cannot expose a future synthetic candle');
+assert.equal(heikinContext.heikinAshiWindow({begin:1,end:2})[0].open,11.5,
+  'viewport panning must not change the recursive seed');
+sourceCandles.splice(0,sourceCandles.length,...sourceCandles.map(row=>({...row})));
+sourceCandles[0].close = 11;
+assert.equal(heikinContext.heikinAshiAt(1).open,10.75,'replace live history without retaining synthetic OHLC');
+assert.equal(sourceCandles[1].open,20);
+
+const hollowRows = [
+  {close:10},
+  {open:9,high:13,low:8,close:12},
+  {open:16,high:17,low:12,close:14},
+  {open:10,high:14,low:9,close:11},
+  {open:12,high:13,low:7,close:8}
+];
+const bodyMarks = [], markerCenters = [], areaFills = [];
+const styleCtx = {
+  save(){},restore(){},beginPath(){},closePath(){},moveTo(){},lineTo(){},stroke(){},
+  fill(){areaFills.push(this.fillStyle);},
+  fillRect(x,y,width,height){bodyMarks.push({fill:true,color:this.fillStyle,x,y,width,height});},
+  strokeRect(x,y,width,height){bodyMarks.push({fill:false,color:this.strokeStyle,x,y,width,height});},
+  arc(x,y){markerCenters.push([x,y]);}
+};
+const newStyles = vm.createContext({bars:hollowRows,chartPrice:String});
+vm.runInContext(['drawHollowCandles','drawHighLowChart','drawHlcArea','drawCloseSeries'].map(extract).join('\n'),newStyles);
+const hollowView = {rows:hollowRows.slice(1),begin:1,candleWidth:10,xGlobal:index=>index * 10,y:value=>100-value};
+newStyles.drawHollowCandles(styleCtx,hollowView);
+assert.deepEqual(bodyMarks.map(mark=>[mark.fill,mark.color]),[
+  [false,'#f5f5f5'],[true,'#f5f5f5'],[false,'#2962ff'],[true,'#2962ff']
+]);
+bodyMarks.length = 0;
+newStyles.drawHighLowChart(styleCtx,{...hollowView,y:value=>value});
+assert.deepEqual(bodyMarks.map(mark=>[mark.y,mark.height]),[[8,5],[12,5],[9,5],[7,6]],
+  'full high-low range must also render on an inverted axis');
+const edgeLabels = [];
+const labelCtx = {...styleCtx, measureText:()=>({width:14}),
+  fillText:(label,x,y)=>edgeLabels.push([label,y])};
+for (const reverse of [false,true]) {
+  edgeLabels.length=0;
+  newStyles.drawHighLowChart(labelCtx,{...hollowView,rows:[{high:20,low:10}],top:42,
+    plotHeight:482,candleWidth:37.7,y:value=>(value===20)===reverse?521.92:44.08});
+  assert.deepEqual(edgeLabels,reverse?[['10',42],['20',511]]:[['20',42],['10',511]]);
+}
+newStyles.drawCloseSeries(styleCtx,hollowView,'markedLine');
+assert.deepEqual(markerCenters,[[10,88],[20,86],[30,89],[40,92]]);
+areaFills.length = 0;
+newStyles.drawHlcArea(styleCtx,hollowView);
+assert.deepEqual(areaFills,['rgba(82,182,167,.25)','rgba(74,115,217,.25)']);
+
+const clippingBands = [];
+styleCtx.rect = (...args)=>clippingBands.push(args);
+styleCtx.clip = ()=>{};
+styleCtx.setLineDash = ()=>{};
+Object.assign(newStyles,{
+  indicatorSettings:{baseline_level:25,baseline_source:'high',column_source:'close'},
+  clamp:(value,low,high)=>Math.min(high,Math.max(low,value)),
+  AplusChartIndicators:context.AplusChartIndicators
+});
+vm.runInContext(['drawBaselineChart','drawPriceColumns','volumeCandleWidths'].map(extract).join('\n'),newStyles);
+const classicView = {...hollowView,low:5,high:25,top:75,plotHeight:20,left:1,plotWidth:80};
+newStyles.drawBaselineChart(styleCtx,classicView);
+assert.deepEqual(clippingBands,[[1,75,80,15],[1,90,80,5]]);
+bodyMarks.length = 0;
+newStyles.drawPriceColumns(styleCtx,classicView);
+assert.deepEqual(bodyMarks.map(mark=>[mark.y,mark.height]),[[88,7],[86,9],[89,6],[92,3]]);
+assert.deepEqual(Array.from(newStyles.volumeCandleWidths([
+  {volume:10},{volume:20},{volume:0},{volume:null}
+],10)),[4.5,9,1,null]);
+vm.runInContext(extract('renderWorkspace'),context);
+context.canvas.getContext = ()=>ctx;
+context.volumeCandleWidths = newStyles.volumeCandleWidths;
+context.chartBoot = {production:true};
+context.indicatorSettings.chart_type = 'volumeCandles';
+for (const unit of ['weekly','monthly']) {
+  const indicators = context.AplusChartIndicators;
+  const grouped = indicators.aggregate([
+    {date:'2026-11-02',volume:null}, {date:'2026-11-03',volume:NaN}, {date:'2026-12-01',volume:100},
+  ],unit);
+  assert.deepEqual(Array.from(newStyles.volumeCandleWidths(grouped,10)),[null,9]);
+
+  const daily = [
+    {date:'2026-11-02',volume:40}, {date:'2026-11-03',volume:null}, {date:'2026-12-01',volume:100},
+  ].map(row=>({open:10,high:12,low:9,close:11,...row}));
+  const full = indicators.aggregate(daily,unit);
+  const series = {daily,[unit]:full};
+  const before = indicators.replayFrame(series,unit,'2026-11-02');
+  const after = indicators.replayFrame(series,unit,'2026-11-03');
+  assert.equal(before.rows[0].volumePartial,undefined,'a future missing day must not affect the visible bar');
+  assert.equal(after.rows[0].volumePartial,true);
+  assert.equal(after.rows[0].volume,40);
+  assert.equal(full[0].volumePartial,true);
+  assert.equal(indicators.aggregate([{...daily[0],volume:null},{...daily[1],volume:40}],unit)[0].volumePartial,true);
+  assert.deepEqual(Array.from(newStyles.volumeCandleWidths(full,10)),[null,9]);
+  assert.deepEqual(Array.from(newStyles.volumeCandleWidths([{volume:200,volumePartial:true},full[1]],10)),[null,9],
+    'an incomplete sum must not normalize the widths of known volumes');
+
+  context.activeTimeframeUnit = unit;
+  context.viewCount = 2;
+  context.viewOffset = 0;
+  for (const [frame, replaying, expectedWarning] of [
+    [{rows:full,index:1},false,true], [before,true,false], [after,true,true],
+  ]) {
+    context.bars = frame.rows;
+    context.replayIndex = frame.index;
+    context.replayActive = replaying;
+    vm.runInContext('renderWorkspace()',context);
+    assert.equal(element('#volumeCandleData').hidden,!expectedWarning,`${unit} volume warning`);
+  }
+}
 console.log(JSON.stringify({ok:true}));

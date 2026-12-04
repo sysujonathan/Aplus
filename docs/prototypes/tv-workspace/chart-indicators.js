@@ -59,8 +59,13 @@
       const key=periodKey(row.date,unit);
       const date=unit==='monthly'?new Date(Date.UTC(Number(key.slice(0,4)),Number(key.slice(5,7)),0)).toISOString().slice(0,10):key;
       const old=groups.get(key);
-      if(!old)groups.set(key,{...row,date});
-      else {old.high=Math.max(old.high,row.high);old.low=Math.min(old.low,row.low);old.close=row.close;old.volume+=row.volume;}
+      const volume=Number.isFinite(row.volume)&&row.volume>=0?row.volume:null;
+      if(!old)groups.set(key,{...row,date,volume});
+      else {
+        old.high=Math.max(old.high,row.high);old.low=Math.min(old.low,row.low);old.close=row.close;
+        if(row.volumePartial || (old.volume===null)!==(volume===null))old.volumePartial=true;
+        if(volume!==null)old.volume=(old.volume??0)+volume;
+      }
     });return [...groups.values()];
   }
   function mergeTimeframe(values, calculationRows, chartRows, calculationUnit, chartUnit, closeDates, cutoff, wait) {
@@ -113,5 +118,10 @@
     daily.forEach(row => ends.set(periodKey(row.date, unit), row.date));
     return [...ends.values()].find(date => date > cutoff) || null;
   }
-  root.AplusChartIndicators = {source, average, smooth, aggregate, mergeTimeframe, replayFrame, nextReplayDate};
+  function heikinAshiRow(row, previous) {
+    const close = (row.open + row.high + row.low + row.close) / 4;
+    const open = previous ? (previous.open + previous.close) / 2 : (row.open + row.close) / 2;
+    return {open, high:Math.max(row.high,open,close), low:Math.min(row.low,open,close), close};
+  }
+  root.AplusChartIndicators = {source, average, smooth, aggregate, mergeTimeframe, replayFrame, nextReplayDate, heikinAshiRow};
 })(globalThis);

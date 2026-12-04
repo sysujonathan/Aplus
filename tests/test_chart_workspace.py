@@ -26,6 +26,26 @@ def bars(dates=None, closes=None):
                          'volume':[1000]*len(dates)})
 
 
+@pytest.mark.parametrize('kind', ['dateRange', 'datePriceRange'])
+def test_range_measurement_preserves_both_anchors_on_period_switch(tmp_path, kind):
+    from gui.chart_workspace import DRAWING_LABELS, _range_readout
+
+    store = Store(tmp_path)
+    frame = bars()
+    boot = workspace_boot(store, dict(frame=frame, code='sz.000001', timeframe='daily',
+        record={'source':'test', 'adjustment':'前复权'}))
+    bridge = ChartBridge(store, boot)
+    obj = dict(id='range', type=kind, a=dict(index=0, value=10), b=dict(index=5, value=11))
+    bridge.save_state(dict(objects=[obj], timeframe='daily'))
+    saved = store.chart_document(boot['identity'])['drawings'][0]
+    assert saved['points'] == [[frame.date.iloc[0], 10.], [frame.date.iloc[5], 11.]]
+    assert kind in DRAWING_LABELS
+    assert _range_readout(saved) == ('7天' if kind == 'dateRange' else '7天 · +1.000 (+10.00%)')
+    projected = drawing_to_frontend(saved, list(pd.to_datetime(['2026-01-09','2026-01-16'])), 'weekly')
+    bridge.save_state(dict(objects=[projected], timeframe='weekly'))
+    assert store.chart_document(boot['identity'])['drawings'][0]['points'] == saved['points']
+
+
 def test_drawing_undo_never_rewinds_alert_cursor():
     frame = bars(closes=[9, 9.5])
     value = document()
@@ -276,6 +296,29 @@ def test_custom_chart_style_can_hide_volume_and_reports_ema_coordinates():
     info = image.info['replay_view']
     assert len(info['ema_values']) == min(120,len(frame))
     assert info['price_bounds'][0] < min(frame.low) and info['price_bounds'][1] > max(frame.high)
+
+
+@pytest.mark.parametrize('unit', ['weekly', 'monthly'])
+@pytest.mark.parametrize('first_period, known_sum', [
+    ([float('nan'), float('nan')], None),
+    ([float('nan'), 40.], 40.),
+    ([0., float('nan')], 0.),
+])
+def test_chart_boot_retains_missing_volume_in_calendar_bars(tmp_path, unit, first_period, known_sum):
+    import math
+    frame = bars(['2026-11-02', '2026-11-03', '2026-12-01'], [10., 11., 12.]).assign(
+        volume=[*first_period, 100.])
+    boot = workspace_boot(Store(tmp_path), dict(frame=frame, code='sz.000001', timeframe='daily',
+        record={'source':'tickflow','adjustment':'前复权'}))
+    first, second = boot['series'][unit]
+    if known_sum is None:
+        assert math.isnan(first['volume'])
+    else:
+        assert first['volume'] == known_sum
+    assert first.get('volumePartial', False) == (known_sum is not None)
+    assert (first['open'], first['close']) == (frame.iloc[0].open, frame.iloc[1].close)
+    assert second['volume'] == 100.
+    assert 'volumePartial' not in second
 
 
 def test_weekly_and_monthly_views_are_derived_only_from_real_daily_bars():
@@ -555,6 +598,29 @@ def test_anchored_vwap_alert_follows_weighted_curve_and_waits_for_volume(tmp_pat
     assert not event and '成交量' in waiting['status']
     waiting, event = evaluate_alert(alert, frame.iloc[1:], now=now)
     assert not event and '锚点' in waiting['status']
+
+
+@pytest.mark.parametrize(('kind', 'point_count'), [
+    ('fixedVolumeProfile', 2),
+    ('anchoredVolumeProfile', 1),
+])
+def test_volume_profile_drawing_round_trips_anchors_and_settings(tmp_path, kind, point_count):
+    store = Store(tmp_path)
+    frame = bars(closes=[10, 11])
+    context = dict(frame=frame, code='sz.000001', timeframe='daily', context_kind='watch',
+                   record={'source': 'baostock', 'adjustment': '前复权'})
+    boot = workspace_boot(store, context)
+    drawing = dict(id='profile', type=kind, a=dict(index=0, value=10), priceBasis='前复权',
+                   profileRows=32, profileArea=75)
+    if point_count == 2:
+        drawing['b'] = dict(index=1, value=11)
+    ChartBridge(store, boot).save_state(dict(objects=[drawing], timeframe='daily'))
+
+    saved = store.chart_document(boot['identity'])['drawings'][0]
+    assert saved['points'] == list(map(list, zip(frame.date[:point_count], [10, 11])))
+    restored = workspace_boot(store, context)['drawings'][0]
+    assert restored['type'] == kind
+    assert (restored['profileRows'], restored['profileArea']) == (32, 75)
 
 
 @pytest.mark.parametrize('timeframe', ['weekly', 'monthly'])

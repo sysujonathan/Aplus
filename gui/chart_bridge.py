@@ -58,12 +58,16 @@ def _bars(frame):
     missing = [key for key in required if key not in frame]
     if missing:
         raise ValueError("图表行情缺少字段：" + "、".join(missing))
+    columns = (*required, "volume_partial") if "volume_partial" in frame else required
     rows = []
-    for row in frame.loc[:, required].itertuples(index=False):
-        rows.append({
+    for row in frame.loc[:, columns].itertuples(index=False):
+        candle = {
             "date": str(row.date), "open": float(row.open), "high": float(row.high),
             "low": float(row.low), "close": float(row.close), "volume": float(row.volume),
-        })
+        }
+        if getattr(row, "volume_partial", False):
+            candle["volumePartial"] = True
+        rows.append(candle)
     if not rows:
         raise ValueError("图表没有可显示的真实行情")
     return rows
@@ -84,10 +88,16 @@ def _alert_expiry(value):
 def _resample(frame, rule):
     value = frame.loc[:, ("date", "open", "high", "low", "close", "volume")].copy()
     value.index = pd.to_datetime(value.pop("date"))
-    output = value.resample(rule).agg(
+    value["volume"] = value["volume"].where(value["volume"].ge(0) & value["volume"].lt(float("inf")))
+    grouped = value.resample(rule)
+    output = grouped.agg(
         open=("open", "first"), high=("high", "max"), low=("low", "min"),
-        close=("close", "last"), volume=("volume", "sum"),
-    ).dropna().reset_index()
+        close=("close", "last"),
+    )
+    output["volume"] = grouped.volume.sum(min_count=1)
+    known = grouped.volume.count()
+    output["volume_partial"] = known.gt(0) & known.lt(grouped.size())
+    output = output.dropna(subset=["open", "high", "low", "close"]).reset_index()
     output["date"] = output["date"].dt.strftime("%Y-%m-%d")
     return output
 
@@ -230,7 +240,7 @@ def drawing_from_frontend(value, rows):
         if not value.get("c"):
             raise ValueError("趋势型斐波那契扩展需要第三个锚点")
         points = [a, b, _store_point(value["c"], rows)]
-    elif kind in ("ray", "horizontal", "vertical", "up", "down", "text", "anchoredVwap"):
+    elif kind in ("ray", "horizontal", "vertical", "up", "down", "text", "anchoredVwap", "anchoredVolumeProfile"):
         points = [a]
     else:
         points = [a, b]
