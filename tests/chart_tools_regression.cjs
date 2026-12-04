@@ -1038,4 +1038,23 @@ assert.deepEqual(paths[0].points,[[10,55],[10,61],[10,57],[13.8,57]]);
 paths=[];
 context.drawCloseSeries(ctx,barsStyleView,'stepLine');
 assert.deepEqual(paths[0].points,[[10,57],[15,57],[15,62],[20,62]]);
+
+const sourceCandles = [
+  {open:10,high:14,low:9,close:13},
+  {open:20,high:22,low:19,close:21},
+  {open:9000,high:11000,low:8500,close:10000}
+];
+const heikinContext = vm.createContext({bars:sourceCandles,replayIndex:1,
+  indicatorSettings:{chart_type:'heikinAshi'},heikinAshiSource:null,heikinAshiCache:[]});
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../docs/prototypes/tv-workspace/chart-indicators.js'),'utf8'),heikinContext);
+vm.runInContext(['heikinAshiAt','heikinAshiWindow'].map(extract).join('\n'),heikinContext);
+assert.deepEqual({...heikinContext.heikinAshiAt(0)},{open:11.5,high:14,low:9,close:11.5});
+assert.deepEqual({...heikinContext.heikinAshiAt(1)},{open:11.5,high:22,low:11.5,close:20.5});
+assert.equal(heikinContext.heikinAshiAt(2),null,'blind replay cannot expose a future synthetic candle');
+assert.equal(heikinContext.heikinAshiWindow({begin:1,end:2})[0].open,11.5,
+  'viewport panning must not change the recursive seed');
+sourceCandles.splice(0,sourceCandles.length,...sourceCandles.map(row=>({...row})));
+sourceCandles[0].close = 11;
+assert.equal(heikinContext.heikinAshiAt(1).open,10.75,'replace live history without retaining synthetic OHLC');
+assert.equal(sourceCandles[1].open,20);
 console.log(JSON.stringify({ok:true}));

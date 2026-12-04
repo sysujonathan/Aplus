@@ -20,6 +20,8 @@ let panAnimation = null;
 let panInertiaEnabled = true;
 try { panInertiaEnabled = localStorage.getItem(tvStateKey+'-pan-inertia') !== 'off'; } catch (_) {}
 let activeTimeframeUnit = 'daily';
+let heikinAshiSource;
+const heikinAshiCache = [];
 const focusDate = chartBoot.evidence?.bo_date || '2026-06-22';
 const focusStartIndex = Math.max(0, bars.findIndex(row => row.date === focusDate));
 const focusIndex = index => {
@@ -285,6 +287,24 @@ function visibleWindow() {
   const begin = Math.max(0, Math.round(maxEnd - viewCount - viewOffset));
   const end = Math.min(maxEnd, begin + viewCount + RIGHT_MARGIN_BARS);
   return { begin, end, data: bars.slice(begin, end) };
+}
+
+function heikinAshiAt(index) {
+  if (indicatorSettings.chart_type !== 'heikinAshi' || index < 0 || index > replayIndex || !bars[index]) return null;
+  // The feed replaces every row object on a period switch, backfill or refresh.
+  if (heikinAshiSource !== bars[0]) {
+    heikinAshiSource = bars[0];
+    heikinAshiCache.length = 0;
+  }
+  for (let i = heikinAshiCache.length; i <= index; i++) {
+    heikinAshiCache.push(AplusChartIndicators.heikinAshiRow(bars[i],heikinAshiCache[i-1]));
+  }
+  return heikinAshiCache[index];
+}
+
+function heikinAshiWindow(visible) {
+  if (!heikinAshiAt(visible.end - 1)) return null;
+  return heikinAshiCache.slice(visible.begin,visible.end);
 }
 
 function panLimits() {
@@ -740,7 +760,8 @@ function renderWorkspace(mode = 'all') {
   }
   const {min, max} = Math;
   let priceLow = Infinity, priceHigh = -Infinity;
-  for (const row of rows) {
+  const heikinRows = indicatorSettings.chart_type === 'heikinAshi' ? heikinAshiWindow(visible) : null;
+  for (const row of heikinRows ? rows.concat(heikinRows) : rows) {
     priceLow = min(priceLow, row.low);
     priceHigh = max(priceHigh, row.high);
   }
@@ -771,6 +792,7 @@ function renderWorkspace(mode = 'all') {
   Object.assign(canvas._view, {logarithmic, inverted, toScale, priceAtY:coordinates.priceAtY, scaleLow, scaleHigh});
   background._view = canvas._view;
   if(foreground)foreground._view = canvas._view;
+  canvas._view.heikinClose = heikinRows?.at(-1)?.close;
 
   if (renderBase) {
   ctx.clearRect(0, 0, width, height);
@@ -860,7 +882,7 @@ function renderWorkspace(mode = 'all') {
   } else {
     const bodyWidth = max(1, candleWidth * .62);
     ctx.lineWidth = 1.2;
-    rows.forEach((row, index) => {
+    (heikinRows || rows).forEach((row, index) => {
       const px = xFor(index, candleLeft, candleWidth);
       const color = row.close >= row.open ? '#f5f5f5' : '#2962ff';
       ctx.strokeStyle = color; ctx.fillStyle = color;
@@ -2000,12 +2022,13 @@ function updateCrosshair(point) {
   let price = point.value, cursorY = point.y;
   if (!inVolume && magnetEnabled && row && cursorMode === 'cross' && !activeDrawingTool && !gesture) {
     let distance = 6; // CSS pixels, independent of the price scale and screen DPI.
+    const readout = view.heikinClose === undefined ? row : heikinAshiAt(index) || row;
     for (const field of ['open', 'high', 'low', 'close']) {
-      const y = view.y(row[field]);
+      const y = view.y(readout[field]);
       const delta = Math.abs(y - point.y);
       if (delta <= distance) {
         distance = delta;
-        price = row[field];
+        price = readout[field];
         cursorY = y;
       }
     }
@@ -2078,7 +2101,9 @@ function applyZoomSelection(start, end, zoomOut) {
   const heightFraction = clamp(Math.abs(end.y - start.y) / view.plotHeight, .08, 1);
   const toScale = view.toScale || (value => value);
   const desiredCenter = (toScale(start.value) + toScale(end.value)) / 2;
-  const rows=visibleWindow().data;
+  const visible=visibleWindow();
+  const heikinRows = indicatorSettings.chart_type === 'heikinAshi' ? heikinAshiWindow(visible) : null;
+  const rows=heikinRows ? visible.data.concat(heikinRows) : visible.data;
   const priceLow=Math.min(...rows.map(row=>row.low)),priceHigh=Math.max(...rows.map(row=>row.high));
   const padding=Math.max(priceHigh-priceLow,Math.abs(priceHigh)*.02,.01)*.08;
   const bounds = view.logarithmic ? logPriceBounds(priceLow, priceHigh) :
@@ -3931,11 +3956,17 @@ document.querySelectorAll('.panel-tabs button[data-panel]').forEach(button => bu
 }));
 
 function restoreIndicatorSettings(snapshot) {
+  const oldChartType = indicatorSettings.chart_type;
   Object.keys(indicatorSettings).filter(key=>!(key in snapshot)).forEach(key=>delete indicatorSettings[key]);
   Object.assign(indicatorSettings,snapshot);
   if(typeof setChartCursor==='function'){
     indicatorSettings.cursor_mode=preferredChartCursor();
     setChartCursor(indicatorSettings.cursor_mode,false);
+  }
+  if (oldChartType !== indicatorSettings.chart_type && typeof syncChartTypeButtons === 'function') {
+    syncChartTypeButtons();
+    const row = bars[Math.min(replayIndex,bars.length-1)];
+    if (row) updateReadout(row);
   }
 }
 

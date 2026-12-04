@@ -113,5 +113,10 @@
     daily.forEach(row => ends.set(periodKey(row.date, unit), row.date));
     return [...ends.values()].find(date => date > cutoff) || null;
   }
-  root.AplusChartIndicators = {source, average, smooth, aggregate, mergeTimeframe, replayFrame, nextReplayDate};
+  function heikinAshiRow(row, previous) {
+    const close = (row.open + row.high + row.low + row.close) / 4;
+    const open = previous ? (previous.open + previous.close) / 2 : (row.open + row.close) / 2;
+    return {open, high:Math.max(row.high,open,close), low:Math.min(row.low,open,close), close};
+  }
+  root.AplusChartIndicators = {source, average, smooth, aggregate, mergeTimeframe, replayFrame, nextReplayDate, heikinAshiRow};
 })(globalThis);
