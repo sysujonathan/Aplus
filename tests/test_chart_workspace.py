@@ -515,6 +515,48 @@ def test_trend_fib_extension_round_trips_three_anchors_and_alerts(tmp_path):
     assert event and event['price'] == 18
 
 
+def test_compatible_vwap_uses_weekly_anchor_and_draws_only_visible_prices():
+    from gui.chart_workspace import ChartWorkspaceDialog
+    from workbench.chart_workspace import _drawing_bounds
+
+    frame = bars(['2026-11-13', '2026-11-20', '2026-11-27'], [10., 12., 14.]).assign(volume=1.)
+    chart = ChartWorkspaceDialog.__new__(ChartWorkspaceDialog)
+    chart.frame, chart.timeframe, chart.replay_index = frame, 'weekly', 1
+    chart._info = dict(candles=frame.to_dict('records'), candle_x=[20, 40, 60],
+                       price_bounds=(0, 20), price_y=(0, 100))
+    drawing = dict(kind='anchoredVwap', points=[['2026-11-11', 10.]])
+    assert chart._anchored_vwap_coordinates(drawing) == [(20., 50.), (40., 45.)]
+    assert _drawing_bounds(drawing, frame.iloc[:2], 'weekly') == [(10., 10.), (11., 11.)]
+
+
+def test_anchored_vwap_alert_follows_weighted_curve_and_waits_for_volume(tmp_path):
+    from workbench.chart_workspace import anchored_vwap
+    from workbench.market import save_dataset
+
+    store = Store(tmp_path)
+    code = 'sz.000001'
+    frame = bars(closes=[10., 20., 15.]).assign(volume=[1.,9.,1.])
+    save_dataset(store, code, frame.iloc[:2], 'baostock', '前复权')
+    boot = workspace_boot(store, dict(frame=frame, code=code, timeframe='daily', context_kind='watch',
+        record={'source':'baostock','adjustment':'前复权'}))
+    bridge = ChartBridge(store, boot, clock=lambda: '2026-01-06T20:00:00+08:00')
+    drawing = dict(id='avwap', type='anchoredVwap', a=dict(index=0,value=10), priceBasis='前复权')
+    bridge.save_state(dict(objects=[drawing], timeframe='daily', indicators={'price_scale':'log'}))
+    alert = bridge.create_drawing_alert('avwap', 'daily', 'cross_down', '', 'bar_close', None)['alert']
+    assert alert['drawing_geometry']['points'] == [['2026-01-05',10]]
+    assert anchored_vwap(frame,0).tolist() == pytest.approx([10,19,205/11])
+    now = '2026-01-07T20:00:00+08:00'
+    _, event = evaluate_alert(alert, frame, now=now)
+    assert event and event['price'] == 15
+
+    missing = frame.copy()
+    missing.loc[1,'volume'] = float('nan')
+    waiting, event = evaluate_alert(alert, missing, now=now)
+    assert not event and '成交量' in waiting['status']
+    waiting, event = evaluate_alert(alert, frame.iloc[1:], now=now)
+    assert not event and '锚点' in waiting['status']
+
+
 @pytest.mark.parametrize('timeframe', ['weekly', 'monthly'])
 def test_aggregate_view_save_preserves_original_drawing_coordinates(tmp_path, timeframe):
     store = Store(tmp_path)

@@ -21,7 +21,8 @@ import pandas as pd
 from PIL import ImageDraw, ImageTk
 
 from workbench.chart_workspace import (
-    History, POINT_COUNTS, TOOLS, aggregate_minutes, create_alert, evaluate_alert, fib_projection_price, identity,
+    History, POINT_COUNTS, TOOLS, aggregate_minutes, anchored_vwap, create_alert, evaluate_alert,
+    drawing_period_index, fib_projection_price, identity,
     make_drawing, minute_frame, risk_readout, session_counts, validate_document,
 )
 from .chart_renderer import render_chart
@@ -30,7 +31,7 @@ from .workspace_icons import control_icon
 from .theme import ACCENT, APP_BG, BORDER, CHART_BG, CONTROL_BG, MUTED, PANEL_BG, TEXT
 
 
-DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围'}
+DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围', 'anchoredVwap': '锚定 VWAP'}
 MINUTE_UNITS = {'1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'm60'}
 TF_LABELS = [('1m', '1分'), ('5m', '5分'), ('15m', '15分'), ('30m', '30分'), ('1h', '1小时'),
              ('daily', '日'), ('weekly', '周'), ('monthly', '月')]
@@ -532,6 +533,25 @@ class ChartWorkspaceDialog:
                 y = bottom - (price - low) / (high - low or 1) * (bottom - top)
                 yield ratio, price, x1, x2, y
 
+    def _anchored_vwap_coordinates(self, obj):
+        candles = self._info.get('candles', [])
+        xs = self._info.get('candle_x', [])
+        bounds, price_y = self._info.get('price_bounds'), self._info.get('price_y')
+        if not candles or not xs or not bounds or not price_y:
+            return []
+        frame = self._render_frame()
+        dates = drawing_period_index(frame.date, self.timeframe)
+        anchor = drawing_period_index([obj['points'][0][0]], self.timeframe)
+        if not dates.is_unique or anchor[0] not in dates:
+            return []
+        values = pd.Series(anchored_vwap(frame, dates.get_loc(anchor[0])).to_numpy(), index=dates)
+        visible = drawing_period_index([row['date'] for row in candles], self.timeframe)
+        low, high = map(float, bounds)
+        top, bottom = map(float, price_y)
+        scale = (bottom - top) / (high - low or 1)
+        return [(float(x), bottom - (value - low) * scale)
+                for x, value in zip(xs, values.reindex(visible)) if math.isfinite(value)]
+
     def _draw_object(self, obj, *, selected=False):
         points = [self._xy(point) for point in obj['points']]
         if any(point is None for point in points):
@@ -539,7 +559,12 @@ class ChartWorkspaceDialog:
         tag = ('overlay', 'object', 'obj:'+obj['id'])
         color, width = obj.get('color', '#26b9c5'), int(obj.get('width', 2))
         kind = obj['kind']; x_right = self._info.get('price_x', (0, self.canvas.winfo_width()))[1]
-        if kind == 'fib':
+        if kind == 'anchoredVwap':
+            line = self._anchored_vwap_coordinates(obj)
+            if len(line) > 1:
+                self.canvas.create_line(*[value for point in line for value in point],
+                                        fill=color, width=width, tags=tag)
+        elif kind == 'fib':
             for level, price, x1, x2, y in self._fib_overlay_levels(obj, points):
                 self.canvas.create_line(x1, y, x2, y, fill=color, width=width, tags=tag)
                 self.canvas.create_text(x1+4, y-2, text=f'{level:g} ({price:.3f})',
@@ -1184,7 +1209,11 @@ class ChartWorkspaceDialog:
             if any(p is None for p in pts): continue
             color=obj.get('color','#26b9c5'); width=int(obj.get('width',2)); kind=obj['kind']
             right=self._info.get('price_x',(0,image.width))[1]
-            if kind=='fib':
+            if kind=='anchoredVwap':
+                line = self._anchored_vwap_coordinates(obj)
+                if len(line) > 1:
+                    draw.line(line,fill=color,width=width)
+            elif kind=='fib':
                 for _, _, x1, x2, y in self._fib_overlay_levels(obj, pts):
                     draw.line((x1,y,x2,y),fill=color,width=width)
             elif kind in ('ray', 'horizontal', 'vertical'):

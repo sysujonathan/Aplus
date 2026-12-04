@@ -15,7 +15,7 @@ TOOLS = [('fib', '斐波那契'), ('long', '多头测算'), ('ray', '水平射�
          ('up', '向上箭头'), ('down', '向下箭头'), ('arrow', '箭头标记'),
          ('path', '路径'), ('channel', '平行通道')]
 POINT_COUNTS = dict(fib=2, long=1, ray=1, horizontal=1, vertical=1, trend=2, short=1, rectangle=2,
-                    up=1, down=1, arrow=2, path=0, channel=3, text=1, ruler=2)
+                    up=1, down=1, arrow=2, path=0, channel=3, text=1, ruler=2, anchoredVwap=1)
 DEFAULT_SETTINGS = dict(ema=True, ema_length=20, ema_source='close', ema_offset=0,
                         ema_color='#f0a202', bar_count=False, count_interval=2,
                         count_color='#f0a202', count_size=11, volume=False,
@@ -468,7 +468,7 @@ def drawing_alert_conditions(kind):
         return CHANNEL_ALERT_CONDITIONS
     if kind == 'fib':
         return LINE_ALERT_CONDITIONS + CHANNEL_ALERT_CONDITIONS
-    if kind in ('horizontal', 'ray', 'trend'):
+    if kind in ('horizontal', 'ray', 'trend', 'anchoredVwap'):
         return LINE_ALERT_CONDITIONS
     return ()
 
@@ -518,7 +518,8 @@ def drawing_alert_geometry(drawing, *, slots=None):
         return None
     options = drawing.get('web', drawing) or {}
     extension_fib = kind == 'fib' and options.get('fibExtension') is True
-    count = 3 if extension_fib else {'trend': 2, 'channel': 3, 'rectangle': 2, 'fib': 2}.get(kind)
+    counts = {'trend': 2, 'channel': 3, 'rectangle': 2, 'fib': 2, 'anchoredVwap': 1}
+    count = 3 if extension_fib else counts.get(kind)
     if count is None or len(drawing.get('points', [])) != count:
         raise ValueError('关联绘图的锚点无效')
     points = [[str(stamp), float(price)] for stamp, price in drawing['points']]
@@ -575,21 +576,36 @@ def drawing_alert_target(drawings, drawing_id, adjustment, *, default_adjustment
     return float(drawing['points'][0][1]), drawing_alert_geometry(drawing, slots=slots)
 
 
-def _drawing_bounds(geometry, dates, timeframe):
-    """Project both closes in bar space using exact anchor dates or periods."""
+def anchored_vwap(frame, start):
+    """Use actual HLC3 and volume, with no continuation across missing inputs."""
+    required = {'high', 'low', 'close', 'volume'}
+    if start < 0 or not required.issubset(frame.columns):
+        return pd.Series(float('nan'), index=frame.index, dtype=float)
+    tail = frame.iloc[start:]
+    prices = tail[['high','low','close']].apply(pd.to_numeric, errors='coerce').astype(float)
+    price = prices.mean(axis=1, skipna=False)
+    volume = pd.to_numeric(tail.volume, errors='coerce').astype(float)
+    valid_prices = prices.apply(lambda col: col.map(math.isfinite) & col.gt(0)).all(axis=1)
+    valid = valid_prices & volume.map(math.isfinite) & volume.ge(0)
+    weight = volume.cumsum().replace(0, float('nan'))
+    return ((price * volume).cumsum() / weight).where(valid.cummin()).reindex(frame.index)
+
+
+def drawing_period_index(values, timeframe):
+    """Map saved anchors and bar labels to the same display periods."""
     rule = {'weekly': 'W-FRI', 'monthly': 'M'}.get(timeframe)
-    stamps = pd.DatetimeIndex(pd.to_datetime(dates))
-    anchors = pd.DatetimeIndex([pd.Timestamp(point[0]) for point in geometry['points']])
+    stamps = pd.DatetimeIndex(pd.to_datetime(values, format='mixed'))
     if stamps.tz is not None:
         stamps = stamps.tz_convert('Asia/Shanghai').tz_localize(None)
-    if anchors.tz is not None:
-        anchors = anchors.tz_convert('Asia/Shanghai').tz_localize(None)
     if rule:
-        stamps, anchors = stamps.to_period(rule), anchors.to_period(rule)
-    elif timeframe == 'daily':
-        stamps, anchors = stamps.normalize(), anchors.normalize()
-    else:
-        stamps, anchors = stamps.floor('min'), anchors.floor('min')
+        return stamps.to_period(rule)
+    return stamps.normalize() if timeframe == 'daily' else stamps.floor('min')
+
+
+def _drawing_bounds(geometry, frame, timeframe):
+    """Project both closes in bar space using exact anchor dates or periods."""
+    stamps = drawing_period_index(frame.date, timeframe)
+    anchors = drawing_period_index([point[0] for point in geometry['points']], timeframe)
     if geometry['kind'] in ('rectangle', 'fib'):
         first, last = min(anchors), max(anchors)
         prices = (_fib_prices(geometry) if geometry['kind'] == 'fib'
@@ -600,6 +616,9 @@ def _drawing_bounds(geometry, dates, timeframe):
     if not stamps.is_unique:
         return None
     indexes = stamps.get_indexer(anchors)
+    if geometry['kind'] == 'anchoredVwap':
+        values = anchored_vwap(frame, indexes[0]).iloc[-2:]
+        return [(float(price), float(price)) if math.isfinite(price) else None for price in values]
     if min(indexes) < 0 or indexes[0] == indexes[1]:
         return None
     first, second = indexes[:2]
@@ -688,12 +707,14 @@ def evaluate_alert(alert, frame, *, now, replay=False):
     geometry = alert.get('drawing_geometry')
     previous_bounds = current_bounds = (float(alert['value']), float(alert['value']))
     if geometry:
-        bounds = _drawing_bounds(geometry, closed.date, alert['timeframe'])
+        bounds = _drawing_bounds(geometry, closed, alert['timeframe'])
         needs_previous = condition in ('cross', 'cross_up', 'cross_down', 'enter_channel', 'exit_channel')
         rectangle = geometry['kind'] == 'rectangle'
         if bounds is None or (not rectangle and (
                 bounds[1] is None or (needs_previous and bounds[0] is None))):
-            updated['status'] = '等待关联绘图覆盖有效收盘 K 线（检查锚点或延伸设置）'
+            updated['status'] = ('等待锚点和有效成交量'
+                                 if geometry['kind'] == 'anchoredVwap'
+                                 else '等待关联绘图覆盖有效收盘 K 线（检查锚点或延伸设置）')
             return updated, None
         current_bounds = bounds[1]
         previous_bounds = bounds[0]
