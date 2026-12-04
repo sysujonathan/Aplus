@@ -97,15 +97,20 @@ def validate_document(value):
             raise ValueError('提醒条件无效')
         if alert['target'] not in ('price', 'ema') or alert['frequency'] not in ('once', 'bar_close'):
             raise ValueError('提醒口径无效')
-        if 'drawing_id' in alert and (
-            not isinstance(alert['drawing_id'], str) or not alert['drawing_id']
-            or alert['target'] != 'price' or alert['condition'] not in ('cross', 'cross_up', 'cross_down')
-        ):
-            raise ValueError('绘图提醒需要有效的绘图及穿越条件')
+        geometry = alert.get('drawing_geometry')
+        if 'drawing_id' in alert or geometry is not None:
+            if (not isinstance(alert.get('drawing_id'), str) or not alert['drawing_id']
+                    or alert['target'] != 'price'):
+                raise ValueError('绘图提醒需要有效的绘图')
+            if geometry is not None and (not isinstance(geometry, dict) or
+                    geometry != drawing_alert_geometry(geometry)):
+                raise ValueError('提醒绘图的几何数据无效')
+            kind = geometry['kind'] if geometry else 'horizontal'
+            if alert['condition'] not in drawing_alert_conditions(kind):
+                raise ValueError('提醒条件与关联绘图不匹配')
         if not math.isfinite(float(alert['value'])) or float(alert['value']) <= 0:
             raise ValueError('提醒价格无效')
-        if alert['condition'] in ('enter_channel', 'exit_channel',
-                                  'inside_channel', 'outside_channel'):
+        if alert['condition'] in CHANNEL_ALERT_CONDITIONS and not geometry:
             try:
                 upper, lower = float(alert.get('upper')), float(alert.get('lower'))
             except (TypeError, ValueError):
@@ -220,7 +225,8 @@ def session_counts(frame):
 
 def create_alert(*, name, code, source, adjustment, timeframe, target, condition,
                  value, frame, ema_length=20, frequency='bar_close', expires=None,
-                 active_after=None, upper=None, lower=None, bars=1):
+                 active_after=None, upper=None, lower=None, bars=1, drawing_id=None,
+                 drawing_geometry=None):
     """Create a forward-only alert. Existing history is seeded, never backfilled."""
     if frame is None or frame.empty:
         raise ValueError('创建提醒前需要真实行情')
@@ -230,7 +236,11 @@ def create_alert(*, name, code, source, adjustment, timeframe, target, condition
                  value=float(value), ema_length=int(ema_length), frequency=str(frequency),
                  expires=str(expires or ''), enabled=True, cursor=str(frame.date.iloc[-1]),
                  status='等待下一根已收盘 K 线', events=[])
-    if condition in ('enter_channel', 'exit_channel', 'inside_channel', 'outside_channel'):
+    if drawing_id is not None:
+        alert['drawing_id'] = drawing_id
+    if drawing_geometry is not None:
+        alert['drawing_geometry'] = drawing_geometry
+    if condition in CHANNEL_ALERT_CONDITIONS and drawing_geometry is None:
         alert.update(upper=upper, lower=lower)
     if condition in ('rise', 'fall', 'rise_pct', 'fall_pct'):
         alert['bars'] = bars
@@ -439,15 +449,84 @@ def bar_completed(stamp, timeframe, now, source=None):
     return local(now) >= bar_close_time(stamp, timeframe, source)
 
 
-def drawing_alert_level(drawings, drawing_id, adjustment, *, default_adjustment):
-    """Resolve the saved horizontal price without depending on display coordinates."""
+CHANNEL_ALERT_CONDITIONS = ('enter_channel', 'exit_channel', 'inside_channel', 'outside_channel')
+LINE_ALERT_CONDITIONS = ('cross', 'cross_up', 'cross_down', 'above', 'below')
+
+
+def drawing_alert_conditions(kind):
+    if kind == 'channel':
+        return CHANNEL_ALERT_CONDITIONS
+    if kind in ('horizontal', 'ray', 'trend'):
+        return LINE_ALERT_CONDITIONS
+    return ()
+
+
+def drawing_alert_geometry(drawing):
+    """Persist only the drawing properties that can change the trigger."""
+    kind = drawing.get('kind')
+    if kind in ('horizontal', 'ray'):
+        return None
+    count = {'trend': 2, 'channel': 3}.get(kind)
+    if count is None or len(drawing.get('points', [])) != count:
+        raise ValueError('关联绘图的锚点无效')
+    points = [[str(stamp), float(price)] for stamp, price in drawing['points']]
+    if any(pd.isna(pd.Timestamp(stamp)) or not math.isfinite(price) or price <= 0
+           for stamp, price in points):
+        raise ValueError('关联绘图的锚点无效')
+    options = drawing.get('web', drawing) or {}
+    return dict(kind=kind, points=points, extendLeft=bool(options.get('extendLeft')),
+                extendRight=bool(options.get('extendRight')))
+
+
+def drawing_alert_target(drawings, drawing_id, adjustment, *, default_adjustment):
+    """Resolve the saved price or geometry without screen coordinates."""
     drawing = next((item for item in drawings if item['id'] == drawing_id), None)
-    if drawing is None or drawing['kind'] not in ('horizontal', 'ray'):
-        raise ValueError('关联的水平线或水平射线已移除')
+    if drawing is None or not drawing_alert_conditions(drawing['kind']):
+        raise ValueError('关联的绘图已移除或类型已变更')
     adjustment_of_line = (drawing.get('web') or {}).get('priceBasis') or default_adjustment
     if ''.join(str(adjustment_of_line).split()) != ''.join(str(adjustment).split()):
         raise ValueError('关联绘图的复权口径与提醒不同')
-    return float(drawing['points'][0][1])
+    return float(drawing['points'][0][1]), drawing_alert_geometry(drawing)
+
+
+def _drawing_bounds(geometry, dates, timeframe):
+    """Project both closes in bar space using exact anchor dates or periods."""
+    rule = {'weekly': 'W-FRI', 'monthly': 'M'}.get(timeframe)
+    stamps = pd.DatetimeIndex(pd.to_datetime(dates))
+    anchors = pd.DatetimeIndex([pd.Timestamp(point[0]) for point in geometry['points']])
+    if stamps.tz is not None:
+        stamps = stamps.tz_convert('Asia/Shanghai').tz_localize(None)
+    if anchors.tz is not None:
+        anchors = anchors.tz_convert('Asia/Shanghai').tz_localize(None)
+    if rule:
+        stamps, anchors = stamps.to_period(rule), anchors.to_period(rule)
+    elif timeframe == 'daily':
+        stamps, anchors = stamps.normalize(), anchors.normalize()
+    else:
+        stamps, anchors = stamps.floor('min'), anchors.floor('min')
+    if not stamps.is_unique:
+        return None
+    indexes = stamps.get_indexer(anchors)
+    if min(indexes) < 0 or indexes[0] == indexes[1]:
+        return None
+    first, second = indexes[:2]
+    left, right = sorted((first, second))
+    base, endpoint = [point[1] for point in geometry['points'][:2]]
+    slope = (endpoint - base) / (second - first)
+    offset = 0
+    if geometry['kind'] == 'channel':
+        offset = geometry['points'][2][1] - (base + slope * (indexes[2] - first))
+        if math.isclose(offset, 0, abs_tol=1e-10):
+            return None
+    bounds = []
+    for index in (len(stamps) - 2, len(stamps) - 1):
+        if ((index < left and not geometry['extendLeft'])
+                or (index > right and not geometry['extendRight'])):
+            bounds.append(None)
+            continue
+        level = base + slope * (index - first)
+        bounds.append((level + min(0, offset), level + max(0, offset)))
+    return bounds
 
 
 def refresh_drawing_alert(alert, drawings, now):
@@ -455,13 +534,19 @@ def refresh_drawing_alert(alert, drawings, now):
     if not alert.get('drawing_id') or not alert.get('enabled', True):
         return alert
     try:
-        threshold = drawing_alert_level(drawings, alert['drawing_id'], alert['adjustment'],
-                                        default_adjustment=alert['adjustment'])
+        threshold, geometry = drawing_alert_target(
+            drawings, alert['drawing_id'], alert['adjustment'], default_adjustment=alert['adjustment'])
+        if (bool(geometry) != bool(alert.get('drawing_geometry'))
+                or geometry and geometry['kind'] != alert['drawing_geometry']['kind']):
+            raise ValueError('关联绘图类型已变更，请重新创建提醒')
     except ValueError as exc:
         return {**alert, 'enabled':False, 'status':str(exc)}
-    if threshold != alert['value']:
-        return {**alert, 'value':threshold, 'active_after':str(now), 'cursor':'',
-                'status':'绘图价位已更新，等待下一根已收盘 K 线'}
+    if threshold != alert['value'] or geometry != alert.get('drawing_geometry'):
+        updated = {**alert, 'value':threshold, 'active_after':str(now), 'cursor':'',
+                   'status':'绘图价位已更新，等待下一根已收盘 K 线'}
+        if geometry:
+            updated['drawing_geometry'] = geometry
+        return updated
     return alert
 
 
@@ -506,10 +591,21 @@ def evaluate_alert(alert, frame, *, now, replay=False):
     ema = close.ewm(span=int(alert['ema_length']), adjust=False).mean()
     series = ema if alert['target'] == 'ema' else close
     condition = alert['condition']
-    if condition in ('enter_channel', 'exit_channel', 'inside_channel', 'outside_channel'):
-        upper, lower = float(alert['upper']), float(alert['lower'])
-        previous_inside = lower <= float(series.iloc[-2]) <= upper
-        current_inside = lower <= float(series.iloc[-1]) <= upper
+    geometry = alert.get('drawing_geometry')
+    previous_bounds = current_bounds = (float(alert['value']), float(alert['value']))
+    if geometry:
+        bounds = _drawing_bounds(geometry, closed.date, alert['timeframe'])
+        needs_previous = condition in ('cross', 'cross_up', 'cross_down', 'enter_channel', 'exit_channel')
+        if bounds is None or bounds[1] is None or (needs_previous and bounds[0] is None):
+            updated['status'] = '等待关联绘图覆盖有效收盘 K 线（检查锚点或延伸设置）'
+            return updated, None
+        current_bounds = bounds[1]
+        previous_bounds = bounds[0] or current_bounds
+    if condition in CHANNEL_ALERT_CONDITIONS:
+        if not geometry:
+            previous_bounds = current_bounds = (float(alert['lower']), float(alert['upper']))
+        previous_inside = previous_bounds[0] <= float(series.iloc[-2]) <= previous_bounds[1]
+        current_inside = current_bounds[0] <= float(series.iloc[-1]) <= current_bounds[1]
         hit = {'enter_channel': not previous_inside and current_inside,
                'exit_channel': previous_inside and not current_inside,
                'inside_channel': current_inside,
@@ -530,8 +626,8 @@ def evaluate_alert(alert, frame, *, now, replay=False):
             previous = float(close.iloc[-2] - ema.iloc[-2])
             current = float(close.iloc[-1] - ema.iloc[-1])
         else:
-            previous = float(close.iloc[-2] - float(alert['value']))
-            current = float(close.iloc[-1] - float(alert['value']))
+            previous = float(close.iloc[-2] - previous_bounds[0])
+            current = float(close.iloc[-1] - current_bounds[0])
         hit = {'above': current > 0, 'below': current < 0,
                'cross_up': previous <= 0 < current,
                'cross_down': previous >= 0 > current,

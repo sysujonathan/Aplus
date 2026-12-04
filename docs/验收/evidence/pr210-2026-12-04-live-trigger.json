@@ -1,0 +1,108 @@
+{
+  "captured_at": "2026-12-04T09:57:55.125420+08:00",
+  "restarted_at": "2026-12-04T09:50:31.1745618+08:00",
+  "windows": 26300,
+  "code_head": "d428745186404c93c6528c5c50e0cda2324456ac",
+  "alerts": [
+    {
+      "name": "600000 趋势线提醒",
+      "code": "sh.600000",
+      "source": "腾讯分钟行情",
+      "adjustment": "不复权",
+      "timeframe": "5m",
+      "active_after": "2026-12-04T01:52:47.477006+00:00",
+      "condition": "above",
+      "cursor": "2026-12-04 09:55",
+      "status": "已触发 2026-12-04 09:55",
+      "drawing_geometry": {
+        "kind": "trend",
+        "points": [
+          [
+            "2026-12-02 14:30",
+            10.06
+          ],
+          [
+            "2026-12-03 14:00",
+            10.11
+          ]
+        ],
+        "extendLeft": false,
+        "extendRight": true
+      },
+      "latest_cached_closed_bar": "2026-12-04 09:55",
+      "events": [
+        {
+          "time": "2026-12-04T01:56:38.072033+00:00",
+          "bar": "2026-12-04 09:55",
+          "price": 10.16,
+          "alert": "81792ac2206748b785289d6cbf70b697",
+          "text": "600000 趋势线提醒",
+          "timeframe": "5m",
+          "source_bar": {
+            "date": "2026-12-04 09:55",
+            "open": 10.24,
+            "high": 10.25,
+            "low": 10.16,
+            "close": 10.16
+          },
+          "dynamic_bounds": [
+            10.130238095238095,
+            10.130238095238095
+          ]
+        }
+      ]
+    },
+    {
+      "name": "600000 平行通道提醒",
+      "code": "sh.600000",
+      "source": "腾讯分钟行情",
+      "adjustment": "不复权",
+      "timeframe": "5m",
+      "active_after": "2026-12-04T01:52:54.691752+00:00",
+      "condition": "inside_channel",
+      "cursor": "2026-12-04 09:55",
+      "status": "已触发 2026-12-04 09:55",
+      "drawing_geometry": {
+        "kind": "channel",
+        "points": [
+          [
+            "2026-12-02 13:45",
+            10.09
+          ],
+          [
+            "2026-12-03 13:25",
+            10.129999999999999
+          ],
+          [
+            "2026-12-03 13:25",
+            10.35
+          ]
+        ],
+        "extendLeft": false,
+        "extendRight": true
+      },
+      "latest_cached_closed_bar": "2026-12-04 09:55",
+      "events": [
+        {
+          "time": "2026-12-04T01:56:38.072033+00:00",
+          "bar": "2026-12-04 09:55",
+          "price": 10.16,
+          "alert": "a4039f18520a4a129fb5df3d0f140677",
+          "text": "600000 平行通道提醒",
+          "timeframe": "5m",
+          "source_bar": {
+            "date": "2026-12-04 09:55",
+            "open": 10.24,
+            "high": 10.25,
+            "low": 10.16,
+            "close": 10.16
+          },
+          "dynamic_bounds": [
+            10.15181818181818,
+            10.371818181818181
+          ]
+        }
+      ]
+    }
+  ]
+}

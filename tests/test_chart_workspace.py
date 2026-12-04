@@ -377,6 +377,51 @@ def test_drawing_alert_tracks_saved_line_without_replaying_old_closes(tmp_path):
     assert not deleted['enabled'] and '已移除' in deleted['status']
 
 
+@pytest.mark.parametrize(('kind', 'condition', 'closes'), [
+    ('trend', 'cross_down', [11, 12.5, 12.5]),
+    ('channel', 'enter_channel', [14, 13.5, 13.5]),
+])
+def test_drawing_alert_compares_each_close_to_its_own_bounds(tmp_path, kind, condition, closes):
+    from workbench.market import save_dataset
+
+    store = Store(tmp_path)
+    code = 'sz.000001'
+    frame = bars(closes=closes)
+    save_dataset(store, code, frame.iloc[:2], 'baostock', '前复权')
+    boot = workspace_boot(store, dict(frame=frame.iloc[:2], code=code, timeframe='daily',
+        context_kind='watch', record={'source':'baostock', 'adjustment':'前复权'}))
+    clock = ['2026-01-06T20:00:00+08:00']
+    bridge = ChartBridge(store, boot, clock=lambda: clock[0])
+    drawing = dict(id='sloping', type=kind, a={'index':0, 'value':10},
+                   b={'index':1, 'value':11.5}, priceBasis='前复权', extendRight=True)
+    if kind == 'channel':
+        drawing['c'] = {'index':1, 'value':12.5}
+    bridge.save_state(dict(objects=[drawing], timeframe='daily', indicators={'price_scale':'log'}))
+    with pytest.raises(ValueError, match='线性价格轴'):
+        bridge.create_drawing_alert(drawing['id'], 'daily', condition, '', 'bar_close', None)
+    bridge.save_state(dict(objects=[drawing], timeframe='daily'))
+    alert = bridge.create_drawing_alert(
+        drawing['id'], 'daily', condition, '', 'bar_close', None)['alert']
+    assert alert['drawing_geometry']['kind'] == kind
+    assert 'upper' not in alert
+    ending = '2026-01-07T20:00:00+08:00'
+    _, event = evaluate_alert(alert, frame, now=ending)
+    assert event and event['price'] == closes[-1]
+    _, event = evaluate_alert(alert, frame, now='2026-01-07T14:00:00+08:00')
+    assert event is None
+    missing = frame.iloc[[1, 2]].reset_index(drop=True)
+    waiting, event = evaluate_alert(alert, missing, now=ending)
+    assert event is None and '锚点' in waiting['status']
+
+    clock[0] = ending
+    drawing['extendRight'] = False
+    saved = bridge.save_state(dict(objects=[drawing], timeframe='daily'))['alerts'][0]
+    assert saved['active_after'] == ending
+    assert not saved['drawing_geometry']['extendRight']
+    _, event = evaluate_alert(saved, frame, now=ending)
+    assert event is None
+
+
 @pytest.mark.parametrize('timeframe', ['weekly', 'monthly'])
 def test_aggregate_view_save_preserves_original_drawing_coordinates(tmp_path, timeframe):
     store = Store(tmp_path)

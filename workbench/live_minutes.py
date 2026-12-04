@@ -451,6 +451,7 @@ class IntradaySource:
     """
 
     SKELETON_SECONDS = 900
+    CLOSE_RETRY_SECONDS = 60
 
     def __init__(self, fetch=fetch_minute_bars, clock=lambda: datetime.now(CHINA), *, store=None):
         self.fetch = fetch
@@ -458,6 +459,7 @@ class IntradaySource:
         self.store = store
         self._skeleton = {}
         self._at = {}
+        self._skeleton_attempted_at = {}
 
     def _cache_closes(self, code, unit, frame, moment):
         if self.store is None or frame is None:
@@ -479,7 +481,9 @@ class IntradaySource:
         held, at = self._skeleton.get(code), self._at.get(code)
         fresh = held is not None and (moment - at).total_seconds() <= self.SKELETON_SECONDS
         if fresh and not force:
-            return held
+            if self.store is None or not self._needs_closed_skeleton(code, held, at, moment):
+                return held
+        self._skeleton_attempted_at[code] = moment
         try:
             held = self.fetch(code, moment, period='m5', count=MAX_BARS)
         except Exception:
@@ -488,6 +492,19 @@ class IntradaySource:
         self._skeleton[code] = held
         self._at[code] = moment
         return held
+
+    def _needs_closed_skeleton(self, code, held, received_at, moment):
+        # The visible chart updates from m1, but reminders read native m5 closes.
+        # Refresh after the closing minute elapses, as required by _cache_closes.
+        expected = expected_minute_close(moment - timedelta(minutes=1))
+        if expected is None:
+            return False
+        cutoff = received_at.astimezone(CHINA).strftime('%Y-%m-%d %H:%M')
+        confirmed = held.loc[held.date < cutoff, 'date']
+        if not confirmed.empty and confirmed.iloc[-1] >= expected:
+            return False
+        last_attempt = self._skeleton_attempted_at[code]
+        return (moment - last_attempt).total_seconds() >= self.CLOSE_RETRY_SECONDS
 
     def __call__(self, code, moment=None):
         moment = moment or self.clock()
@@ -512,7 +529,7 @@ class IntradaySource:
         # A stale m1 response must not pin the page to a cached m5 skeleton.
         # One fresh native read is allowed; never loop against a stale provider.
         expected = expected_minute_close(moment)
-        if expected and str(merged.date.iloc[-1]) < expected and self._at.get(code) != moment:
+        if expected and str(merged.date.iloc[-1]) < expected and self._skeleton_attempted_at.get(code) != moment:
             skeleton = self.skeleton(code, moment, force=True)
             refreshed = merge_live_tail(skeleton, tail)
             if refreshed is not None and len(refreshed) >= 2:
@@ -531,6 +548,7 @@ class IntradaySource:
         code = code_of(code)
         self._skeleton.pop(code, None)
         self._at.pop(code, None)
+        self._skeleton_attempted_at.pop(code, None)
 
 
 def expected_minute_close(moment):
