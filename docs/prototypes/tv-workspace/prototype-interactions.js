@@ -401,6 +401,13 @@ function ensureFibSettings(object) {
   return object;
 }
 
+function fibLevelPrice(object, level) {
+  const ratio = object.fibReverse ? 1 - Number(level.value) : Number(level.value);
+  const a = object.a.value, b = (object.b || object.a).value;
+  return object.fibLog ? Math.exp(Math.log(a) + (Math.log(b) - Math.log(a)) * ratio)
+    : a + (b - a) * ratio;
+}
+
 function loadFibTemplate() {
   if (drawingTemplates.fib) return structuredClone(drawingTemplates.fib);
   if (chartBoot.production) return null;
@@ -1037,9 +1044,7 @@ function drawUserObject(ctx, view, object, draft = false) {
     const endX = object.fibExtend === 'right' || object.fibExtend === 'both' ? plotRight : Math.max(ax, bx);
     const enabledLevels = object.fibLevels.map((level,index)=>({...level,levelIndex:index})).filter(level => level.enabled);
     const renderedLevels = enabledLevels.map(level => {
-      const ratio = object.fibReverse ? 1 - Number(level.value) : Number(level.value);
-      const value = object.fibLog ? Math.exp(Math.log(object.a.value) + (Math.log(b.value)-Math.log(object.a.value))*ratio)
-        : object.a.value + (b.value - object.a.value) * ratio;
+      const value = fibLevelPrice(object, level);
       return { ...level, valueAtLevel: value, py: y(value) };
     });
     if (object.fibBackground && renderedLevels.length > 1) {
@@ -1328,6 +1333,9 @@ function placeDrawing(point, snapPrice = true) {
     color: '#2962ff', width: 2, dash: 'solid', alpha: 1, visible: true, createdAtIndex: replayActive ? replayIndex : bars.length - 1,
     createdAtDate: replayActive ? replayCutoffDate || bars[replayIndex].date : bars.at(-1).date
   };
+  if (!/^m\d+$/.test(activeTimeframeUnit) && chartBoot.basisDataset) {
+    object.priceDataset = chartBoot.basisDataset;
+  }
   if (object.type === 'fib') {
     Object.assign(object, structuredClone(loadFibTemplate() || {}));
     ensureFibSettings(object);
@@ -1374,6 +1382,9 @@ function finishPath(point = null) {
   const object = { id: `path-${Date.now()}`, type: 'path', a: points[0], b: points.at(-1), points, color: '#2962ff', width: 2, dash: 'solid', alpha: 1, visible: true, startStyle:'none',endStyle:'arrow',createdAtIndex: replayActive ? replayIndex : bars.length - 1,
     priceBasis: /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment,
     createdAtDate: replayActive ? replayCutoffDate || bars[replayIndex].date : bars.at(-1).date };
+  if (!/^m\d+$/.test(activeTimeframeUnit) && chartBoot.basisDataset) {
+    object.priceDataset = chartBoot.basisDataset;
+  }
   Object.assign(object,structuredClone(drawingTemplates.path || {}));
   // Old polyline objects/templates keep their saved geometry. New drawings use
   // the Path tool seen in the trader's favourites, rather than closing a shape.
@@ -1803,7 +1814,7 @@ canvas.addEventListener('pointercancel', cancelChartGesture);
 function canAlertAtDrawing(object) {
   if (replayActive || !chartBoot.production || chartBoot.externalMarket) return false;
   if (!object) return true;
-  if (!['horizontal','ray','trend','channel'].includes(object.type)) return false;
+  if (!['horizontal','ray','trend','channel','rectangle','fib'].includes(object.type)) return false;
   const basis = /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment;
   const normalize = value => String(value || '').replace(/\s/g, '');
   return normalize(object.priceBasis || chartBoot.adjustment) === normalize(basis);
@@ -1824,6 +1835,41 @@ function openAlertForDrawing(object) {
   }
   document.querySelector('#alertTarget').value = 'price';
   window.openAlertEditor(null, object.id);
+}
+
+function canCopyDrawingBasis(object) {
+  if (!object || !chartBoot.basisDataset || replayActive ||
+      !window.pywebview?.api?.preview_drawing_price_basis ||
+      ['long','short','icon'].includes(object.type)) return false;
+  const target = /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment : chartBoot.adjustment;
+  if (!['不复权','前复权'].includes(target)) return false;
+  return target === '前复权' ? object.priceBasis === '不复权'
+    : object.priceBasis === '前复权' && object.priceDataset === chartBoot.basisDataset;
+}
+
+async function copyDrawingBasis(object) {
+  const identity = chartBoot.identity, token = chartBoot.sessionToken, unit = activeTimeframeUnit;
+  const current = () => chartBoot.identity === identity && chartBoot.sessionToken === token
+    && activeTimeframeUnit === unit && !replayActive && userObjects.some(obj => obj.id === object.id);
+  try {
+    await bridgeSaveChain;
+    if (!current()) return;
+    if (bridgeSaveFailed) throw new Error('请先保存当前图表修改');
+    const copy = await window.pywebview.api.preview_drawing_price_basis(object.id, unit, token ?? null);
+    if (!copy || !current()) return;
+    chartCoordinates.projectObject(copy, bars, unit);
+    const workspace = chartBoot.workspace;
+    if (workspace) copy.shareScope = {kind:'pane',layout:workspace.layout,pane:workspace.pane};
+    rememberObjects();
+    userObjects.push(copy);
+    selectObject(copy.id);
+    updateObjectTree();
+    savePrototypeState();
+    renderWorkspace();
+    showToast('已按当前复权口径添加副本');
+  } catch (error) {
+    showToast(error.message || String(error));
+  }
 }
 
 function openPlotMenu(event) {
@@ -1848,6 +1894,9 @@ function openPlotMenu(event) {
     }]);
   }
   if (object) {
+    if (canCopyDrawingBasis(object)) {
+      choices.push(['按当前复权口径复制绘图', () => copyDrawingBasis(object)]);
+    }
     if (canAlertAtDrawing(object)) {
       choices.push(['添加跟随此绘图的收盘提醒', () => openAlertForDrawing(object)]);
     }
@@ -2851,6 +2900,8 @@ function syncAlertConditionFields() {
   document.querySelector('#alertValueTitle').textContent=condition.endsWith('_pct')?'幅度（%）':kind==='movement'?'幅度':'价格';
   document.querySelector('#alertPrice').disabled=linked ||
     (kind==='level'&&document.querySelector('#alertTarget').value==='ema');
+  const fibFields = document.querySelector('#alertFibFields');
+  if (fibFields && !fibFields.hidden) fibFields.lastElementChild.hidden = kind !== 'channel';
 }
 document.querySelector('#alertCondition').addEventListener('change',syncAlertConditionFields);
 document.querySelector('#createAlert').addEventListener('click', async () => {
@@ -2862,6 +2913,17 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
   const upper=Number(document.querySelector('#alertUpper').value),lower=Number(document.querySelector('#alertLower').value);
   const lookback=Number(document.querySelector('#alertBars').value);
   const drawingId = typeof editingAlertDrawingId === 'undefined' ? null : editingAlertDrawingId;
+  const fibFields = document.querySelector('#alertFibFields');
+  let drawingLevels;
+  if (drawingId && fibFields && !fibFields.hidden) {
+    const values = [...fibFields.querySelectorAll('select')].slice(0, kind === 'channel' ? 2 : 1)
+      .map(select => select.value);
+    if (values.some(value => value === '') || new Set(values).size !== values.length) {
+      showToast('请选择有效的斐波那契档位，区域提醒需要两个不同档位');
+      return;
+    }
+    drawingLevels = values.map(Number);
+  }
   if (!drawingId&&kind!=='channel'&&(!Number.isFinite(value)||value<=0)) { showToast('请输入有效提醒数值'); return; }
   if (!drawingId&&kind==='channel'&&(!Number.isFinite(upper)||!Number.isFinite(lower)||lower<=0||upper<=lower)) { showToast('上轨必须高于下轨，且都大于零'); return; }
   if (kind==='movement'&&(!Number.isInteger(lookback)||lookback<1||lookback>500)) { showToast('回看K线数量必须为 1～500'); return; }
@@ -2876,6 +2938,7 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
         upper, lower, bars:lookback,
         expires:document.querySelector('#alertExpires').value || null};
       if (drawingId) for (const key of ['value','target','timeframe','upper','lower','bars']) delete patch[key];
+      if (drawingLevels) patch.drawing_levels = drawingLevels;
       await window.writeAlertChange('update_alert', editingAlertId, patch);
       editingAlertId = null; closeWorkspaceModal(); showToast('提醒设置已保存'); return;
     }
@@ -2887,7 +2950,8 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
           const args = [drawingId, timeframe, condition, name,
             document.querySelector('#alertFrequency').value,
             document.querySelector('#alertExpires').value || null];
-          if (chartBoot.sessionToken != null) args.push(chartBoot.sessionToken);
+          if (drawingLevels) args.push(chartBoot.sessionToken ?? null, drawingLevels);
+          else if (chartBoot.sessionToken != null) args.push(chartBoot.sessionToken);
           return window.pywebview.api.create_drawing_alert(...args);
         }
         const args = [value,
