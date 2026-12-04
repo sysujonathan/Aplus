@@ -311,15 +311,57 @@ document.querySelector('#alertTarget').addEventListener('change', event => {
 });
 document.querySelector('#alertTarget').dispatchEvent(new Event('change'));
 
+function renderFibAlertLevels(object, selected) {
+  let fields = document.querySelector('#alertFibFields');
+  if (!fields && !object) return;
+  if (!fields) {
+    fields = document.createElement('div');
+    fields.id = 'alertFibFields';
+    fields.className = 'field-row';
+    document.querySelector('#alertChannelFields').after(fields);
+  }
+  fields.replaceChildren();
+  fields.hidden = !object;
+  if (!object) return;
+  const levels = object.type === 'fib' ? ensureFibSettings(object).fibLevels : [];
+  const options = levels.map((level, index) => ({level, index, price: fibLevelPrice(object, level)}))
+    .filter(({level, price}) => level.enabled && Number.isFinite(price) && price > 0);
+  ['斐波那契档位', '区域另一档'].forEach((title, position) => {
+    const label = document.createElement('label');
+    const select = document.createElement('select');
+    label.textContent = title;
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = options.length ? '选择档位' : '请在绘图设置中启用档位';
+    select.append(placeholder);
+    for (const {level, index, price} of options) {
+      const option = document.createElement('option');
+      option.value = String(index);
+      option.textContent = `${level.value} · ${chartPrice(price)}`;
+      select.append(option);
+    }
+    const slot = selected[position];
+    select.value = options.some(option => option.index === slot) ? String(slot) : '';
+    label.append(select);
+    fields.append(label);
+  });
+}
+
+const alertRangeLabels = [
+  ['enter_channel','进入'], ['exit_channel','离开'],
+  ['inside_channel','内部'], ['outside_channel','外部'],
+];
 window.openAlertEditor = (id, drawingId = null) => {
   const alert = id ? chartAlerts.find(item => item.id === id) : null;
   editingAlertId = alert?.id || null;
   editingAlertDrawingId = alert?.drawing_id || drawingId;
   const linked = Boolean(editingAlertDrawingId);
-  const drawingKind = alert?.drawing_geometry?.kind ||
-    userObjects.find(object => object.id === editingAlertDrawingId)?.type;
-  const channelDrawing = drawingKind === 'channel';
-  const drawingName = ({channel:'平行通道',trend:'趋势线',ray:'水平射线'})[drawingKind] || '水平线';
+  const object = userObjects.find(object => object.id === editingAlertDrawingId);
+  const drawingKind = alert?.drawing_geometry?.kind || object?.type;
+  const channelDrawing = drawingKind === 'channel' || drawingKind === 'rectangle';
+  const fibDrawing = drawingKind === 'fib';
+  const drawingName = ({channel:'平行通道',trend:'趋势线',ray:'水平射线',
+    rectangle:'矩形',fib:'斐波那契回撤'})[drawingKind] || '水平线';
   document.querySelector('#alertModal header b').textContent = linked ? `${drawingName}收盘提醒`
     : alert ? '编辑提醒' : '创建提醒';
   document.querySelector('#createAlert').textContent = alert ? '保存' : '创建';
@@ -343,28 +385,39 @@ window.openAlertEditor = (id, drawingId = null) => {
   document.querySelector('#alertTimeframe [value="4h"]').hidden = alert?.timeframe !== '4h';
   document.querySelector('#alertTimeframe').disabled = linked;
   document.querySelector('#alertTarget').disabled = linked;
-  const drawingConditions = channelDrawing
-    ? ['enter_channel','exit_channel','inside_channel','outside_channel']
-    : ['cross','cross_up','cross_down','above','below'];
+  const lineConditions = ['cross','cross_up','cross_down','above','below'];
+  const rangeConditions = alertRangeLabels.map(([value]) => value);
+  const drawingConditions = fibDrawing ? [...lineConditions, ...rangeConditions]
+    : channelDrawing ? rangeConditions : lineConditions;
+  const rangeName = fibDrawing ? '档位区域' : drawingKind === 'rectangle' ? '矩形' : '通道';
+  for (const [value, label] of alertRangeLabels) {
+    document.querySelector(`#alertCondition [value="${value}"]`).textContent =
+      ['enter_channel','exit_channel'].includes(value) ? label + rangeName : rangeName + label;
+  }
   document.querySelectorAll('#alertCondition option').forEach(option => {
     option.disabled = linked && !drawingConditions.includes(option.value);
   });
+  renderFibAlertLevels(fibDrawing ? object || {} : null, alert?.drawing_levels || []);
   const expires = alert?.expires ? new Date(alert.expires) : null;
   document.querySelector('#alertExpires').value = expires ?
     new Date(expires.getTime() + 8 * 3600000).toISOString().slice(0, 16) : '';
   document.querySelector('#alertTarget').dispatchEvent(new Event('change'));
   syncAlertConditionFields();
-  renderAlertStatus(alert);
+  renderAlertStatus(alert, object);
   openWorkspaceModal('alertModal');
 };
-function renderAlertStatus(alert) {
+function renderAlertStatus(alert, object) {
   let host=document.querySelector('#alertStatus');
   if(!host){host=document.createElement('section');host.id='alertStatus';host.className='alert-status';
     document.querySelector('#alertModal .modal-body').append(host);}
-  host.replaceChildren();if(!alert)return;
+  host.replaceChildren();
   const line=text=>{const p=document.createElement('p');p.textContent=text;host.append(p);};
+  if (object?.type === 'fib' && !['right','both'].includes(object.fibExtend)) {
+    line('只检查划定时间内的 K 线。要监测右锚点之后的收盘价，请在绘图设置中向右延伸。');
+  }
+  if (!alert) return;
   line(`${alert.enabled===false?'已暂停':'已启用'} · ${alert.status||'等待创建后的新收盘K线'}`);
-  if (alert.drawing_geometry) line('关联绘图按线性价格计算');
+  if (['trend','channel'].includes(alert.drawing_geometry?.kind)) line('关联绘图按线性价格计算');
   if(alert.cursor)line(`已检查至：${alert.cursor}`);
   const events=alert.events||[];line(`触发记录（${events.length}）`);
   if(!events.length)line('尚无触发记录');
