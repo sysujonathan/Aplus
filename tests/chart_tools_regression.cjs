@@ -533,9 +533,13 @@ Object.assign(context,{wrap:{getBoundingClientRect:()=>({width:1000,height:600})
 context.canvas.getContext=()=>ctx;
 context.baseCanvas={width:0,height:0,getContext:()=>ctx};
 Object.assign(context.indicatorSettings,{ema:true,ema_daily:true,ema_width:1.5,ema_color:'#ff9800',ema_offset:-1});
+context.indicatorSettings.extra_emas=[{length:60,color:'#bda0ff'}];
+context.extraEmaSeries=[];
 vm.runInContext(['sizeCanvas','drawHoldingLevels','volumePaneFor','formatBarVolume','storedAlertPeriod','drawVolumePane',
   'drawCloseSeries','logPriceBounds','priceScaleCoordinates','relativePriceAxis','drawSessionBreaks','renderWorkspace'].map(extract).join('\n'),context);paths=[];
 vm.runInContext('calculateEma();renderWorkspace()',context);
+assert.equal(context.extraEmaSeries[0].values.length,2,'extra EMA uses only the replay-visible prefix');
+assert.equal(paths.find(path=>path.color==='#bda0ff').points.length,2);
 assert.equal(vm.runInContext('sizeCanvas({width:100,height:50},100,50,1)',context),false,
   'an unchanged backing store must not be reset');
 let baseClears=0,overlayClears=0;
@@ -582,6 +586,16 @@ assert.ok(logView.logarithmic && logView.volumePane);
 assert.ok(Math.abs(logView.priceAtY(logView.y(context.bars[0].close))-context.bars[0].close)<1e-10);
 assert.equal(paths.find(p=>p.color==='#2962ff').points.length,2);
 assert.equal(logView.volumePane.max,100);
+context.window.aplusSharedComparison = () => ({base:10, low:-40, high:40, lines:[]});
+vm.runInContext('renderWorkspace()',context);
+const percentageView=context.canvas._view;
+assert.equal(percentageView.logarithmic,false);
+assert.equal(percentageView.axisPrice(11),'10.00%');
+assert.ok(percentageView.low<6 && percentageView.high>14);
+assert.ok(Math.abs(percentageView.priceAtY(percentageView.y(11))-11)<1e-10);
+delete context.window.aplusSharedComparison;
+vm.runInContext('renderWorkspace()',context);
+assert.equal(context.canvas._view.logarithmic,true);
 context.indicatorSettings.chart_type='candles';
 context.indicatorSettings.price_scale='linear';
 context.indicatorSettings.volume=false;
@@ -656,6 +670,14 @@ vm.runInContext('renderWorkspace()',context);
 relativeView = context.canvas._view;
 assert.equal(relativeView.axisPrice(relativeView.rows[0].close),'100.00');
 assert.equal(relativeView.axisPrice(relativeView.rows[0].close*1.1),'110.00');
+context.window.aplusSharedComparison = () => ({base:35, low:-5, high:25, lines:[]});
+vm.runInContext('renderWorkspace()',context);
+assert.equal(context.canvas._view.axisPrice(35),'0.00%','shared comparison uses the first common close');
+assert.equal(context.indicatorSettings.price_scale,'index100','shared comparison keeps the saved main axis mode');
+delete context.window.aplusSharedComparison;
+vm.runInContext('renderWorkspace()',context);
+relativeView = context.canvas._view;
+assert.equal(relativeView.axisPrice(relativeView.rows[0].close),'100.00','leaving shared comparison restores the main axis');
 const horizontal = {id:'relative-horizontal',type:'horizontal',
   a:{index:relativeView.begin,date:relativeView.rows[0].date,value:42}};
 for (const scale of ['percent','index100']) {

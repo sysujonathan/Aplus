@@ -229,6 +229,7 @@ def test_embedded_pointer_activity_does_not_reselect_the_active_sidebar_row():
     callback = Mock()
     grid = ChartGrid.__new__(ChartGrid)
     grid.controls = None
+    grid._comparison_live = Mock()
     grid._active_slot = 0
     grid._display_items = [
         ChartItem('sz.000001', '一号', 11, 'baostock', 'candidate'),
@@ -239,10 +240,12 @@ def test_embedded_pointer_activity_does_not_reselect_the_active_sidebar_row():
 
     grid._activate_slot(0)
     callback.assert_not_called()
+    grid._comparison_live.wake.assert_not_called()
     grid._slots[0].set_active.assert_not_called()
     grid._slots[1].set_active.assert_not_called()
     grid._activate_slot(1)
     callback.assert_called_once_with(22)
+    grid._comparison_live.wake.assert_called_once_with()
     grid._slots[0].set_active.assert_called_once_with(False)
     grid._slots[1].set_active.assert_called_once_with(True)
 
@@ -271,6 +274,7 @@ def test_drop_replacement_syncs_sidebar_before_same_tile_click_is_ignored():
     callback = Mock()
     grid = ChartGrid.__new__(ChartGrid)
     grid.controls = None
+    grid._comparison_live = Mock()
     grid._active_slot = 1
     grid._display_items = [
         ChartItem('sz.000001', '一号', 11, 'baostock', 'candidate'),
@@ -283,8 +287,10 @@ def test_drop_replacement_syncs_sidebar_before_same_tile_click_is_ignored():
 
     assert grid.replace_slot(0, dropped, notify_active=True)
     callback.assert_called_once_with(33)
+    grid._comparison_live.wake.assert_called_once_with()
     grid._activate_slot(0)
     callback.assert_called_once_with(33)
+    grid._comparison_live.wake.assert_called_once_with()
 
     callback.reset_mock()
     grid.replace_active(ChartItem('sz.000004', '四号', 44, 'baostock', 'candidate'))

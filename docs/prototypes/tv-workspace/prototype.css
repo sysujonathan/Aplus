@@ -137,6 +137,9 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .indicator-legend { position: absolute; top: 69px; left: 14px; z-index: 4; display: grid; gap: 6px; font-size: 14px; text-shadow: 0 1px 2px #000; }
 .indicator-legend>div { display: flex; align-items: center; gap: 8px; }
 .indicator-legend button { border: 0; background: transparent; color: var(--muted); }
+#extraEmaLegend { display:flex; flex-wrap:wrap; column-gap:9px; }
+.indicator-template-row { display:flex; justify-content:space-between; gap:8px; margin-bottom:5px; }
+.indicator-template-row button:first-child { flex:1; text-align:left; min-width:0; overflow-wrap:anywhere; }
 .ema-value { color: var(--orange); }
 .disabled-indicator { color: #5e6065; }
 .disabled-indicator .hint { display: none; padding: 4px 7px; border-radius: 4px; background: #2a2a2a; color: #bbb; font-size: 11px; }
@@ -203,6 +206,14 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 #relativePriceUnavailable{margin-right:6px;padding:3px 6px;background:#17181a;color:#ddd;font-size:11px}
 #volumeLegend { position: absolute; left: 12px; z-index: 2; pointer-events: none; color: #c8cbd2; background: var(--bg); font: 11px "Segoe UI", sans-serif; padding: 0 3px; }
 #autoVwapLegend { position:absolute; left:12px; top:90px; z-index:2; max-width:70%; pointer-events:none; color:#73cabc; background:var(--bg); padding:0 3px; font:11px "Segoe UI",sans-serif; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.comparison-legend { position:absolute; left:12px; right:65px; z-index:3; display:flex; gap:4px; overflow-x:auto; }
+.comparison-legend button { flex:0 0 auto; padding:0 4px; border:1px solid #404550; border-radius:3px; background:#17191f; font:11px "Segoe UI",sans-serif; white-space:nowrap; }
+.comparison-legend > span { display:flex; align-items:center; flex:0 0 auto; gap:3px; background:#17191f; }
+.comparison-legend span > span { padding:0 3px; font:11px "Segoe UI",sans-serif; white-space:nowrap; }
+.comparison-legend select { padding:0 2px; font:11px "Segoe UI",sans-serif; }
+#linkedReplayCurtain { position:absolute; inset:0; z-index:30; display:grid; place-content:center; text-align:center; padding:14px; background:#141619; color:#c9d1dc; font-size:12px; }
+.linked-replay-follower .replay-bar { visibility:hidden; pointer-events:none; }
+.linked-replay-pending .ohlc, .linked-replay-pending #referenceQuote { visibility:hidden; }
 .chart-crosshair.show { display: block; }
 .cross-x, .cross-y { position: absolute; opacity: .8; }
 .cross-x { top: 0; bottom: 39px; width: 1px; border-left: 1px dashed #8e8e8e; left: var(--cx); }
