@@ -1,0 +1,10 @@
+........................................................................ [ 62%]
+............................................                             [100%]
+============================== warnings summary ===============================
+tests/test_live_minutes.py: 26 warnings
+tests/test_chart_workspace.py: 38 warnings
+  Lib\site-packages\pandas\core\resample.py:2359: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`). Please use a specific unit instead.
+    + Timedelta(days=1, unit=edges_dti.unit).as_unit(edges_dti.unit)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+116 passed, 64 warnings in 40.94s

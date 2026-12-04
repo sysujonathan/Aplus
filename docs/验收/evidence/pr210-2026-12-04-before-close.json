@@ -1,0 +1,67 @@
+{
+  "captured_at": "2026-12-04T09:53:19.190708+08:00",
+  "restarted_at": "2026-12-04T09:50:31.1745618+08:00",
+  "windows": 26300,
+  "code_head": "d428745186404c93c6528c5c50e0cda2324456ac",
+  "alerts": [
+    {
+      "name": "600000 趋势线提醒",
+      "code": "sh.600000",
+      "source": "腾讯分钟行情",
+      "adjustment": "不复权",
+      "timeframe": "5m",
+      "active_after": "2026-12-04T01:52:47.477006+00:00",
+      "condition": "above",
+      "cursor": "",
+      "status": "绘图价位已更新，等待下一根已收盘 K 线",
+      "drawing_geometry": {
+        "kind": "trend",
+        "points": [
+          [
+            "2026-12-02 14:30",
+            10.06
+          ],
+          [
+            "2026-12-03 14:00",
+            10.11
+          ]
+        ],
+        "extendLeft": false,
+        "extendRight": true
+      },
+      "latest_cached_closed_bar": "2026-12-04 09:50"
+    },
+    {
+      "name": "600000 平行通道提醒",
+      "code": "sh.600000",
+      "source": "腾讯分钟行情",
+      "adjustment": "不复权",
+      "timeframe": "5m",
+      "active_after": "2026-12-04T01:52:54.691752+00:00",
+      "condition": "inside_channel",
+      "cursor": "",
+      "status": "绘图价位已更新，等待下一根已收盘 K 线",
+      "drawing_geometry": {
+        "kind": "channel",
+        "points": [
+          [
+            "2026-12-02 13:45",
+            10.09
+          ],
+          [
+            "2026-12-03 13:25",
+            10.129999999999999
+          ],
+          [
+            "2026-12-03 13:25",
+            10.35
+          ]
+        ],
+        "extendLeft": false,
+        "extendRight": true
+      },
+      "latest_cached_closed_bar": "2026-12-04 09:50"
+    }
+  ],
+  "events_on_or_after_0955": []
+}
