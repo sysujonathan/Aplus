@@ -21,7 +21,7 @@ import pandas as pd
 from PIL import ImageDraw, ImageTk
 
 from workbench.chart_workspace import (
-    History, POINT_COUNTS, TOOLS, aggregate_minutes, create_alert, evaluate_alert, identity,
+    History, POINT_COUNTS, TOOLS, aggregate_minutes, create_alert, evaluate_alert, fib_projection_price, identity,
     make_drawing, minute_frame, risk_readout, session_counts, validate_document,
 )
 from .chart_renderer import render_chart
@@ -508,6 +508,30 @@ class ChartWorkspaceDialog:
                                 fill=settings['count_color'], font=('Segoe UI', settings['count_size']),
                                 tags='overlay')
 
+    def _fib_overlay_levels(self, obj, screen_points):
+        options = obj.get('web') or {}
+        prices = [float(point[1]) for point in obj['points']]
+        left, right = self._info.get('price_x', (0, self.canvas.winfo_width()))
+        projection = len(prices) == 3
+        extension = options.get('fibExtend', 'right') if projection else 'right'
+        x1 = left if extension in ('left', 'both') else min(point[0] for point in screen_points)
+        x2 = right if extension in ('right', 'both') else max(point[0] for point in screen_points)
+        levels = options.get('fibLevels')
+        ratios = ([level['value'] for level in levels if level.get('enabled')]
+                  if projection and levels else obj.get('levels', [0, .5, 1]))
+        low, high = map(float, self._info['price_bounds'])
+        top, bottom = map(float, self._info['price_y'])
+        for ratio in map(float, ratios):
+            try:
+                price = fib_projection_price(prices, ratio,
+                    log=projection and options.get('fibLog', False),
+                    reverse=projection and options.get('fibReverse', False))
+            except OverflowError:
+                continue
+            if math.isfinite(price) and price > 0:
+                y = bottom - (price - low) / (high - low or 1) * (bottom - top)
+                yield ratio, price, x1, x2, y
+
     def _draw_object(self, obj, *, selected=False):
         points = [self._xy(point) for point in obj['points']]
         if any(point is None for point in points):
@@ -516,13 +540,9 @@ class ChartWorkspaceDialog:
         color, width = obj.get('color', '#26b9c5'), int(obj.get('width', 2))
         kind = obj['kind']; x_right = self._info.get('price_x', (0, self.canvas.winfo_width()))[1]
         if kind == 'fib':
-            (x1, y1), (x2, y2) = points
-            levels = obj.get('levels', [0, .5, 1])
-            for level in levels:
-                y = y1+(y2-y1)*float(level)
-                self.canvas.create_line(min(x1,x2), y, x_right, y, fill=color, width=width, tags=tag)
-                price = obj['points'][0][1]+(obj['points'][1][1]-obj['points'][0][1])*float(level)
-                self.canvas.create_text(min(x1,x2)+4, y-2, text=f'{level:g} ({price:.3f})',
+            for level, price, x1, x2, y in self._fib_overlay_levels(obj, points):
+                self.canvas.create_line(x1, y, x2, y, fill=color, width=width, tags=tag)
+                self.canvas.create_text(x1+4, y-2, text=f'{level:g} ({price:.3f})',
                                         fill=color, anchor=tk.SW, tags=tag)
         elif kind in ('ray', 'horizontal', 'vertical'):
             x, y = points[0]
@@ -1165,9 +1185,8 @@ class ChartWorkspaceDialog:
             color=obj.get('color','#26b9c5'); width=int(obj.get('width',2)); kind=obj['kind']
             right=self._info.get('price_x',(0,image.width))[1]
             if kind=='fib':
-                for level in obj.get('levels',[0,.5,1]):
-                    y=pts[0][1]+(pts[1][1]-pts[0][1])*float(level)
-                    draw.line((min(pts[0][0],pts[1][0]),y,right,y),fill=color,width=width)
+                for _, _, x1, x2, y in self._fib_overlay_levels(obj, pts):
+                    draw.line((x1,y,x2,y),fill=color,width=width)
             elif kind in ('ray', 'horizontal', 'vertical'):
                 x, y = pts[0]
                 left = self._info.get('price_x', (0, right))[0]

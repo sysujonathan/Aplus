@@ -13,7 +13,7 @@ FAVORITES = (
     ('trend','趋势线'), ('ray','水平射线'), ('up','向上箭头'), ('down','向下箭头'),
     ('rectangle','矩形'), ('channel','平行通道'), ('arrow','箭头标记'), ('path','路径'),
 )
-FAVORITE_CHOICES = (*FAVORITES, ('horizontal','水平线'), ('vertical','垂直线'), ('text','文字'), ('smile','图标'), ('ruler','测量'),
+FAVORITE_CHOICES = (*FAVORITES, ('fibExtension','斐波那契趋势扩展'), ('horizontal','水平线'), ('vertical','垂直线'), ('text','文字'), ('smile','图标'), ('ruler','测量'),
                     ('zoom','框选放大'), ('zoomOut','框选缩小'))
 GROUPS = {
     'cross': [('十字线','cross'),('圆点','cursor-dot'),('箭头','cursor-arrow'),
@@ -22,7 +22,7 @@ GROUPS = {
               ('水平线','horizontal'),('水平射线','ray'),('垂直线','vertical'),('横线',None),
               ('通道',),('平行通道','channel'),('回归趋势',None),('平顶/平底',None),('不相交通道',None),
               ('分叉线',),('分叉线',None),('希夫干草叉',None),('改良希夫干草叉',None),('内部分叉线',None)],
-    'fib': [('斐波那契',),('斐波那契回撤','fib'),('斐波那契趋势扩展',None),
+    'fib': [('斐波那契',),('斐波那契回撤','fib'),('斐波那契趋势扩展','fibExtension'),
             ('斐波那契通道',None),('斐波那契时区',None),('斐波那契速度阻力扇',None),
             ('斐波那契趋势时间',None),('斐波那契圈',None),('斐波那契螺旋',None),
             ('斐波那契速度阻力弧',None),('斐波那契楔形',None),('倾斜扇形',None),

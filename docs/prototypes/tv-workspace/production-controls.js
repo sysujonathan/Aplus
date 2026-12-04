@@ -360,7 +360,8 @@ window.openAlertEditor = (id, drawingId = null) => {
   const drawingKind = alert?.drawing_geometry?.kind || object?.type;
   const channelDrawing = drawingKind === 'channel' || drawingKind === 'rectangle';
   const fibDrawing = drawingKind === 'fib';
-  const drawingName = ({channel:'平行通道',trend:'趋势线',ray:'水平射线',
+  const drawingName = (object?.fibExtension || alert?.drawing_geometry?.fibExtension) ? '斐波那契趋势扩展'
+    : ({channel:'平行通道',trend:'趋势线',ray:'水平射线',
     rectangle:'矩形',fib:'斐波那契回撤'})[drawingKind] || '水平线';
   document.querySelector('#alertModal header b').textContent = linked ? `${drawingName}收盘提醒`
     : alert ? '编辑提醒' : '创建提醒';

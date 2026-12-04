@@ -28,7 +28,7 @@ const focusIndex = index => {
   return chartCoordinates.project({date,value:1},bars,activeTimeframeUnit).index;
 };
 const toolNames = {
-  fib: '斐波那契回撤', long: '多头仓位', ray: '水平射线', trend: '趋势线',
+  fib: '斐波那契回撤', fibExtension: '斐波那契趋势扩展', long: '多头仓位', ray: '水平射线', trend: '趋势线',
   horizontal: '水平线', vertical: '垂直线',
   short: '空头仓位', rectangle: '矩形', up: '向上箭头', down: '向下箭头',
   arrow: '箭头标记', path: '路径', channel: '平行通道', text: '文字', ruler: '测量'
@@ -386,12 +386,14 @@ function ensureFibSettings(object) {
   if (!object || object.type !== 'fib') return object;
   object.fibLevels = Array.isArray(object.fibLevels) && object.fibLevels.length
     ? object.fibLevels
-    : fibLevelDefaults.map(([value, enabled, color]) => ({ value, enabled, color }));
+    : fibLevelDefaults.map(([value, enabled, color]) => ({
+      value, enabled: object.fibExtension ? [0,.618,1,1.618,2.618].includes(value) : enabled, color
+    }));
   object.fibVisibility = object.fibVisibility || structuredClone(fibVisibilityDefaults);
   for (const [key, defaults] of Object.entries(fibVisibilityDefaults)) {
     object.fibVisibility[key] = { ...defaults, ...(object.fibVisibility[key] || {}) };
   }
-  object.fibExtend = object.fibExtend || 'none';
+  object.fibExtend = object.fibExtend || (object.fibExtension ? 'right' : 'none');
   object.fibLevelFormat = object.fibLevelFormat || 'value';
   object.fibLabelHorizontal = object.fibLabelHorizontal || 'left';
   object.fibLabelVertical = object.fibLabelVertical || 'middle';
@@ -402,21 +404,27 @@ function ensureFibSettings(object) {
 }
 
 function fibLevelPrice(object, level) {
-  const ratio = object.fibReverse ? 1 - Number(level.value) : Number(level.value);
+  const extension = object.fibExtension && object.c;
+  const value = Number(level.value);
+  const ratio = object.fibReverse ? (extension ? -value : 1 - value) : value;
   const a = object.a.value, b = (object.b || object.a).value;
-  return object.fibLog ? Math.exp(Math.log(a) + (Math.log(b) - Math.log(a)) * ratio)
-    : a + (b - a) * ratio;
+  const base = extension ? object.c.value : a;
+  return object.fibLog ? Math.exp(Math.log(base) + (Math.log(b) - Math.log(a)) * ratio)
+    : base + (b - a) * ratio;
 }
 
-function loadFibTemplate() {
-  if (drawingTemplates.fib) return structuredClone(drawingTemplates.fib);
-  if (chartBoot.production) return null;
+function loadFibTemplate(extension) {
+  const saved = drawingTemplates[extension ? 'fibExtension' : 'fib'];
+  if (saved) return structuredClone(saved);
+  if (chartBoot.production || extension) return null;
   try { return JSON.parse(localStorage.getItem(`${tvStateKey}-fib-template`) || 'null'); } catch (_) { return null; }
 }
 
 function saveFibTemplate(object) {
-  const template = Object.fromEntries(Object.entries(object).filter(([key]) => key === 'color' || key === 'width' || key === 'dash' || key.startsWith('fib')));
-  drawingTemplates.fib = structuredClone(template);savePrototypeState();
+  const template = Object.fromEntries(Object.entries(object).filter(([key]) =>
+    key === 'color' || key === 'width' || key === 'dash' || (key.startsWith('fib') && key !== 'fibExtension')));
+  drawingTemplates[object.fibExtension ? 'fibExtension' : 'fib'] = structuredClone(template);
+  savePrototypeState();
 }
 
 function objectVisibleAtTimeframe(object) {
@@ -822,10 +830,14 @@ function renderWorkspace(mode = 'all') {
     const selectedDrawing=visibleObjects.find(item=>item.id===selectedId);
     visibleObjects.filter(item=>item!==selectedDrawing).forEach(item=>drawUserObject(overlay,canvas._view,item));
     if(selectedDrawing)drawUserObject(overlay,canvas._view,selectedDrawing);
+    const threePointDraft = draftAnchor && ['channel','fibExtension'].includes(activeDrawingTool);
     if (draftAnchor && draftCursor) drawUserObject(overlay, canvas._view, {
-      id: 'draft', type: activeDrawingTool==='channel'&&draftPoints.length<2?'trend':activeDrawingTool, a: draftAnchor,
-      b: activeDrawingTool === 'channel' && draftPoints.length > 1 ? draftPoints[1] : draftCursor,
-      c: activeDrawingTool === 'channel' && draftPoints.length > 1 ? draftCursor : undefined,
+      id: 'draft', type: threePointDraft && draftPoints.length < 2 ? 'trend'
+        : activeDrawingTool === 'fibExtension' ? 'fib' : activeDrawingTool, a: draftAnchor,
+      b: threePointDraft && draftPoints.length > 1 ? draftPoints[1] : draftCursor,
+      c: threePointDraft && draftPoints.length > 1 ? draftCursor : undefined,
+      fibExtension: activeDrawingTool === 'fibExtension',
+      fibTrendLine: activeDrawingTool === 'fibExtension',
       points: activeDrawingTool === 'path' ? [...draftPoints, draftCursor] : undefined,
       arrow_marker_version: activeDrawingTool === 'arrow' ? 1 : undefined,
       stop: draftAnchor.value - Math.abs(draftCursor.value - draftAnchor.value) * .55,
@@ -1040,12 +1052,14 @@ function drawUserObject(ctx, view, object, draft = false) {
     registerRect(object.id, startX, ay, endX, by);
   } else if (object.type === 'fib') {
     ensureFibSettings(object);
-    const startX = object.fibExtend === 'left' || object.fibExtend === 'both' ? left : Math.min(ax, bx);
-    const endX = object.fibExtend === 'right' || object.fibExtend === 'both' ? plotRight : Math.max(ax, bx);
+    const third = object.fibExtension ? object.c : null;
+    const cx = third ? xGlobal(third.index) : bx;
+    const startX = object.fibExtend === 'left' || object.fibExtend === 'both' ? left : Math.min(ax, bx, cx);
+    const endX = object.fibExtend === 'right' || object.fibExtend === 'both' ? plotRight : Math.max(ax, bx, cx);
     const enabledLevels = object.fibLevels.map((level,index)=>({...level,levelIndex:index})).filter(level => level.enabled);
-    const renderedLevels = enabledLevels.map(level => {
+    const renderedLevels = enabledLevels.flatMap(level => {
       const value = fibLevelPrice(object, level);
-      return { ...level, valueAtLevel: value, py: y(value) };
+      return Number.isFinite(value) && value > 0 ? [{ ...level, valueAtLevel: value, py: y(value) }] : [];
     });
     if (object.fibBackground && renderedLevels.length > 1) {
       registerRect(object.id,startX,Math.min(...renderedLevels.map(level=>level.py)),endX,Math.max(...renderedLevels.map(level=>level.py)));
@@ -1061,7 +1075,14 @@ function drawUserObject(ctx, view, object, draft = false) {
       ctx.save(); ctx.strokeStyle = object.color || '#4caf50'; ctx.setLineDash(dashPattern(object.fibTrendDash || 'dashed'));
       ctx.globalAlpha *= object.fibTrendAlpha ?? 1;
       ctx.lineWidth = object.fibTrendWidth || object.width || 1;
-      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.restore();
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+      if (third) {
+        const cy = y(third.value);
+        ctx.lineTo(cx, cy);
+        registerSegment(object.id, ax, ay, bx, by);
+        registerSegment(object.id, bx, by, cx, cy);
+      }
+      ctx.stroke(); ctx.restore();
     }
     renderedLevels.forEach(level => {
       ctx.globalAlpha = (draft ? .65 : 1) * (object.alpha ?? 1) *
@@ -1178,6 +1199,9 @@ function drawSelectionHandles(ctx, object, ax, ay, bx, by) {
     {x:ax,y:(ay+by)/2,handle:'rect-a-x'}, {x:bx,y:(ay+by)/2,handle:'rect-b-x'},
     {x:(ax+bx)/2,y:ay,handle:'rect-a-y'}, {x:(ax+bx)/2,y:by,handle:'rect-b-y'}
   );
+  if (object.type === 'fib' && object.fibExtension && object.c) {
+    points.push({x:canvas._view.xGlobal(object.c.index),y:canvas._view.y(object.c.value),handle:'c'});
+  }
   if (object.type === 'channel') {
     const g=channelGeometry(object),v=canvas._view,mid=(g.a.index+g.b.index)/2;
     points=[{x:ax,y:ay,handle:'a'},{x:bx,y:by,handle:'b'},
@@ -1320,14 +1344,18 @@ function placeDrawing(point, snapPrice = true) {
     if (!last || Math.abs(last.index - snapped.index) > .2 || Math.abs(last.value - snapped.value) > .01) draftPoints.push(snapped);
     draftCursor = snapped; renderWorkspace('overlay'); return;
   }
-  if (activeDrawingTool === 'channel' && draftPoints.length < 2) {
-    if(snapped.index===draftAnchor.index){showToast('通道起点和终点需要位于不同K线');return;}
+  const extension = activeDrawingTool === 'fibExtension';
+  const threePoints = extension || activeDrawingTool === 'channel';
+  if (threePoints && draftPoints.length < 2) {
+    if(snapped.index===draftAnchor.index){showToast('起点和终点需要位于不同 K 线');return;}
     draftPoints = [structuredClone(draftAnchor), snapped];
-    draftCursor = snapped; renderWorkspace('overlay'); showToast('点击第三点设置平行通道宽度'); return;
+    draftCursor = snapped; renderWorkspace('overlay');
+    showToast(extension ? '点击第三点确定回调终点' : '点击第三点设置平行通道宽度');
+    return;
   }
-  const finish = activeDrawingTool === 'channel' ? draftPoints[1] : snapped;
+  const finish = threePoints ? draftPoints[1] : snapped;
   const object = {
-    id: `${activeDrawingTool}-${Date.now()}`, type: activeDrawingTool,
+    id: `${activeDrawingTool}-${Date.now()}`, type: extension ? 'fib' : activeDrawingTool,
     a: draftAnchor, b: onePointTools.has(activeDrawingTool) ? draftAnchor : finish,
     priceBasis: /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment,
     color: '#2962ff', width: 2, dash: 'solid', alpha: 1, visible: true, createdAtIndex: replayActive ? replayIndex : bars.length - 1,
@@ -1337,7 +1365,8 @@ function placeDrawing(point, snapPrice = true) {
     object.priceDataset = chartBoot.basisDataset;
   }
   if (object.type === 'fib') {
-    Object.assign(object, structuredClone(loadFibTemplate() || {}));
+    Object.assign(object, loadFibTemplate(extension) || {});
+    if (extension) Object.assign(object,{fibExtension:true,c:snapped,fibTrendLine:object.fibTrendLine ?? true});
     ensureFibSettings(object);
   }
   if (object.type === 'long') object.stop = object.a.value - Math.abs(object.b.value - object.a.value) * .55;
@@ -1362,14 +1391,14 @@ function placeDrawing(point, snapPrice = true) {
     }
   }
   rememberObjects();
-  Object.assign(object,structuredClone(drawingTemplates[object.type] || {}));
+  if (object.type !== 'fib') Object.assign(object,structuredClone(drawingTemplates[object.type] || {}));
   if(object.type==='arrow')object.arrow_marker_version=1;
   if (object.type === 'text' && pendingDrawingText) object.text = pendingDrawingText;
   userObjects.push(object);
   draftAnchor = null; draftCursor = null;
   savePrototypeState(); updateObjectTree();
   selectObject(object.id, point.x, point.y);
-  showToast(`${toolNames[object.type]}已保存到当前标的`);
+  showToast(`${toolNames[activeDrawingTool]}已保存到当前标的`);
   exitDrawingMode();
 }
 
@@ -2325,7 +2354,7 @@ function renderCoordinateSettings(object) {
   const points = object.type==='path' && object.points?.length
     ? object.points.map((point,index)=>({key:`point:${index}`,point}))
     : [{key:'a',point:object.a}, ...(!onePointTools.has(object.type)?[{key:'b',point:object.b||object.a}]:[]),
-       ...(object.type==='channel' && object.c?[{key:'c',point:object.c}]:[])];
+       ...(object.c?[{key:'c',point:object.c}]:[])];
   host.innerHTML = `<div class="coordinate-rows">${points.map(({key,point},index)=>`
     <div class="coordinate-row"><b>#${index+1}（价格，K线）</b><input type="number" min="0.000001" step="any" data-coordinate-point="${key}" data-coordinate-field="value" value="${drawingPriceInput(point.value)}" aria-label="#${index+1} 价格"><input type="number" step="1" min="${chartCoordinates.bounds(bars,activeTimeframeUnit).min+1}" max="${chartCoordinates.bounds(bars,activeTimeframeUnit).max+1}" data-coordinate-point="${key}" data-coordinate-field="index" value="${Math.round(point.index)+1}" aria-label="#${index+1} K线"></div>`).join('')}
     ${['long','short'].includes(object.type)?`<label>止损价格<input id="positionStopPrice" type="number" min="0.000001" step="any" value="${object.stop}"></label>`:''}</div>`;
@@ -2392,7 +2421,8 @@ function openObjectSettings() {
   objectSettingsHistory = {objects:structuredClone(userObjects),dirty:false};
   document.querySelector('#objectModal').classList.toggle('fib-object-modal', object.type === 'fib');
   document.querySelector('#objectModal').dataset.toolType = object.type;
-  document.querySelector('#objectModalTitle').textContent = object.name || toolNames[object.type] || '图形设置';
+  document.querySelector('#objectModalTitle').textContent =
+    object.name || toolNames[object.fibExtension ? 'fibExtension' : object.type] || '图形设置';
   document.querySelector('#objectNameInput').hidden = true;
   document.querySelector('#objectModalTitle').hidden = false;
   configureDrawingTabs(object);
@@ -2434,7 +2464,7 @@ function updateObjectTree() {
   tree.innerHTML = `
     <label data-layer="strategy_visible"><input type="checkbox" ${indicatorSettings.strategy_visible !== false ? 'checked' : ''}><span class="tree-eye">◉</span><b>策略证据</b><small>只读</small></label>
     <label data-layer="ema"><input type="checkbox" ${indicatorSettings.ema ? 'checked' : ''}><span class="tree-eye">◉</span><b>EMA ${indicatorSettings.ema_length}</b><small>指标设置</small></label>
-    ${userObjects.map(item => `<label data-object-id="${escaped(item.id)}" class="${item.id === selectedId ? 'selected' : ''}"><input type="checkbox" ${item.visible === false ? '' : 'checked'}><span class="tree-eye">${item.visible === false ? '○' : '◉'}</span><b>${escaped(item.name || toolNames[item.type] || item.type)}</b><button data-object-lock title="${item.locked ? '解锁图形' : '锁定图形'}" aria-pressed="${Boolean(item.locked)}"><svg><use href="#i-lock"/></svg></button></label>`).join('')}
+    ${userObjects.map(item => `<label data-object-id="${escaped(item.id)}" class="${item.id === selectedId ? 'selected' : ''}"><input type="checkbox" ${item.visible === false ? '' : 'checked'}><span class="tree-eye">${item.visible === false ? '○' : '◉'}</span><b>${escaped(item.name || toolNames[item.fibExtension ? 'fibExtension' : item.type] || item.type)}</b><button data-object-lock title="${item.locked ? '解锁图形' : '锁定图形'}" aria-pressed="${Boolean(item.locked)}"><svg><use href="#i-lock"/></svg></button></label>`).join('')}
     ${chartAlerts.map(alert => `<div class="alert-tree-row" data-alert-id="${escaped(alert.id)}"><input type="checkbox" aria-label="启用提醒" ${alert.enabled === false ? '' : 'checked'}><button data-alert-edit title="编辑提醒">${escaped(alert.name)}</button><small>${({daily:'日',weekly:'周',monthly:'月'})[alert.timeframe] || escaped(alert.timeframe)} · ${(alert.events || []).length}次</small><button data-alert-delete title="删除提醒">×</button></div>`).join('')}`;
   tree.querySelectorAll('[data-alert-id]').forEach(row => {
     row.querySelector('[data-alert-edit]').onclick = () => window.openAlertEditor(row.dataset.alertId);

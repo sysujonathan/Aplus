@@ -85,6 +85,8 @@ CIRCLES = {
 
 
 def icon(master, name, size, color='#B8BBC2', *, filled=False):
+    if name == 'fibExtension':
+        name = 'fib'
     factor = size * 4 / 24
     image = Image.new('RGBA', (size*4, size*4))
     draw = ImageDraw.Draw(image)

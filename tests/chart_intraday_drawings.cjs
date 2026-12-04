@@ -57,21 +57,24 @@ async function run(){
  call('moveObjectFromOriginal(movedChannel,originalChannel,{index:1,value:10},{index:2,value:10.1},null)');
  assert.equal(context.movedChannel.a.date,'2026-10-19 09:40:00');
  // Actually create every supported drawing through the production placement code.
- const kinds=['fib','long','ray','trend','short','rectangle','up','down','arrow','path','channel'];
+ const kinds=['fib','long','ray','trend','short','rectangle','up','down','arrow','path','channel','fibExtension'];
  for(const kind of kinds){context.activeDrawingTool=kind;context.draftAnchor=null;context.draftPoints=[];
    call('placeDrawing({index:210,value:10,x:400,y:200})');
    if(kind==='path'){call('placeDrawing({index:216,value:10.2,x:450,y:190});finishPath()');}
    else if(!['long','short','ray','up','down'].includes(kind)){
      call('placeDrawing({index:222,value:10.4,x:500,y:180})');
-     if(kind==='channel')call('placeDrawing({index:213,value:10.6,x:430,y:160})');
+     if(['channel','fibExtension'].includes(kind))call('placeDrawing({index:213,value:10.6,x:430,y:160})');
    }
-   assert.equal(context.userObjects.at(-1).type,kind);
+   assert.equal(context.userObjects.at(-1).type,kind==='fibExtension'?'fib':kind);
    assert.equal(call('drawingVisibleInWorkspace(userObjects.at(-1))'),true,kind);
  }
  await context.bridgeSaveChain;
  assert.equal(context.bridgeRevision,kinds.length,'rapidly queued edits use acknowledged revisions');
  const original=signatures();
- assert.equal(context.userObjects.length,12);
+ assert.equal(context.userObjects.length,13);
+ assert.equal(context.userObjects.at(-1).fibExtension,true);
+ assert.equal(context.userObjects.at(-1).c.value,10.6);
+ assert.equal(context.userObjects[1].fibExtension,undefined);
  assert.equal(context.userObjects[1].a.date,'2026-10-30 11:05:00');
  assert.equal(call("objectVisibleAtTimeframe({type:'trend',visibility:{m5:false}})"),false);
  assert.equal(call("objectVisibleAtTimeframe({type:'fib',fibVisibility:{minutes:{enabled:true,min:6,max:10}}})"),false);
