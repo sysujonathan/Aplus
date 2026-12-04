@@ -59,8 +59,11 @@ function drawMtrEvidence(ctx, view, data, replayDate) {
     return index<0 ? null : {x:view.xGlobal(index),y:view.y(p.value)};
   };
   const inView=p=>p && p.x>=left && p.x<=right && p.y>=top && p.y<=bottom;
-  const obstacles=(view.rows||[]).map((row,i)=>({left:view.xGlobal(view.begin+i)-view.candleWidth/2-2,
-    right:view.xGlobal(view.begin+i)+view.candleWidth/2+2,top:view.y(row.high)-2,bottom:view.y(row.low)+2}));
+  const obstacles=(view.rows||[]).map((row,i)=>{
+    const high=view.y(row.high),low=view.y(row.low),x=view.xGlobal(view.begin+i);
+    return {left:x-view.candleWidth/2-2,right:x+view.candleWidth/2+2,
+      top:Math.min(high,low)-2,bottom:Math.max(high,low)+2};
+  });
   ctx.save();ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();
   for (const item of data.items||[]) {
     ctx.save();ctx.strokeStyle=item.color;ctx.fillStyle=item.color;ctx.lineWidth=item.selected?1.5:Number(item.width||1);
