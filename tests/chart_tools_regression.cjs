@@ -1057,4 +1057,45 @@ sourceCandles.splice(0,sourceCandles.length,...sourceCandles.map(row=>({...row})
 sourceCandles[0].close = 11;
 assert.equal(heikinContext.heikinAshiAt(1).open,10.75,'replace live history without retaining synthetic OHLC');
 assert.equal(sourceCandles[1].open,20);
+
+const hollowRows = [
+  {close:10},
+  {open:9,high:13,low:8,close:12},
+  {open:16,high:17,low:12,close:14},
+  {open:10,high:14,low:9,close:11},
+  {open:12,high:13,low:7,close:8}
+];
+const bodyMarks = [], markerCenters = [], areaFills = [];
+const styleCtx = {
+  save(){},restore(){},beginPath(){},closePath(){},moveTo(){},lineTo(){},stroke(){},
+  fill(){areaFills.push(this.fillStyle);},
+  fillRect(x,y,width,height){bodyMarks.push({fill:true,color:this.fillStyle,x,y,width,height});},
+  strokeRect(x,y,width,height){bodyMarks.push({fill:false,color:this.strokeStyle,x,y,width,height});},
+  arc(x,y){markerCenters.push([x,y]);}
+};
+const newStyles = vm.createContext({bars:hollowRows,chartPrice:String});
+vm.runInContext(['drawHollowCandles','drawHighLowChart','drawHlcArea','drawCloseSeries'].map(extract).join('\n'),newStyles);
+const hollowView = {rows:hollowRows.slice(1),begin:1,candleWidth:10,xGlobal:index=>index * 10,y:value=>100-value};
+newStyles.drawHollowCandles(styleCtx,hollowView);
+assert.deepEqual(bodyMarks.map(mark=>[mark.fill,mark.color]),[
+  [false,'#f5f5f5'],[true,'#f5f5f5'],[false,'#2962ff'],[true,'#2962ff']
+]);
+bodyMarks.length = 0;
+newStyles.drawHighLowChart(styleCtx,{...hollowView,y:value=>value});
+assert.deepEqual(bodyMarks.map(mark=>[mark.y,mark.height]),[[8,5],[12,5],[9,5],[7,6]],
+  'full high-low range must also render on an inverted axis');
+const edgeLabels = [];
+const labelCtx = {...styleCtx, measureText:()=>({width:14}),
+  fillText:(label,x,y)=>edgeLabels.push([label,y])};
+for (const reverse of [false,true]) {
+  edgeLabels.length=0;
+  newStyles.drawHighLowChart(labelCtx,{...hollowView,rows:[{high:20,low:10}],top:42,
+    plotHeight:482,candleWidth:37.7,y:value=>(value===20)===reverse?521.92:44.08});
+  assert.deepEqual(edgeLabels,reverse?[['10',42],['20',511]]:[['20',42],['10',511]]);
+}
+newStyles.drawCloseSeries(styleCtx,hollowView,'markedLine');
+assert.deepEqual(markerCenters,[[10,88],[20,86],[30,89],[40,92]]);
+areaFills.length = 0;
+newStyles.drawHlcArea(styleCtx,hollowView);
+assert.deepEqual(areaFills,['rgba(82,182,167,.25)','rgba(74,115,217,.25)']);
 console.log(JSON.stringify({ok:true}));
