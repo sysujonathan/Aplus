@@ -45,6 +45,56 @@ def client(exchange, *, demo=True):
                       demo=demo, opener=exchange.open)
 
 
+@pytest.mark.parametrize('kind', ['limit', 'market'])
+@pytest.mark.parametrize('action,leg,label,wrong,relation', [
+    ('开多', 'tp', '止盈', '62000', '高于'),
+    ('开多', 'sl', '止损', '64000', '低于'),
+    ('开空', 'tp', '止盈', '64000', '低于'),
+    ('开空', 'sl', '止损', '62000', '高于'),
+])
+@pytest.mark.parametrize('equal', [False, True])
+def test_reversed_or_equal_protection(kind, action, leg, label, wrong, relation, equal):
+    price = '63000'
+    protection = {leg: price if equal else wrong}
+    args = ('long_short_mode', action, 'cross', kind, '1', price)
+    message = f'{action}{label}触发价必须{relation}'
+    if kind == 'limit':
+        with pytest.raises(ValueError, match=message + '委托价'):
+            CONTRACT.prepare(*args, **protection)
+    else:
+        order = CONTRACT.prepare(*args, **protection)
+        exchange = Exchange(response(dict(instId=INSTRUMENT, last=price)))
+        with pytest.raises(OKXError, match=message + '最新成交价.*委托未提交'):
+            client(exchange).place(order)
+        assert [(call[1], call[2]) for call in exchange.calls] == [
+            ('GET', f'/api/v5/market/ticker?instId={INSTRUMENT}'),
+        ]
+
+
+@pytest.mark.parametrize('action,tp,sl', [
+    ('开多', '64000', '62000'), ('开空', '62000', '64000'),
+])
+def test_market_protection_validated_before_post(action, tp, sl):
+    order = CONTRACT.prepare('long_short_mode', action, 'cross', 'market', '1', tp=tp, sl=sl)
+    exchange = Exchange(response(dict(instId=INSTRUMENT, last='63000')),
+                        response(dict(sCode='0', ordId='123', clOrdId=order.client_id)))
+    assert client(exchange).place(order) == '123'
+    assert [call[1] for call in exchange.calls] == ['GET', 'POST']
+    assert json.loads(exchange.calls[-1][3]) == order.payload
+
+
+@pytest.mark.parametrize('ticker_reply', [
+    response(), response(dict(instId=INSTRUMENT, last='0')),
+    response(dict(instId='BTC-USDT', last='63000')), OSError('offline'),
+])
+def test_market_protection_requires_valid_ticker(ticker_reply):
+    order = CONTRACT.prepare('long_short_mode', '开多', 'cross', 'market', '1', tp='64000')
+    exchange = Exchange(ticker_reply)
+    with pytest.raises(OKXError, match='最新成交价，委托未提交'):
+        client(exchange).place(order)
+    assert [call[1] for call in exchange.calls] == ['GET']
+
+
 @pytest.mark.parametrize('demo', [True, False])
 def test_signing_and_market_order(demo):
     order = CONTRACT.prepare('long_short_mode', '开空', 'isolated', 'market', '2')

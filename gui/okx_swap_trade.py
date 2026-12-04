@@ -89,7 +89,7 @@ class SwapTradeDialog(OKXTradeDialog):
         for key, label, headings in (
             ('positions', '持仓', ('方向', '保证金', '张数', 'BTC', '开仓均价', '杠杆', '未实现盈亏 (USDT)', '盈亏率')),
             ('orders', '当前订单', ('订单号', '类型', '方向', '张数', '限价 / 触发价', '止盈', '止损', '状态')),
-            ('history', '订单历史（近 7 日）', ('订单号', '类型', '方向', '张数', '委托价', '成交均价', '成交张数', '状态')),
+            ('history', '订单历史（最近一页）', ('订单号', '类型', '方向', '张数', '委托价', '成交均价', '成交张数', '状态')),
         ):
             pane = ttk.Frame(tabs)
             tabs.add(pane, text=label)

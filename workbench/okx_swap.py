@@ -18,6 +18,19 @@ ACTIONS = {
 }
 
 
+def _validate_protection(action, attached, reference, reference_label):
+    for key, label, must_be_above in (
+        ('tpTriggerPx', '止盈', action == '开多'),
+        ('slTriggerPx', '止损', action == '开空'),
+    ):
+        if key not in attached:
+            continue
+        trigger = Decimal(attached[key])
+        if trigger == reference or (trigger > reference) != must_be_above:
+            relation = '高于' if must_be_above else '低于'
+            raise ValueError(f'{action}{label}触发价必须{relation}{reference_label}（{reference:f} USDT）')
+
+
 @dataclass(frozen=True)
 class Contract:
     face: Decimal
@@ -86,6 +99,8 @@ class Contract:
                     f'{prefix}OrdPx': '-1',
                 })
         if attached:
+            if kind == 'limit':
+                _validate_protection(action, attached, Decimal(payload['px']), '委托价')
             attach_id = uuid4().hex
             payload['attachAlgoOrds'] = [{'attachAlgoClOrdId': attach_id, **attached}]
         return SwapOrder(client_id, action, self.btc(size), payload)
@@ -143,6 +158,19 @@ class SwapClient(OKXClient):
                     if (size > 0 and order.payload['side'] == 'sell' or
                             size < 0 and order.payload['side'] == 'buy'):
                         raise OKXError('同一保证金模式已有反向净仓，请先单独平仓')
+        attached = order.payload.get('attachAlgoOrds')
+        if order.payload['ordType'] == 'market' and attached:
+            try:
+                ticker = self._get('market/ticker', instId=INSTRUMENT)
+                if ticker.get('instId') != INSTRUMENT:
+                    raise ValueError('合约不匹配')
+                reference = _positive_decimal(ticker.get('last'), '最新成交价')
+            except (OKXError, ValueError):
+                raise OKXError('未能读取有效的永续最新成交价，委托未提交') from None
+            try:
+                _validate_protection(order.action, attached[0], reference, '最新成交价')
+            except ValueError as error:
+                raise OKXError(f'{error}，委托未提交') from None
         reply = self._request('POST', ORDER_PATH, order.payload)
         code = _error_code(reply.get('sCode'))
         if code and code != '0' and code not in UNCERTAIN_CODES:
