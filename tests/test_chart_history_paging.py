@@ -95,9 +95,17 @@ def test_native_candidate_pan_preserves_anchors_and_loads_to_first_bar(tmp_path)
     import subprocess
     if os.name != 'nt':
         pytest.skip('Windows WebView2')
-    result = subprocess.run([sys.executable, str(Path(__file__)), str(tmp_path)],
+    command = [sys.executable, str(Path(__file__))]
+    result = subprocess.run([*command, str(tmp_path)],
                             capture_output=True, text=True, timeout=50)
-    assert result.returncode == 0, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    if result.returncode and 'WebView2 initialization failed' in output and '0x80004004' in output:
+        # Retry only the native controller's startup abort with a clean profile.
+        # Loaded-page and paging assertions still fail on the first attempt.
+        result = subprocess.run([*command, str(tmp_path / 'retry')],
+                                capture_output=True, text=True, timeout=50)
+        output += '\nWebView2 startup retry:\n' + result.stdout + result.stderr
+    assert result.returncode == 0, output
     assert 'periods=8' in result.stdout
 
 

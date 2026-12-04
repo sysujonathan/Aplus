@@ -298,6 +298,29 @@ def test_custom_chart_style_can_hide_volume_and_reports_ema_coordinates():
     assert info['price_bounds'][0] < min(frame.low) and info['price_bounds'][1] > max(frame.high)
 
 
+@pytest.mark.parametrize('unit', ['weekly', 'monthly'])
+@pytest.mark.parametrize('first_period, known_sum', [
+    ([float('nan'), float('nan')], None),
+    ([float('nan'), 40.], 40.),
+    ([0., float('nan')], 0.),
+])
+def test_chart_boot_retains_missing_volume_in_calendar_bars(tmp_path, unit, first_period, known_sum):
+    import math
+    frame = bars(['2026-11-02', '2026-11-03', '2026-12-01'], [10., 11., 12.]).assign(
+        volume=[*first_period, 100.])
+    boot = workspace_boot(Store(tmp_path), dict(frame=frame, code='sz.000001', timeframe='daily',
+        record={'source':'tickflow','adjustment':'前复权'}))
+    first, second = boot['series'][unit]
+    if known_sum is None:
+        assert math.isnan(first['volume'])
+    else:
+        assert first['volume'] == known_sum
+    assert first.get('volumePartial', False) == (known_sum is not None)
+    assert (first['open'], first['close']) == (frame.iloc[0].open, frame.iloc[1].close)
+    assert second['volume'] == 100.
+    assert 'volumePartial' not in second
+
+
 def test_weekly_and_monthly_views_are_derived_only_from_real_daily_bars():
     frame = bars(pd.bdate_range('2026-01-05',periods=30).strftime('%Y-%m-%d').tolist())
     weekly = resample_daily(frame,'weekly'); monthly = resample_daily(frame,'monthly')

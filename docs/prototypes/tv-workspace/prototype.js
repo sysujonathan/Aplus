@@ -226,7 +226,7 @@ function drawLastPrice(ctx, value, y, width, right, showTag = true) {
 function updateReadout(row) {
   const volumeLegend = document.querySelector('#volumeLegend');
   if (volumeLegend && !volumeLegend.hidden && typeof formatBarVolume === 'function') {
-    volumeLegend.textContent = `成交量  ${formatBarVolume(row.volume)}`;
+    volumeLegend.textContent = `成交量  ${formatBarVolume(row.volume,row.volumePartial)}`;
   }
   if (typeof updateReferenceReadout === 'function') updateReferenceReadout();
   const dateNode = document.querySelector('#readoutDate');

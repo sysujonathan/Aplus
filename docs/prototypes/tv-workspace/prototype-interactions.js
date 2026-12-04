@@ -569,8 +569,9 @@ function storedAlertPeriod(unit) {
   return ({m1:'1m',m5:'5m',m15:'15m',m30:'30m',m60:'1h'})[unit] || unit;
 }
 
-function formatBarVolume(value) {
-  return Number.isFinite(value) && value >= 0 ? value.toLocaleString('zh-CN', {maximumFractionDigits:8}) : '—';
+function formatBarVolume(value, partial = false) {
+  if (!Number.isFinite(value) || value < 0) return '—';
+  return value.toLocaleString('zh-CN', {maximumFractionDigits:8}) + (partial ? '（部分）' : '');
 }
 
 function drawVolumePane(ctx, view) {
@@ -738,6 +739,70 @@ function drawHlcArea(ctx, view) {
   ctx.restore();
 }
 
+function drawBaselineChart(ctx, view) {
+  const {rows, xGlobal, begin, y, top, plotHeight, left, plotWidth} = view;
+  const source = indicatorSettings.baseline_source || 'close';
+  const lowY = y(view.low), highY = y(view.high);
+  const level = Number(indicatorSettings.baseline_level ?? 50);
+  const fraction = clamp(Number.isFinite(level) ? level : 50,0,100) / 100;
+  const baseY = lowY + (highY-lowY)*fraction;
+  const points = rows.map((row,index)=>[xGlobal(begin+index),y(AplusChartIndicators.source(row,source))]);
+  const bands = [
+    {edge:highY,stroke:'#52b6a7',fill:'rgba(82,182,167,.23)'},
+    {edge:lowY,stroke:'#628cf3',fill:'rgba(98,140,243,.23)'}
+  ];
+  for (const band of bands) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left,Math.min(band.edge,baseY),plotWidth,Math.abs(band.edge-baseY));
+    ctx.clip();
+    ctx.beginPath();
+    ctx.moveTo(points[0][0],baseY);
+    points.forEach(point=>ctx.lineTo(...point));
+    ctx.lineTo(points.at(-1)[0],baseY);
+    ctx.closePath();
+    ctx.fillStyle = band.fill;
+    ctx.fill();
+    ctx.beginPath();
+    points.forEach((point,index)=>index ? ctx.lineTo(...point) : ctx.moveTo(...point));
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = band.stroke;
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (baseY <= top || baseY >= top+plotHeight) return;
+  ctx.save();
+  ctx.beginPath();ctx.moveTo(left,baseY);ctx.lineTo(left+plotWidth,baseY);
+  ctx.strokeStyle = '#9299a6';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4,4]);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPriceColumns(ctx, view) {
+  const {rows, xGlobal, begin, y, candleWidth} = view;
+  const source = indicatorSettings.column_source || 'close';
+  const width = Math.max(1,candleWidth*.7);
+  const base = y(view.low);
+  ctx.save();
+  rows.forEach((row,index) => {
+    const x = xGlobal(begin+index), value = y(AplusChartIndicators.source(row,source));
+    const previous = indicatorSettings.column_previous_close !== false
+      ? (bars[begin+index-1]?.close ?? row.open) : row.open;
+    ctx.fillStyle = row.close >= previous ? '#f5f5f5' : '#2962ff';
+    ctx.fillRect(x-width/2,Math.min(value,base),width,Math.max(1,Math.abs(value-base)));
+  });
+  ctx.restore();
+}
+
+function volumeCandleWidths(rows, candleWidth) {
+  const known = row => !row.volumePartial && Number.isFinite(row.volume) && row.volume >= 0;
+  const largest = rows.reduce((max,row)=>known(row) ? Math.max(max,row.volume) : max,0);
+  return rows.map(row=>known(row)
+    ? Math.max(1,largest > 0 ? candleWidth*.9*row.volume/largest : 0) : null);
+}
+
 function logPriceBounds(low, high) {
   const bottom = Math.log(low), top = Math.log(high);
   const padding = Math.max(top - bottom, .02) * .08;
@@ -843,7 +908,8 @@ function renderWorkspace(mode = 'all') {
   if (volumeLegend && !volumeLegend.hidden) {
     volumeLegend.style.top = `${volumePane.top + 2}px`;
     const index = hoverPoint ? Math.round(hoverPoint.index) : replayIndex;
-    volumeLegend.textContent = `成交量  ${formatBarVolume(index <= replayIndex ? bars[index]?.volume : null)}`;
+    const row = index <= replayIndex ? bars[index] : null;
+    volumeLegend.textContent = `成交量  ${formatBarVolume(row?.volume,row?.volumePartial)}`;
   }
   if (!rows.length) {
     if (renderBase) { ctx.clearRect(0, 0, width, height); ctx.fillStyle=css('--bg');ctx.fillRect(0,0,width,height); }
@@ -971,6 +1037,9 @@ function renderWorkspace(mode = 'all') {
   if (openReadout) openReadout.hidden = ['hlcBars','hlcArea','highLow'].includes(chartType);
   const closeReadout = document.querySelector('#readoutClose');
   if (closeReadout) closeReadout.hidden = chartType === 'highLow';
+  const volumeWidths = chartType === 'volumeCandles' ? volumeCandleWidths(rows,candleWidth) : null;
+  const volumeWarning = document.querySelector('#volumeCandleData');
+  if (volumeWarning) volumeWarning.hidden = !volumeWidths?.includes(null);
   if (['line','area','stepLine','markedLine'].includes(chartType)) {
     drawCloseSeries(ctx, canvas._view, chartType);
   } else if (chartType === 'ohlcBars' || chartType === 'hlcBars') {
@@ -981,12 +1050,19 @@ function renderWorkspace(mode = 'all') {
     drawHighLowChart(ctx, canvas._view);
   } else if (chartType === 'hlcArea') {
     drawHlcArea(ctx, canvas._view);
+  } else if (chartType === 'baseline') {
+    drawBaselineChart(ctx, canvas._view);
+  } else if (chartType === 'columns') {
+    drawPriceColumns(ctx, canvas._view);
   } else {
-    const bodyWidth = max(1, candleWidth * .62);
+    const defaultWidth = max(1, candleWidth * .62);
     ctx.lineWidth = 1.2;
     (heikinRows || rows).forEach((row, index) => {
       const px = xFor(index, candleLeft, candleWidth);
-      const color = row.close >= row.open ? '#f5f5f5' : '#2962ff';
+      const previous = volumeWidths && indicatorSettings.volume_candle_previous_close
+        ? (bars[visible.begin+index-1]?.close ?? row.open) : row.open;
+      const color = row.close >= previous ? '#f5f5f5' : '#2962ff';
+      const bodyWidth = volumeWidths ? (volumeWidths[index] ?? 1) : defaultWidth;
       ctx.strokeStyle = color; ctx.fillStyle = color;
       ctx.beginPath(); ctx.moveTo(px, y(row.high)); ctx.lineTo(px, y(row.low)); ctx.stroke();
       const openY = y(row.open), closeY = y(row.close);
@@ -2137,7 +2213,7 @@ function updateCrosshair(point) {
   }
   crosshair.style.setProperty('--cy', `${cursorY}px`);
   document.querySelector('#crossPrice').textContent = inVolume
-    ? formatBarVolume(row?.volume) : chartPrice(price);
+    ? formatBarVolume(row?.volume,row?.volumePartial) : chartPrice(price);
   document.querySelector('#crossDate').textContent = date;
   crosshair.classList.toggle('show',cursorMode==='cross'||Boolean(activeDrawingTool));
   const indicator=document.querySelector('#cursorIndicator');
@@ -2567,6 +2643,9 @@ function openPlotMenu(event) {
     if (!object.locked && !indicatorSettings.lock_drawings) {
       choices.push(['删除绘图', () => { select(); deleteSelectedDrawing(); }]);
     }
+  }
+  if (['baseline','columns','volumeCandles'].includes(indicatorSettings.chart_type)) {
+    choices.push(['图表样式设置', openChartStyleSettings]);
   }
   choices.push(['重置视图', resetChartView]);
   showPlotMenu(event, choices);

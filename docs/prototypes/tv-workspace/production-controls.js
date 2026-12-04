@@ -538,11 +538,59 @@ function chartControlMenu(title, choices) {
   openWorkspaceModal('chartControlModal');
 }
 const chartTypeLabels = {
-  candles:'蜡烛图', hollowCandles:'空心蜡烛', heikinAshi:'平均K线',
+  candles:'蜡烛图', hollowCandles:'空心蜡烛', heikinAshi:'平均K线', volumeCandles:'成交量蜡烛',
   ohlcBars:'OHLC 棒形图', hlcBars:'HLC 棒形图', highLow:'高低价图',
   line:'折线图', stepLine:'阶梯线', markedLine:'带标记折线',
-  area:'面积图', hlcArea:'HLC 面积图'
+  area:'面积图', hlcArea:'HLC 面积图', baseline:'基准线图', columns:'价格柱状图'
 };
+function openChartStyleSettings() {
+  const type = indicatorSettings.chart_type;
+  const fields = {
+    baseline:[['baseline_source','价格来源','source','close'],['baseline_level','基准线高度 (%)','number',50]],
+    columns:[['column_source','价格来源','source','close'],['column_previous_close','按前一收盘价着色','checkbox',true]],
+    volumeCandles:[['volume_candle_previous_close','按前一收盘价着色','checkbox',false]]
+  }[type];
+  if (!fields) return;
+  document.querySelector('#chartControlTitle').textContent = chartTypeLabels[type];
+  const body = document.querySelector('#chartControlBody');
+  body.replaceChildren();
+  for (const [key,label,kind,defaultValue] of fields) {
+    const wrapper = document.createElement('label');
+    wrapper.className = 'chart-style-setting';
+    wrapper.textContent = label;
+    const control = document.createElement(kind === 'source' ? 'select' : 'input');
+    if (kind === 'source') {
+      const sources = {close:'收盘价',open:'开盘价',high:'最高价',low:'最低价',
+        hl2:'(H+L)/2',hlc3:'(H+L+C)/3',ohlc4:'(O+H+L+C)/4'};
+      for (const [value,name] of Object.entries(sources)) control.add(new Option(name,value));
+    } else {
+      control.type = kind;
+      if (kind === 'number') {
+        control.min = '0';
+        control.max = '100';
+        control.step = '1';
+      }
+    }
+    const old = indicatorSettings[key] ?? defaultValue;
+    if (kind === 'checkbox') control.checked = Boolean(old);
+    else control.value = old;
+    control.addEventListener('change',()=>{
+      const value = kind === 'checkbox' ? control.checked :
+        kind === 'number' ? control.valueAsNumber : control.value;
+      if (!control.checkValidity() || (kind === 'number' && !Number.isFinite(value))) {
+        control.value = indicatorSettings[key] ?? defaultValue;
+        return;
+      }
+      rememberObjects();
+      indicatorSettings[key] = value;
+      savePrototypeState();
+      renderWorkspace();
+    });
+    wrapper.append(control);
+    body.append(wrapper);
+  }
+  openWorkspaceModal('chartControlModal');
+}
 function setChartType(type) {
   if (!Object.hasOwn(chartTypeLabels,type)) return false;
   if (type === indicatorSettings.chart_type) return true;
