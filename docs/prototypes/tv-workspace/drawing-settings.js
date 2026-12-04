@@ -130,7 +130,7 @@ function drawAxisPriceTags(ctx, view, countdown = '', levelTags = []) {
       ctx.beginPath();ctx.moveTo(view.width-view.right,item.py);
       ctx.lineTo(view.width-view.right+5,item.labelY);ctx.stroke();ctx.restore();
     }
-    priceTag(ctx,chartPrice(item.value),item.labelY,item.color,view.width,view.right,item.subtitle);
+    priceTag(ctx,(view.axisPrice || chartPrice)(item.value),item.labelY,item.color,view.width,view.right,item.subtitle);
   });
 }
 function configureDrawingTabs(object) {

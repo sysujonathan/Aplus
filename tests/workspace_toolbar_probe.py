@@ -121,6 +121,29 @@ def child(session):
                           dialog.close();
                           return indicatorSettings.horizontal_grid===false;
                         })()""")
+                    elif operation=='relative-price-axis':
+                        assert window.evaluate_js("""(() => {
+                          function selectMode(label) {
+                            const view=canvas._view, rect=canvas.getBoundingClientRect();
+                            canvas.dispatchEvent(new MouseEvent('contextmenu',{
+                              clientX:rect.left+view.width-view.right/2,
+                              clientY:rect.top+view.top+view.plotHeight/2,
+                              bubbles:true,cancelable:true,button:2
+                            }));
+                            const menu=document.querySelector('#plotContextMenu.show');
+                            const item=[...(menu?.querySelectorAll('button') || [])].find(button=>button.textContent===label);
+                            if (!item) throw Error('Missing price axis menu option '+label);
+                            item.click();
+                            const activeView=canvas._view;
+                            const price=activeView.rows[0].close;
+                            if(Math.abs(activeView.priceAtY(activeView.y(price))-price)>1e-8) return null;
+                            return activeView.axisPrice(price);
+                          }
+                          const actual=selectMode('百分比');
+                          const normalized=selectMode('100 基准');
+                          selectMode('线性价格轴');
+                          return actual==='0.00%' && normalized==='100.00' && indicatorSettings.price_scale==='linear';
+                        })()""")
                     elif operation=='change-baseline':
                         assert window.evaluate_js("""(() => {
                           const view=canvas._view, rect=canvas.getBoundingClientRect();
@@ -225,6 +248,7 @@ def run(folder):
             grid.controls.chart_types['line'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='line','line icon command')
             if count==1:
+                ask(host,'relative-price-axis')
                 button=grid.controls.chart_type_more
                 menu=button.nametowidget(button.cget('menu'))
                 for index,kind in enumerate(('ohlcBars','hlcBars','stepLine','heikinAshi',
