@@ -1026,4 +1026,16 @@ closeSaveContext.savePrototypeState(true);assert.equal(colorFlushes,1);
 // The snapshot consumed by Python below is the same edited object shape the page saves.
 if(process.env.APLUS_QUICKBAR_SNAPSHOT)fs.writeFileSync(process.env.APLUS_QUICKBAR_SNAPSHOT,
   JSON.stringify([quickFib,quickChannel,translucent,...quickEditedObjects]));
+const barsStyleView = {begin:0,candleWidth:10,xGlobal:index=>index*10+10,y:price=>100-price,
+  rows:[{open:40,high:45,low:39,close:43},{open:44,high:45,low:37,close:38}]};
+vm.runInContext(extract('drawPriceBars'),context);
+paths=[];
+context.drawPriceBars(ctx,barsStyleView,true);
+assert.deepEqual(paths[0].points,[[10,55],[10,61],[6.2,60],[10,60],[10,57],[13.8,57]]);
+paths=[];
+context.drawPriceBars(ctx,barsStyleView,false);
+assert.deepEqual(paths[0].points,[[10,55],[10,61],[10,57],[13.8,57]]);
+paths=[];
+context.drawCloseSeries(ctx,barsStyleView,'stepLine');
+assert.deepEqual(paths[0].points,[[10,57],[15,57],[15,62],[20,62]]);
 console.log(JSON.stringify({ok:true}));

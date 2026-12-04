@@ -570,16 +570,25 @@ function drawVolumePane(ctx, view) {
   ctx.restore();
 }
 
-function drawCloseSeries(ctx, view, filled) {
+function drawCloseSeries(ctx, view, type) {
   const {rows, xGlobal, begin, y} = view;
   ctx.save();
   ctx.beginPath();
   rows.forEach((row, i) => {
-    if (i) ctx.lineTo(xGlobal(begin + i), y(row.close));
-    else ctx.moveTo(xGlobal(begin), y(row.close));
+    const x = xGlobal(begin + i), close = y(row.close);
+    if (i === 0) {
+      ctx.moveTo(x, close);
+      return;
+    }
+    if (type === 'stepLine') {
+      const boundary = (xGlobal(begin + i - 1) + x) / 2;
+      ctx.lineTo(boundary, y(rows[i - 1].close));
+      ctx.lineTo(boundary, close);
+    }
+    ctx.lineTo(x, close);
   });
   ctx.strokeStyle = '#2962ff'; ctx.lineWidth = 2; ctx.stroke();
-  if (filled) {
+  if (type === 'area') {
     const baseline = view.top + view.plotHeight;
     ctx.lineTo(xGlobal(begin + rows.length - 1), baseline);
     ctx.lineTo(xGlobal(begin), baseline);
@@ -588,6 +597,30 @@ function drawCloseSeries(ctx, view, filled) {
     gradient.addColorStop(0, 'rgba(41,98,255,.45)'); gradient.addColorStop(1, 'rgba(41,98,255,.04)');
     ctx.fillStyle = gradient; ctx.fill();
   }
+  ctx.restore();
+}
+
+function drawPriceBars(ctx, view, showOpen) {
+  const {rows, xGlobal, begin, y, candleWidth} = view;
+  const tickWidth = Math.max(1, Math.min(7, candleWidth * .38));
+  ctx.save();
+  ctx.lineWidth = 1.2;
+  rows.forEach((row, i) => {
+    const x = xGlobal(begin + i);
+    const close = y(row.close);
+    ctx.strokeStyle = row.close >= row.open ? '#f5f5f5' : '#2962ff';
+    ctx.beginPath();
+    ctx.moveTo(x, y(row.high));
+    ctx.lineTo(x, y(row.low));
+    if (showOpen) {
+      const open = y(row.open);
+      ctx.moveTo(x - tickWidth, open);
+      ctx.lineTo(x, open);
+    }
+    ctx.moveTo(x, close);
+    ctx.lineTo(x + tickWidth, close);
+    ctx.stroke();
+  });
   ctx.restore();
 }
 
@@ -817,8 +850,13 @@ function renderWorkspace(mode = 'all') {
       ctx.stroke();
     }ctx.restore();
   }
-  if (indicatorSettings.chart_type === 'line' || indicatorSettings.chart_type === 'area') {
-    drawCloseSeries(ctx, canvas._view, indicatorSettings.chart_type === 'area');
+  const chartType = indicatorSettings.chart_type;
+  const openReadout = document.querySelector('#readoutOpen');
+  if (openReadout) openReadout.hidden = chartType === 'hlcBars';
+  if (chartType === 'line' || chartType === 'area' || chartType === 'stepLine') {
+    drawCloseSeries(ctx, canvas._view, chartType);
+  } else if (chartType === 'ohlcBars' || chartType === 'hlcBars') {
+    drawPriceBars(ctx, canvas._view, chartType === 'ohlcBars');
   } else {
     const bodyWidth = max(1, candleWidth * .62);
     ctx.lineWidth = 1.2;

@@ -104,10 +104,7 @@
       if (activeTimeframeUnit===value) return true;
       return switchProductionTimeframe(value);
     }
-    if (kind==='chartType') {
-      if (!['candles','line','area'].includes(value)) return false;
-      setChartType(value);return true;
-    }
+    if (kind==='chartType') return setChartType(value);
     if (kind==='defaultScope') { if (!['pane','layout','global'].includes(value)) return false; workspace.defaultScope=value; return true; }
     if (kind==='action') {
       if (value==='snapshotSave') {
