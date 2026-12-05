@@ -53,6 +53,20 @@ class OKXTradeDialog(tk.Toplevel):
         self.connect_button = ttk.Button(account, text='连接账户', command=self._connect)
         self.connect_button.grid(row=5, column=1, sticky=tk.E, pady=(6, 0))
 
+        self._build_ticket()
+
+        receipt = ttk.Frame(self, padding=(12, 4, 12, 12))
+        receipt.grid(row=2, column=0, sticky=tk.EW)
+        receipt.columnconfigure(1, weight=1)
+        ttk.Label(receipt, text='客户订单号').grid(row=0, column=0, sticky=tk.W)
+        self.receipt_entry = ttk.Entry(receipt, textvariable=self.client_id, width=34)
+        self.receipt_entry.grid(row=0, column=1, sticky=tk.EW, padx=7)
+        self.lookup_button = ttk.Button(receipt, text='查订单', command=self._lookup)
+        self.lookup_button.grid(row=0, column=2)
+        ttk.Label(receipt, textvariable=self.status, wraplength=440, justify=tk.LEFT).grid(
+            row=1, column=0, columnspan=3, sticky=tk.W, pady=(8, 0))
+
+    def _build_ticket(self):
         ticket = ttk.Labelframe(self, text='BTC/USDT 现货限价单', padding=12)
         ticket.grid(row=1, column=0, sticky=tk.EW, padx=12, pady=6)
         ticket.columnconfigure(1, weight=1)
@@ -71,17 +85,6 @@ class OKXTradeDialog(tk.Toplevel):
         self.review_button = ttk.Button(ticket, text='核对订单…', command=self._confirm_order)
         self.review_button.grid(row=3, column=1, sticky=tk.E, pady=(6, 0))
         self._order_inputs.append(self.review_button)
-
-        receipt = ttk.Frame(self, padding=(12, 4, 12, 12))
-        receipt.grid(row=2, column=0, sticky=tk.EW)
-        receipt.columnconfigure(1, weight=1)
-        ttk.Label(receipt, text='客户订单号').grid(row=0, column=0, sticky=tk.W)
-        self.receipt_entry = ttk.Entry(receipt, textvariable=self.client_id, width=34)
-        self.receipt_entry.grid(row=0, column=1, sticky=tk.EW, padx=7)
-        self.lookup_button = ttk.Button(receipt, text='查订单', command=self._lookup)
-        self.lookup_button.grid(row=0, column=2)
-        ttk.Label(receipt, textvariable=self.status, wraplength=440, justify=tk.LEFT).grid(
-            row=1, column=0, columnspan=3, sticky=tk.W, pady=(8, 0))
 
     def _paint(self):
         idle = self._future is None

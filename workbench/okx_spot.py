@@ -114,7 +114,7 @@ class OKXClient:
         self._demo = demo
         self._open = opener or build_opener(_NoRedirect()).open
 
-    def _request(self, method, path, payload=None):
+    def _request(self, method, path, payload=None, *, row_type=None):
         now = datetime.now(timezone.utc)
         timestamp = now.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
         body = json.dumps(payload, separators=(',', ':')) if payload else ''
@@ -157,6 +157,10 @@ class OKXClient:
             if order and detail in UNCERTAIN_CODES:
                 raise OrderUnconfirmed(f'OKX 下单回执未确认（{detail}）')
             raise OKXError(f'OKX 拒绝请求（{detail or code}）')
+        if row_type is not None and isinstance(data, list):
+            if all(isinstance(row, row_type) for row in data):
+                return data
+            raise OKXError('OKX 返回的数据格式不正确')
         if not isinstance(data, list) or not data or not isinstance(data[0], dict):
             if order:
                 raise OrderUnconfirmed('OKX 下单回执未确认')

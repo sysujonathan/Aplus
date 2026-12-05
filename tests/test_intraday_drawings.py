@@ -45,6 +45,12 @@ def test_minute_tools_and_switches_preserve_one_saved_document(tmp_path):
     other = workspace_boot(store, dict(context, code='sz.159571'))
     assert other['drawings'] == []
 
+    bridge.save_state(result['futureState'])
+    future = workspace_boot(store, context)
+    assert future['drawings'][0]['b']['date'] == '2026-11-24'
+    assert future['drawings'][0]['b']['value'] == 10.5
+    assert future['state']['view']['offset'] < 0
+
 
 @pytest.mark.skipif(os.name != 'nt', reason='Native Windows WebView2 acceptance')
 @pytest.mark.parametrize('startup_delay', [0, 16], ids=['normal-startup', 'slow-startup-over-old-limit'])

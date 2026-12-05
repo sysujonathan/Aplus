@@ -23,7 +23,7 @@ const element = selector => {
   return elements.get(selector);
 };
 const saves = [];
-const context = vm.createContext({
+const context = vm.createContext({futureViewsByTimeframe:new Map(),
   window: {}, structuredClone, console,
   document: {querySelector: element, querySelectorAll: () => [], addEventListener: () => {}},
   localStorage: {setItem: () => {}},
@@ -98,7 +98,8 @@ async function run() {
     assert.equal(JSON.stringify([future.a.date,future.a.value,future.b.date,future.b.value]),futureCoordinates);
     assert.equal(future.b.index,{weekly:3,monthly:1,daily:15}[unit]);
   }
-  assert.throws(()=>c.dateAt(series.daily,16,'daily'),/交易日历/);
+  assert.equal(c.dateAt(series.daily,16,'daily'),'2026-02-10');
+  assert.throws(()=>c.dateAt(series.daily,c.bounds(series.daily).max+1),/交易日历/);
   context.replayActive=true;context.preReplayView={count:35,offset:2,priceZoom:1.2,priceCenterOffset:1,timeframe:'monthly'};
   await vm.runInContext('savePrototypeState()',context);
   assert.equal(saves.at(-1).timeframe,'monthly');assert.equal(saves.at(-1).view.count,35);

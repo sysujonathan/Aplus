@@ -9,8 +9,15 @@ function minutes(day,span){const out=[];for(let n=span;n<=240;n+=span){const t=n
 const series={daily:days.slice(0,10).map(row),weekly:['2026-10-23','2026-10-30'].map(row),monthly:['2026-10-31'].map(row)};
 for(const [unit,span] of [['m5',5],['m60',60],['m240',120]])series[unit]=days.slice(5,10).flatMap(day=>minutes(day,span));
 const originalMinutes=structuredClone(series.m5);
-const elements=new Map(),element=key=>{if(!elements.has(key))elements.set(key,{style:{},textContent:'',innerHTML:'',classList:{add(){},remove(){},toggle(){}}});return elements.get(key);};
-const states=[],context=vm.createContext({window:{},structuredClone,console,
+const elements = new Map(), callbacks = new Map();
+const element = key => {
+  if (!elements.has(key)) elements.set(key, {
+    style:{}, textContent:'', innerHTML:'', classList:{add(){},remove(){},toggle(){}},
+    addEventListener: (_event, callback) => callbacks.set(key, callback),
+  });
+  return elements.get(key);
+};
+const states=[],context=vm.createContext({futureViewsByTimeframe:new Map(),window:{},structuredClone,console,
  document:{querySelector:element,querySelectorAll:()=>[]},localStorage:{setItem(){}},
  chartBoot:{production:true,identity:'isolated',symbol:'sz.159570',name:'synthetic',timeframe:'daily',adjustment:'不复权',priceStep:.001,
    series,axisDates:{daily:days,weekly:series.weekly.map(r=>r.date),monthly:series.monthly.map(r=>r.date)},live:{source:'腾讯',adjustment:'不复权'}},
@@ -23,14 +30,16 @@ const states=[],context=vm.createContext({window:{},structuredClone,console,
  fibVisibilityDefaults:{minutes:{enabled:true,min:1,max:59},hours:{enabled:true,min:1,max:24},days:{enabled:true,min:1,max:366},weeks:{enabled:true,min:1,max:52},months:{enabled:true,min:1,max:12}},
  canvas:{_view:{high:12,low:8,plotHeight:500,candleWidth:8},classList:{remove(){}}},
  renderWorkspace(){},updateObjectTree(){},showToast(){},selectObject(){},updateUndoButtons(){},updateReadout(){},chartPrice:String,
- calculateEma(){},refreshSeriesTitle(){},setChartCursor(){}});
+ calculateEma(){},refreshSeriesTitle(){},setChartCursor(){},syncWorkspaceControls(){}});
 vm.runInContext(fs.readFileSync(path.join(assets,'chart-coordinates.js'),'utf8'),context);
 context.chartCoordinates=context.window.AplusChartCoordinates;
 context.chartCoordinates.configure(context.chartBoot.axisDates);
 context.window.pywebview={api:{save_state:async(state,revision)=>{states.push(structuredClone(state));return{revision:revision+1};}}};
 vm.runInContext(['clamp','visibleWindow','panLimits','periodLabel','savePrototypeState','rememberObjects','ensureFibSettings',
  'loadFibTemplate','objectVisibleAtTimeframe','drawingVisibleInWorkspace','normalizeDrawingPrice','snapDrawingPoint','preferredChartCursor','exitDrawingMode',
- 'placeDrawing','finishPath','moveObjectFromOriginal','switchProductionTimeframe','repaintCurrentSeries'].map(extract).join('\n'),context);
+ 'placeDrawing','finishPath','moveObjectFromOriginal','switchProductionTimeframe','repaintCurrentSeries','restoreIndicatorSettings'].map(extract).join('\n'),context);
+const undoStart = source.indexOf("document.querySelector('#undoAction').addEventListener");
+vm.runInContext(source.slice(undoStart, source.indexOf('function updateReferenceReadout', undoStart)), context);
 const c=context.chartCoordinates,call=code=>vm.runInContext(code,context);
 const signatures=()=>JSON.stringify(context.userObjects.map(o=>({id:o.id,type:o.type,a:[o.a.date,o.a.value],b:[o.b.date,o.b.value],
  c:o.c&&[o.c.date,o.c.value],points:o.points?.map(p=>[p.date,p.value]),stop:o.stop,created:o.createdAtDate})));
@@ -44,7 +53,8 @@ async function run(){
  assert.equal(c.dateAt(series.m5,48,'m5'),'2026-10-27 09:35:00');
  assert.equal(c.dateAt(series.m5,240,'m5'),'2026-11-02 09:35:00','verified calendar skips weekend');
  assert.equal(c.dateAt(series.m5,-1,'m5'),'2026-10-23 15:00:00');
- assert.throws(()=>c.dateAt(series.m5,336,'m5'),/交易日历/);
+ assert.equal(c.dateAt(series.m5,336,'m5'),'2026-11-04 09:35:00');
+ assert.throws(()=>c.dateAt(series.m5,c.bounds(series.m5,'m5').max+1,'m5'),/交易日历/);
  // A daily channel with both anchors outside minute coverage still has a slope.
  context.userObjects.push({id:'daily-channel',type:'channel',a:{index:0,date:days[0],value:9.5},b:{index:4,date:days[4],value:9.6},
  c:{index:0,date:days[0],value:10},createdAtDate:days[4],createdAtIndex:4,extendRight:true});
@@ -100,8 +110,45 @@ async function run(){
  // Switch cancels an incomplete drawing instead of combining two different axes.
  context.draftAnchor={index:1,value:10};context.activeDrawingTool='trend';
  call("switchProductionTimeframe('daily',false)");assert.equal(context.draftAnchor,null);
- // Keep prices at full precision and persist one canonical set across all views.
- process.stdout.write(JSON.stringify({ok:true,kinds,states,dates:series.daily.map(r=>r.date),minutes:originalMinutes,
-   objects:context.userObjects}));
+ const existing = {states:states.slice(), objects:context.userObjects};
+ // Open the daily viewport, place a drawing beyond the verified dates, then reopen
+ // the saved snapshot and exercise the actual cross-period undo/redo handlers.
+ context.userObjects=[]; context.undoStack=[]; context.redoStack=[];
+ context.indicatorUndoStack=[]; context.indicatorRedoStack=[];
+ context.viewOffset=call('panLimits().min');
+ context.activeDrawingTool='trend';
+ call('placeDrawing({index:10,value:10,x:400,y:200})');
+ call('placeDrawing({index:26,value:10.5,x:500,y:180})');
+ await context.bridgeSaveChain;
+ const futureState = states.at(-1);
+ const date = futureState.objects[0].b.date;
+ assert.equal(date,'2026-11-24');
+ const savedOffset = context.viewOffset;
+ context.userObjects=structuredClone(futureState.objects);
+ context.userObjects.forEach(object=>c.projectObject(object,context.bars,'daily'));
+ assert.equal(context.userObjects[0].b.index,26);
+ // Create an undo step after reopening (undo history belongs to the current window).
+ call('rememberObjects()');
+ context.userObjects[0].b.value=11;
+ call("switchProductionTimeframe('weekly',false)");
+ assert.ok(context.userObjects[0].b.index >= context.bars.length);
+ call("switchProductionTimeframe('daily',false)");
+ assert.equal(context.userObjects[0].b.index,26);
+ assert.equal(context.viewOffset,savedOffset);
+ callbacks.get('#undoAction')();
+ assert.equal(context.userObjects[0].b.value,10.5);
+ callbacks.get('#redoAction')();
+ assert.equal(context.userObjects[0].b.value,11);
+ assert.equal(context.userObjects[0].b.date,date);
+ assert.equal(context.userObjects[0].b.index,26);
+ await context.bridgeSaveChain;
+ // When the real bar arrives, it resolves by its saved date even if other days
+ // were skipped in the feed and its numeric index changes.
+ context.chartBoot.series.daily = [...series.daily,row(date)];
+ call('repaintCurrentSeries()');
+ assert.equal(context.userObjects[0].b.index,10);
+ assert.equal(context.bars[10].date,date);
+ process.stdout.write(JSON.stringify({ok:true,kinds,...existing,futureState,
+   dates:series.daily.map(r=>r.date),minutes:originalMinutes}));
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

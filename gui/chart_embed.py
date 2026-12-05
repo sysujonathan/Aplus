@@ -20,7 +20,7 @@ import uuid
 
 from .chart_bridge import (
     ChartBridge, HISTORY_PERIOD_RULES, _bars, _resample, calendar_close_dates,
-    refresh_workspace_boot, workspace_boot,
+    chart_visibility_scope, refresh_workspace_boot, workspace_boot,
 )
 
 
@@ -214,6 +214,14 @@ class ChartSessionBridge:
             boot = request.get('boot')
             boot = refresh_workspace_boot(self.store, boot) if boot else None
             if boot:
+                if (self.current and chart_visibility_scope(self.current.boot.get('workspace'))
+                        == chart_visibility_scope(boot.get('workspace'))):
+                    # The outgoing page flushes before activation. Keep its
+                    # display choice even when the incoming document is legacy.
+                    outgoing = self.current.boot['state']['indicators']
+                    incoming = boot['state']['indicators']
+                    if 'strategy_visible' in outgoing or 'strategy_visible' in incoming:
+                        incoming['strategy_visible'] = outgoing.get('strategy_visible') is not False
                 boot['sessionToken'] = request['token']
             self.materialize(boot)
             self.current = ChartBridge(self.store, boot) if boot else None

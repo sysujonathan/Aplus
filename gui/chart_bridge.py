@@ -257,6 +257,17 @@ def drawing_from_frontend(value, rows):
     }
 
 
+def chart_visibility_scope(workspace):
+    return ('pane:' + workspace['layout'] + ':' + workspace['pane']) if workspace else 'detached'
+
+
+def _restore_strategy_visibility(store, boot):
+    visible = store.chart_strategy_visibility(chart_visibility_scope(boot.get('workspace')))
+    boot['hasStrategyVisibilityPreference'] = type(visible) is bool
+    if boot['hasStrategyVisibilityPreference']:
+        boot['state']['indicators']['strategy_visible'] = visible
+
+
 def workspace_boot(store, context):
     frame = context["frame"].reset_index(drop=True)
     rows = _bars(frame)
@@ -361,7 +372,7 @@ def workspace_boot(store, context):
         favorites = load_period_favorites(store)
     except (AttributeError, ValueError, OSError):
         favorites = list(DEFAULT_PERIOD_FAVORITES)
-    return {
+    boot = {
         "production": True, "identity": key, "revision": int(document["revision"]),
         "favoritePeriods": favorites,
         "bars": rows, "drawings": state["objects"], "state": state,
@@ -390,6 +401,8 @@ def workspace_boot(store, context):
         "quoteCurrency": context.get("quote_currency"),
         "marketLabel": context.get("market_label"),
     }
+    _restore_strategy_visibility(store, boot)
+    return boot
 
 
 def refresh_workspace_boot(store, boot):
@@ -410,6 +423,7 @@ def refresh_workspace_boot(store, boot):
         indicators=deepcopy(saved.get('indicators') or {}))
     value['state']['templates'] = deepcopy(saved.get('templates') or {})
     value['state']['replayDate'] = saved.get('replayDate')
+    _restore_strategy_visibility(store, value)
     return value
 
 
@@ -452,11 +466,29 @@ class ChartBridge:
             return {'alerts': _native(document['alerts'])}
 
     def save_state(self, state, expected_revision=None):
+        # Legacy documents can seed the display until the scope has a preference.
+        # After that, symbol documents carry only their own indicator settings.
+        indicators = dict(state.get('indicators') or {})
+        visible = indicators.pop('strategy_visible', None)
+        if type(visible) is not bool:
+            return self._save_chart_state(state, expected_revision)
+        with self._write_lock:
+            current = self.boot['state']['indicators'].get('strategy_visible') is not False
+            changed = visible != current
+            preference = None
+            if changed or not self.boot.get('hasStrategyVisibilityPreference'):
+                preference = (chart_visibility_scope(self.boot.get('workspace')), visible, changed)
+            result = self._save_chart_state({**state, 'indicators': indicators}, expected_revision, preference)
+            self.boot['state']['indicators']['strategy_visible'] = visible
+            self.boot['hasStrategyVisibilityPreference'] = True
+            return result
+
+    def _save_chart_state(self, state, expected_revision, strategy_visibility=None):
         rows = (self.boot.get("series") or {}).get(str(state.get("timeframe"))) or self.rows
         drawings = [drawing_from_frontend(item, rows) for item in (state.get("objects") or [])]
 
         if self.boot.get('workspace'):
-            return self._save_workspace_state(state, drawings, expected_revision)
+            return self._save_workspace_state(state, drawings, expected_revision, strategy_visibility)
 
         from workbench.workspace_layouts import drawing_visible
         if any(not drawing_visible(drawing, None) for drawing in drawings):
@@ -479,9 +511,9 @@ class ChartBridge:
                         'bar_count', 'count_interval', 'count_color', 'count_size', 'magnet'):
                 if key in (state.get('indicators') or {}):
                     document['settings'][key] = state['indicators'][key]
-        return self._commit(edit, expected_revision)
+        return self._commit(edit, expected_revision, strategy_visibility=strategy_visibility)
 
-    def _save_workspace_state(self, state, drawings, expected_revision):
+    def _save_workspace_state(self, state, drawings, expected_revision, strategy_visibility):
         from workbench.workspace_layouts import merge_drawings
         with self._write_lock:
             if expected_revision is not None and int(expected_revision) != self.revision:
@@ -499,7 +531,7 @@ class ChartBridge:
                 updated['settings'].setdefault('pane_states', {})[pane_key] = _native({key:value for key,value in state.items() if key != 'objects'})
                 updated = validate_document(updated)
                 try:
-                    revision = self.store.save_chart_document(self.identity, updated, current['revision'])
+                    revision = self._save_document(updated, current['revision'], strategy_visibility)
                 except ValueError:
                     continue
                 self.revision = revision
@@ -508,7 +540,11 @@ class ChartBridge:
                 return {'ok': True, 'revision': revision, 'alerts': _native(updated['alerts'])}
             raise ValueError('图表正在其他窗口保存，请重试；本图修改仍保留')
 
-    def _commit(self, edit, expected_revision=None):
+    def _save_document(self, document, revision, strategy_visibility):
+        options = {'strategy_visibility': strategy_visibility} if strategy_visibility is not None else {}
+        return self.store.save_chart_document(self.identity, document, revision, **options)
+
+    def _commit(self, edit, expected_revision=None, *, strategy_visibility=None):
         """Rebase alert-only writes, retaining Store's atomic revision check."""
         conflict = "另一图表窗口已保存修改，请重新打开后继续；本窗口修改仍保留"
         with self._write_lock:
@@ -527,7 +563,7 @@ class ChartBridge:
                 refresh_document_drawing_alerts(document, self._clock())
                 document = validate_document(document)
                 try:
-                    saved = self.store.save_chart_document(self.identity, document, revision)
+                    saved = self._save_document(document, revision, strategy_visibility)
                 except ValueError:
                     # A monitor can advance again between read and CAS. A different
                     # editor is rejected on the next comparison, never overwritten.

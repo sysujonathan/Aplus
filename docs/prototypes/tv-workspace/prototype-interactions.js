@@ -22,6 +22,7 @@ try { panInertiaEnabled = localStorage.getItem(tvStateKey+'-pan-inertia') !== 'o
 let activeTimeframeUnit = 'daily';
 let heikinAshiSource;
 const heikinAshiCache = [];
+const futureViewsByTimeframe = new Map();
 const focusDate = chartBoot.evidence?.bo_date || '2026-06-22';
 const focusStartIndex = Math.max(0, bars.findIndex(row => row.date === focusDate));
 const focusIndex = index => {
@@ -168,12 +169,17 @@ magnetEnabled = indicatorSettings.magnet !== false;
 drawingsVisible = indicatorSettings.drawings_visible !== false;
 viewCount = Math.min(DEFAULT_VISIBLE_BARS, bars.length);
 viewOffset = 0;
-if (initialPrototypeState.view) {
-  viewCount = clamp(Number(initialPrototypeState.view.count) || DEFAULT_VISIBLE_BARS, 18, bars.length);
-  const limits=panLimits();
-  viewOffset = clamp(Number(initialPrototypeState.view.offset) || 0, limits.min, limits.max);
-  priceZoom = clamp(Number(initialPrototypeState.view.priceZoom) || 1, .45, 7);
-  priceCenterOffset = Number(initialPrototypeState.view.priceCenterOffset) || 0;
+
+function restoreInitialView(timeframe) {
+  // The boot series still has its default view when switching to the saved period.
+  if (timeframe !== activeTimeframeUnit && !switchProductionTimeframe(timeframe, false)) return;
+  const view = initialPrototypeState.view;
+  if (!view) return;
+  viewCount = clamp(Number(view.count) || DEFAULT_VISIBLE_BARS, 18, bars.length);
+  const limits = panLimits();
+  viewOffset = clamp(Number(view.offset) || 0, limits.min, limits.max);
+  priceZoom = clamp(Number(view.priceZoom) || 1, .45, 7);
+  priceCenterOffset = Number(view.priceCenterOffset) || 0;
 }
 
 function loadPrototypeState() {
@@ -313,9 +319,7 @@ function heikinAshiWindow(visible) {
 
 function panLimits() {
   const maxEnd=Math.min(replayIndex+1,bars.length);
-  const calendar=chartCoordinates.bounds(bars,activeTimeframeUnit);
-  const future=Math.max(0,calendar.max-(maxEnd-1)-RIGHT_MARGIN_BARS);
-  return {min:-Math.min(Math.floor(viewCount*.8),future),max:Math.max(0,maxEnd-viewCount)};
+  return {min:-Math.floor(viewCount*.8),max:Math.max(0,maxEnd-viewCount)};
 }
 
 let readingOlderHistory = null;
@@ -520,40 +524,35 @@ function timeAxisTicks(view) {
   const candidates=[];
   const {begin, candleWidth, xGlobal, width, right} = view;
   const unit = activeTimeframeUnit;
-  const series = bars;
-  const intradayMode=/^m\d+$/.test(unit);
+  const intradayMode = /^m\d+$/.test(unit);
   const showMinor = candleWidth >= 9 && (intradayMode || unit === 'daily');
-  const stride = showMinor ? [1,2,5,10,20,50,100].find(step=>step>=72/candleWidth)||100 : 0;
+  const stride = showMinor ? [1,2,5,10,20,50,100].find(step => step >= 72/candleWidth) || 100 : 0;
+  const readDate = chartCoordinates.axisReader(bars, unit);
   const periodLength = intradayMode ? 10 : 7;
-  let previous=null;
-  try{previous=chartCoordinates.dateAt(series,begin-1,unit).slice(0,periodLength);}catch(_error){/* Start of verified dates. */}
-  const limit = Math.ceil(viewCount + RIGHT_MARGIN_BARS);
-  const rightLimit = width - right - 28;
-  for(let offset=0;offset<limit;offset++){
-    const index=begin+offset;
-    const x=xGlobal(index);
-    if(x>rightLimit)break;
-    let day = series[index]?.date;
-    if (!day) {
-      try{day=chartCoordinates.dateAt(series,index,unit);}catch(_error){break;}
-    }
+  let previousPeriod = readDate(begin-1)?.slice(0, periodLength);
+  const lastOffset = Math.min(Math.ceil(viewCount + RIGHT_MARGIN_BARS) - 1,
+    Math.floor((width - right - 28 - xGlobal(begin)) / candleWidth));
+  for (let offset = 0; offset <= lastOffset; offset++) {
+    const index = begin + offset;
+    const day = readDate(index);
+    if (!day) break;
     const period = day.slice(0, periodLength);
-    const boundary = period !== previous;
-    let label=null,priority=0;
-    if(intradayMode){
-      // A minute axis marks each session boundary with its date, so a bar can
-      // never be read as belonging to the wrong trading day.
-      if(boundary||offset===0){label=day.slice(5,10);priority=3;}
-      else if(showMinor&&index%stride===0){label=day.slice(11,16);priority=1;}
+    const boundary = period !== previousPeriod;
+    let label = null, priority = 0;
+    if (intradayMode) {
+      // Always label session dates, and show minute labels when there is room.
+      if (boundary || offset === 0) { label = day.slice(5,10); priority = 3; }
+      else if (showMinor && index % stride === 0) { label = day.slice(11,16); priority = 1; }
+    } else if ((boundary && previousPeriod && period.slice(0,4) !== previousPeriod.slice(0,4))
+        || (offset === 0 && unit === 'monthly')) {
+      label = day.slice(0,4); priority = 3;
+    } else if ((boundary || offset === 0) && (unit !== 'monthly' || candleWidth >= 36)) {
+      label = `${Number(day.slice(5,7))}月`; priority = 2;
+    } else if (showMinor && index % stride === 0) {
+      label = String(Number(day.slice(8,10))); priority = 1;
     }
-    else if((boundary&&previous&&period.slice(0,4)!==previous.slice(0,4)) || (offset===0&&unit==='monthly')){label=day.slice(0,4);priority=3;}
-    else if((boundary||offset===0)&&(unit!=='monthly'||candleWidth>=36)){
-      label=`${Number(day.slice(5,7))}月`;priority=2;
-    }else if(showMinor&&index%stride===0){
-      label=String(Number(day.slice(8,10)));priority=1;
-    }
-    if(label)candidates.push({index,x,label,priority,date:day});
-    previous=period;
+    if (label) candidates.push({index,x:xGlobal(index),label,priority,date:day});
+    previousPeriod = period;
   }
   const selected=[];
   candidates.sort((a,b)=>b.priority-a.priority||a.index-b.index).forEach(tick=>{
@@ -998,13 +997,12 @@ function renderWorkspace(mode = 'all') {
   logButton?.setAttribute?.('aria-pressed', String(logarithmic));
   if (logButton) logButton.disabled = Boolean(sharedComparison);
   if (unavailable) unavailable.hidden = Boolean(sharedComparison) || !relativeMode || Boolean(showRelative);
-  const futureSpace = Math.max(0, RIGHT_MARGIN_BARS - viewOffset);
   const candleWidth = plotWidth / Math.max(1, viewCount + RIGHT_MARGIN_BARS);
   // Keep the rendered row indexes integral without rounding the wheel anchor.
   const exactBegin = Math.max(0, Math.min(replayIndex + 1, bars.length) - viewCount - viewOffset);
   const candleLeft = left + (visible.begin - exactBegin) * candleWidth;
   const xGlobal = globalIndex => xFor(globalIndex - visible.begin, candleLeft, candleWidth);
-  canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal, futureSpace };
+  canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal };
   Object.assign(canvas._view, {logarithmic, inverted, toScale, priceAtY:coordinates.priceAtY,
     scaleLow, scaleHigh, sharedComparison, axisPrice});
   canvas._view.comparisonPane = comparisonPane;
@@ -1687,7 +1685,7 @@ function drawingVwapBands(object) {
 function drawUserObject(ctx, view, object, draft = false) {
   object=window.previewDrawingForRender?.(object)||object;
   if (!object || !object.a) return;
-  const { left, width, right, top, height, bottom, y, xGlobal } = view;
+  const { left, width, right, top, height, bottom, y, xGlobal, candleWidth } = view;
   const plotRight = width - right;
   const ax = xGlobal(object.a.index);
   const ay = y(object.a.value);
@@ -1837,7 +1835,7 @@ function drawUserObject(ctx, view, object, draft = false) {
       registerSegment(object.id,ax,ay,bx,by);
     }else{
     const startIndex=object.extendLeft?view.begin:Math.min(object.a.index,b.index);
-    const endIndex=object.extendRight?view.end+view.futureSpace:Math.max(object.a.index,b.index);
+    const endIndex=object.extendRight?view.begin+(plotRight-xGlobal(view.begin))/candleWidth:Math.max(object.a.index,b.index);
     const cx1=xGlobal(startIndex),cx2=xGlobal(endIndex);
     const at=index=>object.a.value+slope*(index-object.a.index);
     if(object.fill !== false){ctx.save();ctx.globalAlpha=(object.backgroundAlpha??.1)*(object.alpha??1);ctx.fillStyle=object.backgroundColor||object.color;
@@ -3373,6 +3371,10 @@ function updateObjectTree() {
   });
   tree.querySelectorAll('[data-layer]').forEach(label => {
     label.querySelector('input').addEventListener('change', event => {
+      if (label.dataset.layer === 'strategy_visible') {
+        toggleChartVisibility('strategy', false);
+        return;
+      }
       rememberObjects(); indicatorSettings[label.dataset.layer] = event.target.checked;
       savePrototypeState(); renderWorkspace();
     });
@@ -3485,11 +3487,21 @@ function switchProductionTimeframe(timeframe, persist = true) {
   // Undo/redo snapshots carry canonical dates too; project them before restoring an edit.
   [undoStack, redoStack].forEach(stack => stack.forEach(objects =>
     objects.forEach(object => chartCoordinates.projectObject(object, bars, timeframe))));
+  if (!replayActive) {
+    if (viewOffset < 0) {
+      futureViewsByTimeframe.set(activeTimeframeUnit, {count:viewCount, offset:viewOffset, priceZoom, priceCenterOffset,
+        ...window.aplusComparisonPriceView?.()});
+    }
+    else futureViewsByTimeframe.delete(activeTimeframeUnit);
+  }
   activeTimeframeUnit = timeframe; replayIndex = lastVisible;
   calculateEma();
   if (replayActive && typeof updateReplayUi === 'function') updateReplayUi();
   window.aplusUpdateComparisonAxis?.(false);
-  viewCount = Math.min(DEFAULT_VISIBLE_BARS, replayIndex+1, bars.length); viewOffset = 0; priceZoom = 1; priceCenterOffset = 0;
+  const futureView = !replayActive && futureViewsByTimeframe.get(timeframe);
+  viewCount = Math.min(futureView?.count || DEFAULT_VISIBLE_BARS, replayIndex+1, bars.length);
+  viewOffset = futureView ? Math.max(panLimits().min, futureView.offset) : 0;
+  priceZoom = futureView?.priceZoom ?? 1; priceCenterOffset = futureView?.priceCenterOffset ?? 0;
   document.querySelectorAll('.timeframes button[data-timeframe]').forEach(button => button.classList.toggle('active', button.dataset.timeframe === timeframe));
   if (typeof paintPeriodFavorites === 'function') paintPeriodFavorites();
   const period = periodLabel(timeframe);
@@ -3514,7 +3526,7 @@ function repaintCurrentSeries({ prepend = false, axisDates = null } = {}) {
   seriesRefreshPending = false;
   const current = chartBoot.series[activeTimeframeUnit];
   if (!Array.isArray(current) || current.length < 1) return true;
-  const anchorDate = viewOffset > 0 ? visibleWindow().data[0]?.date : null;
+  const anchorDate = viewOffset !== 0 ? visibleWindow().data[0]?.date : null;
   userObjects.forEach(object => chartCoordinates.capture(object, bars, activeTimeframeUnit));
   if (axisDates) {
     chartBoot.axisDates[activeTimeframeUnit] = axisDates;
@@ -3907,8 +3919,9 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
 });
 
 function escapeChartHtml(value) { return String(value).replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[character]); }
-function toggleChartVisibility(scope = indicatorSettings.hide_scope) {
-  rememberObjects(); indicatorSettings.hide_scope = scope;
+function toggleChartVisibility(scope = indicatorSettings.hide_scope, rememberScope = true) {
+  rememberObjects();
+  if (rememberScope) indicatorSettings.hide_scope = scope;
   const keys = scope === 'all' ? ['drawings_visible','indicators_visible','strategy_visible']
     : [({drawings:'drawings_visible',indicators:'indicators_visible',strategy:'strategy_visible'})[scope]];
   const show = keys.some(key => indicatorSettings[key] === false);
@@ -3917,6 +3930,9 @@ function toggleChartVisibility(scope = indicatorSettings.hide_scope) {
   syncWorkspaceControls(); savePrototypeState(); updateObjectTree(); renderWorkspace();
 }
 function syncWorkspaceControls() {
+  const strategyVisible = String(indicatorSettings.strategy_visible !== false);
+  document.querySelector('#strategyVisibility').setAttribute('aria-checked', strategyVisible);
+  document.querySelector('[data-hide-scope="strategy"]').setAttribute('aria-pressed', strategyVisible);
   const locked = Boolean(indicatorSettings.lock_drawings);
   const lock = document.querySelector('[data-tool="lock"]');
   lock.classList.toggle('active', locked);lock.setAttribute('aria-pressed', String(locked));
@@ -3925,6 +3941,7 @@ function syncWorkspaceControls() {
     (indicatorSettings.hide_scope === 'all' && !drawingsVisible && indicatorSettings.indicators_visible === false && indicatorSettings.strategy_visible === false));
   document.querySelector('#favoriteTools').hidden = indicatorSettings.favorites_visible === false;
 }
+document.querySelector('#strategyVisibility').addEventListener('click', () => toggleChartVisibility('strategy', false));
 document.querySelector('#toggleDrawings').addEventListener('click', () => toggleChartVisibility());
 document.querySelector('#visibilityMenuButton').addEventListener('click', event => {
   event.stopPropagation(); const menu = document.querySelector('#visibilityMenu');
@@ -4426,14 +4443,7 @@ function applyProductionContext() {
   activeTimeframeUnit = chartBoot.timeframe;
   paintPeriodFavorites();
   userObjects.forEach(object=>chartCoordinates.projectObject(object,bars,activeTimeframeUnit));
-  const restoredTimeframe = initialPrototypeState.timeframe || chartBoot.timeframe;
-  if (restoredTimeframe !== chartBoot.timeframe && switchProductionTimeframe(restoredTimeframe, false)) {
-    const savedView = initialPrototypeState.view || {};
-    viewCount = clamp(Number(savedView.count) || DEFAULT_VISIBLE_BARS, 18, bars.length);
-    const limits=panLimits();viewOffset=clamp(Number(savedView.offset)||0,limits.min,limits.max);
-    priceZoom = clamp(Number(savedView.priceZoom) || 1, .45, 7);
-    priceCenterOffset = Number(savedView.priceCenterOffset) || 0;
-  }
+  restoreInitialView(initialPrototypeState.timeframe || chartBoot.timeframe);
 }
 
 const drawingToolShortcuts = new Map([['t','trend'], ['h','ray'], ['f','fib'], ['r','rectangle']]);
@@ -4525,8 +4535,7 @@ const workspaceResize = new ResizeObserver(() => {fitFavoriteToolbar();fitSelect
 workspaceResize.observe(wrap);
 applyProductionContext();
 setChartCursor(preferredChartCursor(),false);
-if(!chartBoot.production && initialPrototypeState.timeframe && initialPrototypeState.timeframe!=='daily')
-  switchProductionTimeframe(initialPrototypeState.timeframe,false);
+if (!chartBoot.production) restoreInitialView(initialPrototypeState.timeframe || 'daily');
 // Start in the requested unit after applyProductionContext restored drawings.
 if(chartBoot.production && chartBoot.startTimeframe && chartBoot.series?.[chartBoot.startTimeframe]?.length)
   switchProductionTimeframe(chartBoot.startTimeframe,false);

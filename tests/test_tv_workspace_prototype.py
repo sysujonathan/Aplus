@@ -56,6 +56,10 @@ def test_range_measurement_script_is_available_in_materialized_workspace(tmp_pat
     assert run_node('chart_range_regression.cjs')['ok']
 
 
+def test_future_pan_keeps_rendering_and_view_state_in_javascript():
+    assert run_node('chart_future_pan_regression.cjs')['ok']
+
+
 def test_mtr_selected_evidence_and_layout_in_production_javascript():
     assert run_node('chart_mtr_regression.cjs')['ok']
 
