@@ -44,28 +44,193 @@
   });
   const actions = {undo:'undoAction',redo:'redoAction',alert:'openAlert',replay:'startReplay',
     snapshot:'snapshot',objects:'togglePanel'};
-  let comparison=null;
-  const comparisonLabel=document.createElement('button');
-  comparisonLabel.style.cssText='position:absolute;left:8px;top:75px;z-index:7;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:4px 7px;max-width:90%;font-size:11px';
-  comparisonLabel.hidden=true; document.querySelector('.chart-wrap').append(comparisonLabel);
-  comparisonLabel.onclick=()=>{comparison=null;comparisonLabel.hidden=true;renderWorkspace();};
-  const originalRender=renderWorkspace;
-  renderWorkspace=function(...args) {
-    originalRender(...args);
-    if (!comparison || !canvas._view) return;
-    const source=comparison.series[activeTimeframeUnit];
-    comparisonLabel.textContent=`比较 ${comparison.symbol} · ${source?'可见区间涨跌幅 %':'当前周期无同源行情'} · ×移除`;
-    if (!source) return;
-    const data=new Map(source.map(row=>[row.date,row.close])),view=canvas._view;
-    const rows=view.rows.filter(row=>data.has(row.date));
-    if (rows.length<2) return;
-    const baseline=data.get(rows[0].date),primary=rows[0].close,values=rows.map(row=>({row,pct:(data.get(row.date)/baseline-1)*100}));
-    const ctx=canvas.getContext('2d');ctx.save();ctx.beginPath();ctx.rect(view.left,view.top,view.plotWidth,view.plotHeight);ctx.clip();ctx.strokeStyle='#bda0ff';ctx.lineWidth=1.5;ctx.beginPath();
-    values.forEach(({row,pct},n)=>{
-      const x=view.xGlobal(bars.findIndex(item=>item.date===row.date)),y=view.y(primary*(1+pct/100));
-      n?ctx.lineTo(x,y):ctx.moveTo(x,y);
-    });ctx.stroke();ctx.restore();
-    comparisonLabel.textContent=`比较 ${comparison.symbol} ${values.at(-1).pct.toFixed(2)}% · 首个共同可见日归零 · ×移除`;
+  const comparisons = new Map();
+  const comparisonLegend = document.createElement('div');
+  comparisonLegend.className = 'comparison-legend';
+  comparisonLegend.hidden = true;
+  document.querySelector('.chart-wrap').append(comparisonLegend);
+  const comparisonColors = ['#bda0ff','#5bd7b2','#ffb454','#65baff','#f589b4'];
+  let comparisonIdentity = chartBoot.identity;
+  const minutePeriod = () => /^m\d+$/.test(activeTimeframeUnit);
+  const compatibleComparison = value => minutePeriod()
+    ? !chartBoot.externalMarket && value.minuteSource === '腾讯分钟行情' && value.minuteAdjustment === '不复权'
+    : value.source === chartBoot.source && value.adjustment === chartBoot.adjustment;
+  function refreshComparisonIdentity() {
+    if (comparisonIdentity !== chartBoot.identity) {
+      comparisons.clear();
+      comparisonLegend.replaceChildren();
+      comparisonIdentity = chartBoot.identity;
+    }
+  }
+  const priceAxisWidth = 62;
+  window.aplusComparisonScales = (rows, width) => {
+    refreshComparisonIdentity();
+    if (replayActive) return [];
+    const limit = Math.max(0, Math.floor((width - 212) / priceAxisWidth));
+    const axes = [];
+    for (const item of comparisons.values()) {
+      if (axes.length >= limit) break;
+      if (item.mode !== 'price' || !compatibleComparison(item)) continue;
+      const prices = item.series[activeTimeframeUnit];
+      const points = [];
+      rows.forEach((row, index) => {
+        const price = prices?.get(row.date);
+        if (Number.isFinite(price) && price > 0) points.push({index, price, date:row.date});
+      });
+      if (points.length < 2) continue;
+      const values = points.map(point => point.price);
+      const low = Math.min(...values), high = Math.max(...values);
+      const padding = Math.max(high - low, high * .01) * .08;
+      axes.push({symbol:item.symbol, color:item.color, points, low:Math.max(0, low-padding),
+        high:high+padding, left:axes.length * priceAxisWidth, width:priceAxisWidth});
+    }
+    return axes;
+  };
+  function comparisonReturns(rows, mode) {
+    refreshComparisonIdentity();
+    if (replayActive) return null;
+    const eligible = [...comparisons.values()].filter(item => item.mode === mode && compatibleComparison(item) &&
+      item.series[activeTimeframeUnit]?.size);
+    if (!eligible.length) return null;
+    const matched = [];
+    rows.forEach((row, index) => {
+      if (row.close > 0 && eligible.every(item => item.series[activeTimeframeUnit].get(row.date) > 0)) {
+        matched.push({row,index});
+      }
+    });
+    if (matched.length < 2) return null;
+    let low = 0, high = 0;
+    const line = (symbol, color, close) => {
+      const first = close(matched[0].row);
+      const points = matched.map(({row,index}) => {
+        const pct = (close(row) / first - 1) * 100;
+        low = Math.min(low,pct);
+        high = Math.max(high,pct);
+        return {index,pct};
+      });
+      return {symbol,color,points};
+    };
+    const lines = [line(null, '#d8dce4', row=>row.close),
+      ...eligible.map(item => line(item.symbol,item.color,row=>item.series[activeTimeframeUnit].get(row.date)))];
+    return {base:matched[0].row.close, date:matched.at(-1).row.date, low, high, lines};
+  }
+  let priceView = null;
+  window.aplusComparisonPriceView = () => priceView;
+  window.aplusUpdateComparisonAxis = enabled => {
+    if (enabled && !priceView) {
+      priceView = {priceZoom,priceCenterOffset};
+      priceZoom = 1;
+      priceCenterOffset = 0;
+    } else if (!enabled && priceView) {
+      ({priceZoom,priceCenterOffset} = priceView);
+      priceView = null;
+    }
+  };
+  window.aplusSharedComparison = rows => comparisonReturns(rows, 'shared');
+  window.aplusComparisonPane = (rows, top, bottom, axes = [], left = 8, shared = null) => {
+    refreshComparisonIdentity();
+    comparisonLegend.hidden = !comparisons.size || replayActive;
+    if (comparisonLegend.hidden) return null;
+    const pane = bottom - top >= 130 ? comparisonReturns(rows, 'percent') : null;
+    const height = pane ? Math.min(110, Math.round((bottom - top) * .27)) : 0;
+    comparisonLegend.style.left = `${left + 4}px`;
+    comparisonLegend.style.top = `${pane ? bottom - height + 3 : top + 24}px`;
+    for (const item of comparisons.values()) {
+      const group = item.mode === 'shared' ? shared : pane;
+      const line = group?.lines.find(line => line.symbol === item.symbol);
+      const value = line?.points.at(-1).pct;
+      const live = item.live[activeTimeframeUnit];
+      const axis = axes.find(axis => axis.symbol === item.symbol);
+      const last = axis?.points.at(-1);
+      const available = compatibleComparison(item) && item.series[activeTimeframeUnit]?.size;
+      const missing = !available ? '当前周期无同口径行情'
+        : item.mode === 'shared' ? '共同K线不足' : '需共同K线或更大图格';
+      const label = item.mode === 'price'
+        ? `${item.symbol} · ${last ? comparisonPrice(last.price) : missing}`
+        : value == null ? `${item.symbol} · ${missing}` : `${item.symbol} ${value.toFixed(2)}%`;
+      item.label.textContent = `${label}${live?.unavailable ? ' · 待刷新' : ''}`;
+      item.label.title = `共同读数截至 ${last?.date || (line ? group.date : '无')}，比较行情末柱 ${live?.asof || '见本地行情'}`;
+    }
+    if (!pane) return null;
+    const padding = Math.max(.1, pane.high - pane.low) * .08;
+    return {top:bottom-height, bottom, height, low:pane.low-padding, high:pane.high+padding, lines:pane.lines};
+  };
+  window.aplusDrawSharedComparison = (ctx, view) => {
+    const group = view.sharedComparison;
+    if (!group) return;
+    for (const {color,points} of group.lines.slice(1)) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.35;
+      ctx.beginPath();
+      let previous = -2;
+      for (const {index,pct} of points) {
+        const x = view.xGlobal(view.begin + index);
+        const y = view.y(group.base * (1 + pct / 100));
+        if (index === previous + 1) ctx.lineTo(x,y);
+        else ctx.moveTo(x,y);
+        previous = index;
+      }
+      ctx.stroke();
+    }
+  };
+  const comparisonPrice = value => Number(value.toPrecision(6)).toString();
+  window.aplusDrawComparisonScales = (ctx, view) => {
+    const {left, top, plotWidth, plotHeight, begin, xGlobal} = view;
+    for (const axis of view.comparisonScales) {
+      const toY = price => top + (axis.high - price) * plotHeight / (axis.high - axis.low);
+      ctx.save();
+      ctx.strokeStyle = axis.color;
+      ctx.fillStyle = axis.color;
+      ctx.font = '10px Segoe UI';
+      ctx.textAlign = 'left';
+      ctx.fillText(axis.symbol, axis.left + 4, top - 3);
+      const ticks = [axis.high, (axis.high + axis.low) / 2, axis.low];
+      ticks.forEach(price => ctx.fillText(comparisonPrice(price), axis.left + 4,
+        Math.max(top + 10, Math.min(top + plotHeight - 3, toY(price)))));
+      ctx.beginPath();
+      ctx.moveTo(axis.left + axis.width, top);
+      ctx.lineTo(axis.left + axis.width, top + plotHeight);
+      ctx.stroke();
+      ctx.beginPath();ctx.rect(left,top,plotWidth,plotHeight);ctx.clip();
+      ctx.lineWidth = 1.35;
+      ctx.beginPath();
+      let previous = -2;
+      for (const {index,price} of axis.points) {
+        const x = xGlobal(begin + index);
+        if (index === previous + 1) ctx.lineTo(x, toY(price));
+        else ctx.moveTo(x, toY(price));
+        previous = index;
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  };
+  window.aplusDrawComparisonPane = (ctx, view) => {
+    const pane = view.comparisonPane;
+    if (!pane) return;
+    const {left, width, right, plotWidth, begin, xGlobal} = view;
+    const top = pane.top + 18;
+    const plotHeight = Math.max(1, pane.height - 22);
+    const y = value => top + (pane.high - value) * plotHeight / (pane.high - pane.low);
+    ctx.save();
+    ctx.strokeStyle = '#424650';
+    ctx.beginPath();ctx.moveTo(left, pane.top+.5);ctx.lineTo(width, pane.top+.5);ctx.stroke();
+    ctx.fillStyle = '#aab2bd';ctx.font='10px Segoe UI';ctx.textAlign='left';
+    ctx.fillText('0%',width-right+8,y(0)+3);
+    ctx.beginPath();ctx.rect(left,top,plotWidth,plotHeight);ctx.clip();
+    ctx.beginPath();ctx.moveTo(left,y(0));ctx.lineTo(width-right,y(0));ctx.stroke();
+    for (const {color,points} of pane.lines) {
+      ctx.strokeStyle=color;ctx.lineWidth=1.35;ctx.beginPath();
+      let previous = -2;
+      for (const {index,pct} of points) {
+        const x=xGlobal(begin+index);
+        if (index === previous+1) ctx.lineTo(x,y(pct));
+        else ctx.moveTo(x,y(pct));
+        previous=index;
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
   };
   window.aplusWorkspaceCommand = command => {
     if (closingWorkspace) return false;
@@ -74,9 +239,73 @@
       document.body.classList.toggle('workspace-inactive',value!==true);
       return true;
     }
+    if (kind==='linkedReplay' && (value === null || (typeof value === 'string' &&
+        /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}.*)?$/.test(value)))) {
+      setLinkedReplayClock(value);
+      return true;
+    }
+    if (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff &&
+        !document.querySelector('#linkedReplayCurtain').hidden) return false;
     if(kind==='compare') {
-      if(!value?.series || value.source!==chartBoot.source || value.adjustment!==chartBoot.adjustment)return false;
-      comparison=value;comparisonLabel.hidden=false;renderWorkspace();return true;
+      if (!value?.series || !value.symbol || !compatibleComparison(value) || replayActive) return false;
+      if (!comparisons.has(value.symbol) && comparisons.size === comparisonColors.length) {
+        showToast('最多同时比较五个标的，请先移除一个');
+        return false;
+      }
+      const old = comparisons.get(value.symbol);
+      const label = old?.label || document.createElement('span');
+      const wrapper = old?.wrapper || document.createElement('span');
+      const color = old?.color || comparisonColors.find(value =>
+        ![...comparisons.values()].some(item=>item.color===value));
+      label.style.color=color;
+      const picker = old?.picker || document.createElement('select');
+      picker.setAttribute('aria-label',`${value.symbol} 的比较显示方式`);
+      if (!old) {
+        for (const [name,text] of [['percent','副图百分比'],['shared','主图同一百分比轴'],['price','独立价格轴']]) {
+          const option = document.createElement('option');
+          option.value = name;
+          option.textContent = text;
+          picker.append(option);
+        }
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.setAttribute('aria-label',`移除比较标的 ${value.symbol}`);
+        remove.title = '移除比较标的';
+        remove.textContent = '×';
+        remove.onclick = () => { comparisons.delete(value.symbol); wrapper.remove(); renderWorkspace(); };
+        wrapper.append(label, picker, remove);
+        comparisonLegend.append(wrapper);
+      }
+      const series = Object.fromEntries(Object.entries(value.series).map(([unit,rows]) =>
+        [unit,new Map(rows.map(row=>[row.date,row.close]))]));
+      const item = {...value,color,label,picker,wrapper,series,live:{},mode:old?.mode || 'percent'};
+      picker.value = item.mode;
+      picker.onchange = () => {
+        item.mode = picker.value;
+        renderWorkspace();
+      };
+      comparisons.set(value.symbol,item);
+      renderWorkspace();
+      return true;
+    }
+    if (kind === 'compareLive') {
+      const item = comparisons.get(value?.symbol);
+      if (!item || value.unit !== activeTimeframeUnit || !minutePeriod() || replayActive ||
+          !compatibleComparison(item)) return true;
+      const current = item.live[value.unit];
+      if (value.unavailable) {
+        item.live[value.unit] = {...current, unavailable:true};
+      } else {
+        if (current?.asof && value.asof < current.asof) return true;
+        const existing = item.series[value.unit] || new Map();
+        if ([...existing.keys()].some(date => date > value.asof)) return true;
+        for (const row of value.rows) existing.set(row.date, row.close);
+        const dates = [...existing.keys()].sort();
+        item.series[value.unit] = new Map(dates.slice(-8000).map(date=>[date,existing.get(date)]));
+        item.live[value.unit] = {asof:value.asof};
+      }
+      renderWorkspace();
+      return true;
     }
     if (kind==='tool') {
       if (value==='smile') return startTool(value) === true;
@@ -104,10 +333,7 @@
       if (activeTimeframeUnit===value) return true;
       return switchProductionTimeframe(value);
     }
-    if (kind==='chartType') {
-      if (!['candles','line','area'].includes(value)) return false;
-      setChartType(value);return true;
-    }
+    if (kind==='chartType') return setChartType(value);
     if (kind==='defaultScope') { if (!['pane','layout','global'].includes(value)) return false; workspace.defaultScope=value; return true; }
     if (kind==='action') {
       if (value==='snapshotSave') {
@@ -121,16 +347,16 @@
         if (document.querySelector('#workspaceChartSettings')) return false;
         const dialog=document.createElement('dialog');dialog.style.cssText='background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:20px';
         dialog.id='workspaceChartSettings';
-        dialog.innerHTML='<h3>活动图设置</h3><p><label><input type="checkbox" data-grid="horizontal_grid"> 横向网格线</label></p><p><label><input type="checkbox" data-grid="vertical_grid"> 纵向网格线</label></p><button data-close>关闭</button>';
-        dialog.querySelectorAll('[data-grid]').forEach(input=>{
-          const key=input.dataset.grid;
-          input.checked=indicatorSettings[key]!==false;
-          input.onchange=()=>{
-            rememberObjects();
-            indicatorSettings[key]=input.checked;
-            savePrototypeState();
-            renderWorkspace();
-          };
+        dialog.innerHTML=`<h3>活动图设置</h3>
+          <p><label><input type="checkbox" data-grid="horizontal_grid"> 横向网格线</label></p>
+          <p><label><input type="checkbox" data-grid="vertical_grid"> 纵向网格线</label></p>
+          <p><label><input type="checkbox" data-display="inverted_scale"> 反转价格轴</label></p>
+          <p><label><input type="checkbox" data-display="session_breaks"> 盘中交易日分隔线</label></p>
+          <button data-close>关闭</button>`;
+        dialog.querySelectorAll('[data-grid], [data-display]').forEach(input=>{
+          const key=input.dataset.grid || input.dataset.display;
+          input.checked=indicatorSettings[key] ?? Boolean(input.dataset.grid);
+          input.onchange=()=>setChartDisplayOption(key,input.checked);
         });
         dialog.querySelector('[data-close]').onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();return true;
       }
@@ -143,7 +369,8 @@
       if (!button) return false;button.click();return true;
     }
     if (kind==='sync') {
-      if (replayActive || activeDrawingTool || pending || !value || applying) return false;
+      if (replayActive || (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff) ||
+          activeDrawingTool || pending || !value || applying) return false;
       applying=true;
       try {
         if (value.timeframe && activeTimeframeUnit!==value.timeframe && !switchProductionTimeframe(value.timeframe,false)) return false;
@@ -163,7 +390,7 @@
             const x=canvas._view.xGlobal(i), y=p.price && samePrice ? canvas._view.y(p.price) : canvas._view.top;
             crosshair.style.setProperty('--cx',`${x}px`); crosshair.style.setProperty('--cy',`${y}px`);
             document.querySelector('#crossDate').textContent=p.date;
-            document.querySelector('#crossPrice').textContent=samePrice?chartPrice(p.price):'';
+            document.querySelector('#crossPrice').textContent=samePrice?(canvas._view.axisPrice || chartPrice)(p.price):'';
             crosshair.classList.add('show');
           }
         }
@@ -176,11 +403,14 @@
   canvas.addEventListener('mousemove', event => {
     if (!canvas._view) return;
     const rect=canvas.getBoundingClientRect(), view=canvas._view;
-    const index=Math.floor(view.begin+(event.clientX-rect.left-view.left)/view.candleWidth);
+    const index=Math.floor(view.begin+(event.clientX-rect.left-(view.candleLeft ?? view.left))/view.candleWidth);
     const row=bars[index];
     const y=event.clientY-rect.top;
-    const price=view.high-(y-view.top)/(view.plotHeight||1)*(view.high-view.low);
-    pointer=row&&y>=view.top&&y<=view.height-view.bottom?{date:row.date,price,identity:chartBoot.identity,basis:priceBasis()}:null;
+    const price = view.priceAtY ? view.priceAtY(y) : view.high-(y-view.top)/(view.plotHeight||1)*(view.high-view.low);
+    pointer = row && y >= view.top && y <= view.height-view.bottom
+      ? {date:row.date,price:y <= view.top+view.plotHeight ? price : null,
+         identity:chartBoot.identity,basis:priceBasis()}
+      : null;
   });
   canvas.addEventListener('mouseleave',()=>{pointer=null;});
   window.aplusWorkspaceState = () => {
@@ -191,13 +421,19 @@
       indicatorSettings[key]===false;
     return {identity:chartBoot.identity,symbol:chartBoot.symbol,timeframe:activeTimeframeUnit,
       chartType:indicatorSettings.chart_type||'candles',
-      asof:bars.at(-1)?.date,tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
+      asof:replayActive && typeof replayCutoffDate !== 'undefined' ? replayCutoffDate : bars.at(-1)?.date,
+      tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
       locked:Boolean(indicatorSettings.lock_drawings),hidden,
       removeLocked:Boolean(indicatorSettings.remove_locked),
-      drawingCount:userObjects.length,indicatorCount:indicatorSettings.ema?1:0,
+      drawingCount:userObjects.length,indicatorCount:Number(Boolean(indicatorSettings.ema))+
+        Number(Boolean(indicatorSettings.auto_vwap?.enabled))+
+        Number(Boolean(indicatorSettings.volume))+(indicatorSettings.extra_emas?.length||0),
       available:Object.keys(chartBoot.series||{}),
+      comparisonSymbols:[...comparisons.keys()],
       time:bars[Math.min(end,bars.length-1)]?.date,range:[bars[begin]?.date,bars[Math.min(end,bars.length-1)]?.date],
       crosshair:pointer,dirty:pending>0||bridgeSaveFailed,replay:replayActive,
+      replayFollower:typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff !== null,
+      replayCutoff:typeof replayCutoffDate !== 'undefined' ? replayCutoffDate : null,
       saveError:bridgeSaveFailed?document.querySelector('.save-state').textContent:''};
   };
   window.aplusWorkspaceDrawings = (objects, revision) => {

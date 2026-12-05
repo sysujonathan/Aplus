@@ -2,6 +2,7 @@
 from __future__ import annotations
 import time
 import threading
+from collections import deque
 import tkinter as tk
 from tkinter import ttk as native_ttk
 import ttkbootstrap as ttk
@@ -801,6 +802,8 @@ class ChartGrid(ttk.Frame):
         self._render_token = 0
         self._image_cache = {}
         self._slots = []
+        self._comparison_live = None
+        self.bind('<Destroy>', self._close_live_comparisons, add='+')
         self.columnconfigure(0, weight=0 if interactive else 1)
         self.rowconfigure(1 if interactive else 0, weight=1)
         self.columnconfigure(1 if interactive else 0, weight=1)
@@ -831,23 +834,74 @@ class ChartGrid(ttk.Frame):
         return False
 
     def compare(self, code):
-        from tkinter import messagebox
-        from .data import latest_market_dataset
-        from workbench.market import load_dataset
-        from .chart_bridge import _bars, _resample
+        from .background_status import LatestRefresh
         item = self.current_item()
         if not item or not self.controls:
             return False
-        try:
-            record = latest_market_dataset(self.store, code, timeframe='daily', source=item.source)
-            if not record:
-                raise ValueError('本地没有该标的同来源日线；请先更新或打开该标的')
-            frame, record = load_dataset(self.store, record['id'])
-            return self.command('compare', dict(symbol=code, source=record['source'], adjustment=record['adjustment'],
-                series={'daily':_bars(frame), 'weekly':_bars(_resample(frame,'W-FRI')), 'monthly':_bars(_resample(frame,'ME'))}))
-        except Exception as exc:
-            messagebox.showinfo('暂不能比较',str(exc),parent=self)
+        host = self._slots[self._active_slot]._embedded
+        if not host or not host.ready():
             return False
+        if not hasattr(self, '_comparison_reader'):
+            self._comparison_reader = LatestRefresh(self._load_comparison)
+            self._comparison_queue = deque()
+        if len(self._comparison_queue) >= 5:
+            self.controls.caption.set('已有五个比较请求在排队，请稍候')
+            return False
+        self._comparison_queue.append((host, host.token, item.source, code))
+        if len(self._comparison_queue) == 1:
+            self._comparison_reader.submit(self._comparison_queue[0])
+            self.after(50, self._poll_comparison)
+        self.controls.caption.set(f'正在读取 {code} 的比较行情')
+        return True
+
+    def refresh_live_comparisons(self):
+        if self._comparison_live is None:
+            from .live_comparison import LiveComparisonRefresh
+            self._comparison_live = LiveComparisonRefresh(self)
+        self._comparison_live.wake()
+
+    def _close_live_comparisons(self, event):
+        if event.widget is self and self._comparison_live is not None:
+            self._comparison_live.close()
+
+    def _load_comparison(self, request, check):
+        from .data import latest_market_dataset
+        from workbench.market import load_dataset
+        from workbench.live_minutes import PERIODS, cached_tencent_period
+        from .chart_bridge import _bars, _resample
+        _, _, source, code = request
+        series = {}
+        for unit in PERIODS:
+            check()
+            rows = cached_tencent_period(self.store, code, unit)
+            if len(rows) >= 2:
+                series[unit] = rows
+        record = latest_market_dataset(self.store, code, timeframe='daily', source=source)
+        if record:
+            frame, record = load_dataset(self.store, record['id'])
+            series.update(daily=_bars(frame), weekly=_bars(_resample(frame,'W-FRI')),
+                          monthly=_bars(_resample(frame,'ME')))
+        if not series:
+            raise ValueError('本地缺少同来源日线及腾讯分钟历史，请先打开并更新该标的')
+        return dict(symbol=code, source=record['source'] if record else None,
+                    adjustment=record['adjustment'] if record else None, series=series,
+                    minuteSource='腾讯分钟行情', minuteAdjustment='不复权')
+
+    def _poll_comparison(self):
+        reply = self._comparison_reader.poll()
+        if reply is None:
+            self.after(50, self._poll_comparison)
+            return
+        _, (host, token, _, code), payload, error = reply
+        self._comparison_queue.popleft()
+        if any(slot._embedded is host for slot in self._slots) and host.token == token:
+            if error:
+                self.controls.caption.set(f'暂不能比较 {code} · {error}')
+            elif host.command('compare', payload):
+                self.controls.caption.set(f'已读取 {code} 的比较行情')
+        if self._comparison_queue:
+            self._comparison_reader.submit(self._comparison_queue[0])
+            self.after(50, self._poll_comparison)
 
     @property
     def layout_count(self):
@@ -933,6 +987,8 @@ class ChartGrid(ttk.Frame):
         if not (item.observation_id or item.manual) or not 0 <= int(slot_index) < len(self._slots):
             return False
         slot_index = int(slot_index)
+        if self.controls:
+            self.controls.stop_linked_replay()
         while len(self._display_items) < len(self._slots):
             self._display_items.append(None)
         self._display_items[slot_index] = item
@@ -941,7 +997,7 @@ class ChartGrid(ttk.Frame):
         self._show_item(self._slots[slot_index], item)
         if self.controls and self.controls.sync['symbol'].get():
             for index, slot in enumerate(self._slots):
-                if index != slot_index:
+                if self.controls.panes_linked(slot_index, index):
                     self._display_items[index] = item
                     slot._workspace_restore = None
                     self._show_item(slot, item)
@@ -990,6 +1046,8 @@ class ChartGrid(ttk.Frame):
     def auto_quotes_changed(self):
         for slot in self._slot_pool:
             slot.auto_quotes_changed()
+        if self._comparison_live is not None:
+            self._comparison_live.wake()
 
     def clear(self):
         self.set_items([])
@@ -1047,6 +1105,8 @@ class ChartGrid(ttk.Frame):
         return [slot._embedded for slot in self._slot_pool if slot._embedded is not None]
 
     def _render_page(self):
+        if self.controls:
+            self.controls.stop_linked_replay()
         self._render_token += 1
         token = self._render_token
         page = self._items[self._page_start:self._page_start + self._layout_count]
@@ -1112,6 +1172,8 @@ class ChartGrid(ttk.Frame):
     def _refresh_active_styles(self):
         for index, slot in enumerate(self._slots):
             slot.set_active(index == self._active_slot)
+        if self._comparison_live is not None:
+            self._comparison_live.wake()
         if self.controls:
             self.controls.activate()
 

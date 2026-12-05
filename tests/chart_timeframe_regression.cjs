@@ -31,7 +31,8 @@ const context = vm.createContext({futureViewsByTimeframe:new Map(),
   userObjects: [{id:'t',type:'trend',a:{index:1,value:10.123456789},b:{index:7,value:11.234567891},createdAtIndex:7},
     {id:'p',type:'path',a:{index:1,value:10},b:{index:3,value:12},
       points:[{index:1,value:10},{index:2,value:11},{index:3,value:12}],createdAtIndex:7}],
-  activeTimeframeUnit:'daily', ema:[], replayIndex:11, replayActive:false, replayCutoffDate:null, viewCount:12, viewOffset:0,
+  activeTimeframeUnit:'daily', ema:[], replayIndex:11, replayActive:false, replayCutoffDate:null,
+  linkedReplayCutoff:null, viewCount:12, viewOffset:0,
   priceZoom:1, priceCenterOffset:0, DEFAULT_VISIBLE_BARS:204, undoStack:[], redoStack:[],
   bridgeRevision:0, bridgeSaveChain:Promise.resolve(), bridgeSaveFailed:false, tvStateKey:'test',
   renderWorkspace:()=>{}, updateObjectTree:()=>{}, showToast:()=>{}, closeWorkspaceModal:()=>{},updateReadout:()=>{},chartPrice:n=>Number(n).toFixed(2),
@@ -142,6 +143,12 @@ async function run() {
   assert.equal(context.replayIndex,7);assert.equal(context.bars[context.replayIndex].date,'2026-01-14');
   context.replayActive=false;
   const replay=context.AplusChartIndicators;
+  const morning = replay.linkedReplayFrame(series,'daily','2026-01-14 10:15');
+  assert.equal(morning.rows[morning.index].date,'2026-01-13');
+  const monday = replay.linkedReplayFrame(series,'weekly','2026-01-14 10:15');
+  assert.equal(monday.rows[monday.index].close, morning.rows[morning.index].close);
+  const minuteSeries={m1:['10:14','10:15','10:16'].map(time=>({date:`2026-01-14 ${time}:00`}))};
+  assert.equal(replay.linkedReplayFrame(minuteSeries,'m1','2026-01-14 10:15').index,1);
   assert.equal(replay.nextReplayDate(series,'daily','2026-01-14'),'2026-01-15');
   assert.equal(replay.nextReplayDate(series,'weekly','2026-01-14'),'2026-01-16');
   assert.equal(replay.nextReplayDate(series,'monthly','2026-01-14'),'2026-01-16');

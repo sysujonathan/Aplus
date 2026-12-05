@@ -103,6 +103,14 @@ class ChartSessionBridge:
         from workbench.workspace_layouts import load_period_favorites
         return load_period_favorites(self.store)
 
+    def read_indicator_templates(self):
+        from workbench.indicator_templates import read_indicator_templates
+        return read_indicator_templates(self.store)
+
+    def change_indicator_template(self, name, settings, revision):
+        from workbench.indicator_templates import change_indicator_template
+        return change_indicator_template(self.store, name, settings, revision)
+
     def set_chart_period_favorite(self, period, favorite):
         from workbench.workspace_layouts import save_period_favorite
         return save_period_favorite(self.store, period, favorite)
@@ -178,12 +186,25 @@ class ChartSessionBridge:
                                                     ema_length, frequency, expires,
                                                     upper, lower, bars)
 
-    def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires, session_token=None):
+    def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires,
+                             session_token=None, drawing_levels=None):
         with self._lock:
             self._check_token(session_token)
             if self.current is None:
                 raise ValueError('尚未选择真实行情')
-            return self.current.create_drawing_alert(drawing_id, timeframe, condition, name, frequency, expires)
+            return self.current.create_drawing_alert(
+                drawing_id, timeframe, condition, name, frequency, expires, drawing_levels=drawing_levels)
+
+    def preview_drawing_price_basis(self, drawing_id, unit, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            current = self.current
+        if current is None:
+            raise ValueError('尚未选择真实行情')
+        result = current.preview_drawing_price_basis(drawing_id, unit)
+        with self._lock:
+            self._check_token(session_token)
+            return result if self.current is current else None
 
     def activate_context(self):
         with self._lock:

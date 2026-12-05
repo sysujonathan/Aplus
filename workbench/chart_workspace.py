@@ -15,7 +15,8 @@ TOOLS = [('fib', '斐波那契'), ('long', '多头测算'), ('ray', '水平射�
          ('up', '向上箭头'), ('down', '向下箭头'), ('arrow', '箭头标记'),
          ('path', '路径'), ('channel', '平行通道')]
 POINT_COUNTS = dict(fib=2, long=1, ray=1, horizontal=1, vertical=1, trend=2, short=1, rectangle=2,
-                    up=1, down=1, arrow=2, path=0, channel=3, text=1, ruler=2)
+                    up=1, down=1, arrow=2, path=0, channel=3, text=1, ruler=2, anchoredVwap=1,
+                    dateRange=2, datePriceRange=2, fixedVolumeProfile=2, anchoredVolumeProfile=1)
 DEFAULT_SETTINGS = dict(ema=True, ema_length=20, ema_source='close', ema_offset=0,
                         ema_color='#f0a202', bar_count=False, count_interval=2,
                         count_color='#f0a202', count_size=11, volume=False,
@@ -67,12 +68,14 @@ def validate_document(value):
             raise ValueError('绘图对象编号重复')
         ids.add(obj['id'])
         count = len(obj['points'])
+        web = obj.get('web') or {}
         expected = 4 if kind in ('long', 'short') else POINT_COUNTS[kind]
+        if kind == 'fib' and web.get('fibExtension') is True:
+            expected = 3
         if count != expected and not (kind == 'path' and count >= 2):
             raise ValueError('绘图锚点数量不正确')
         if not 1 <= int(obj.get('width', 2)) <= 8:
             raise ValueError('线宽必须为 1～8')
-        web = obj.get('web') or {}
         if kind in ('long', 'short'):
             for key in ('account_size','risk_value','lot_size','leverage','point_value'):
                 if key in web and (not math.isfinite(float(web[key])) or float(web[key]) <= 0):
@@ -97,15 +100,26 @@ def validate_document(value):
             raise ValueError('提醒条件无效')
         if alert['target'] not in ('price', 'ema') or alert['frequency'] not in ('once', 'bar_close'):
             raise ValueError('提醒口径无效')
-        if 'drawing_id' in alert and (
-            not isinstance(alert['drawing_id'], str) or not alert['drawing_id']
-            or alert['target'] != 'price' or alert['condition'] not in ('cross', 'cross_up', 'cross_down')
-        ):
-            raise ValueError('绘图提醒需要有效的绘图及穿越条件')
+        geometry = alert.get('drawing_geometry')
+        if 'drawing_id' in alert or geometry is not None:
+            if (not isinstance(alert.get('drawing_id'), str) or not alert['drawing_id']
+                    or alert['target'] != 'price'):
+                raise ValueError('绘图提醒需要有效的绘图')
+            if geometry is not None and (not isinstance(geometry, dict) or
+                    geometry != drawing_alert_geometry(geometry)):
+                raise ValueError('提醒绘图的几何数据无效')
+            kind = geometry['kind'] if geometry else 'horizontal'
+            if alert['condition'] not in drawing_alert_conditions(kind):
+                raise ValueError('提醒条件与关联绘图不匹配')
+        if geometry and geometry['kind'] == 'fib':
+            slots = fib_alert_slots(alert.get('drawing_levels'), alert['condition'])
+            if len(slots) != len(geometry['ratios']):
+                raise ValueError('斐波那契提醒的档位无效')
+        elif 'drawing_levels' in alert:
+            raise ValueError('只有斐波那契提醒可绑定档位')
         if not math.isfinite(float(alert['value'])) or float(alert['value']) <= 0:
             raise ValueError('提醒价格无效')
-        if alert['condition'] in ('enter_channel', 'exit_channel',
-                                  'inside_channel', 'outside_channel'):
+        if alert['condition'] in CHANNEL_ALERT_CONDITIONS and not geometry:
             try:
                 upper, lower = float(alert.get('upper')), float(alert.get('lower'))
             except (TypeError, ValueError):
@@ -220,7 +234,8 @@ def session_counts(frame):
 
 def create_alert(*, name, code, source, adjustment, timeframe, target, condition,
                  value, frame, ema_length=20, frequency='bar_close', expires=None,
-                 active_after=None, upper=None, lower=None, bars=1):
+                 active_after=None, upper=None, lower=None, bars=1, drawing_id=None,
+                 drawing_geometry=None, drawing_levels=None):
     """Create a forward-only alert. Existing history is seeded, never backfilled."""
     if frame is None or frame.empty:
         raise ValueError('创建提醒前需要真实行情')
@@ -230,7 +245,13 @@ def create_alert(*, name, code, source, adjustment, timeframe, target, condition
                  value=float(value), ema_length=int(ema_length), frequency=str(frequency),
                  expires=str(expires or ''), enabled=True, cursor=str(frame.date.iloc[-1]),
                  status='等待下一根已收盘 K 线', events=[])
-    if condition in ('enter_channel', 'exit_channel', 'inside_channel', 'outside_channel'):
+    if drawing_id is not None:
+        alert['drawing_id'] = drawing_id
+    if drawing_geometry is not None:
+        alert['drawing_geometry'] = drawing_geometry
+    if drawing_levels is not None:
+        alert['drawing_levels'] = drawing_levels
+    if condition in CHANNEL_ALERT_CONDITIONS and drawing_geometry is None:
         alert.update(upper=upper, lower=lower)
     if condition in ('rise', 'fall', 'rise_pct', 'fall_pct'):
         alert['bars'] = bars
@@ -439,15 +460,186 @@ def bar_completed(stamp, timeframe, now, source=None):
     return local(now) >= bar_close_time(stamp, timeframe, source)
 
 
-def drawing_alert_level(drawings, drawing_id, adjustment, *, default_adjustment):
-    """Resolve the saved horizontal price without depending on display coordinates."""
+CHANNEL_ALERT_CONDITIONS = ('enter_channel', 'exit_channel', 'inside_channel', 'outside_channel')
+LINE_ALERT_CONDITIONS = ('cross', 'cross_up', 'cross_down', 'above', 'below')
+
+
+def drawing_alert_conditions(kind):
+    if kind in ('channel', 'rectangle'):
+        return CHANNEL_ALERT_CONDITIONS
+    if kind == 'fib':
+        return LINE_ALERT_CONDITIONS + CHANNEL_ALERT_CONDITIONS
+    if kind in ('horizontal', 'ray', 'trend', 'anchoredVwap'):
+        return LINE_ALERT_CONDITIONS
+    return ()
+
+
+def fib_alert_slots(slots, condition):
+    count = 2 if condition in CHANNEL_ALERT_CONDITIONS else 1
+    if (not isinstance(slots, list) or len(slots) != count
+            or any(type(slot) is not int or slot < 0 for slot in slots)
+            or len(set(slots)) != count):
+        raise ValueError('请选择有效的斐波那契档位，区域提醒需要两个不同档位')
+    return slots
+
+
+def fib_projection_price(points, ratio, *, log=False, reverse=False):
+    """Price for either a two-anchor retracement or a three-anchor extension."""
+    a, b = points[:2]
+    if len(points) == 3:
+        base = points[2]
+        if reverse:
+            ratio = -ratio
+    else:
+        base = a
+        if reverse:
+            ratio = 1 - ratio
+    if log:
+        return math.exp(math.log(base) + (math.log(b) - math.log(a)) * ratio)
+    return base + (b - a) * ratio
+
+
+def _fib_prices(geometry):
+    points = [point[1] for point in geometry['points']]
+    try:
+        prices = [fib_projection_price(points, ratio, log=geometry['fibLog'])
+                  for ratio in geometry['ratios']]
+    except OverflowError:
+        raise ValueError('所选斐波那契档位的价格超出范围') from None
+    if (any(not math.isfinite(price) or price <= 0 for price in prices)
+            or (len(prices) == 2 and prices[0] == prices[1])):
+        raise ValueError('所选斐波那契档位的价格无效或重合')
+    return min(prices), max(prices)
+
+
+def drawing_alert_geometry(drawing, *, slots=None):
+    """Persist only the drawing properties that can change the trigger."""
+    kind = drawing.get('kind')
+    if kind in ('horizontal', 'ray'):
+        return None
+    options = drawing.get('web', drawing) or {}
+    extension_fib = kind == 'fib' and options.get('fibExtension') is True
+    counts = {'trend': 2, 'channel': 3, 'rectangle': 2, 'fib': 2, 'anchoredVwap': 1}
+    count = 3 if extension_fib else counts.get(kind)
+    if count is None or len(drawing.get('points', [])) != count:
+        raise ValueError('关联绘图的锚点无效')
+    points = [[str(stamp), float(price)] for stamp, price in drawing['points']]
+    if any(pd.isna(pd.Timestamp(stamp)) or not math.isfinite(price) or price <= 0
+           for stamp, price in points):
+        raise ValueError('关联绘图的锚点无效')
+    geometry = dict(kind=kind, points=points, extendLeft=bool(options.get('extendLeft')),
+                    extendRight=bool(options.get('extendRight')))
+    if kind == 'rectangle' and points[0][1] == points[1][1]:
+        raise ValueError('矩形的上下边界需要不同价格')
+    if kind == 'fib':
+        if slots is None:
+            values = drawing.get('ratios')
+        else:
+            levels = options.get('fibLevels')
+            if not levels:
+                levels = [dict(value=ratio, enabled=True) for ratio in drawing.get('levels', [])]
+            if (not isinstance(levels, list) or any(slot >= len(levels)
+                    or not isinstance(levels[slot], dict) or not levels[slot].get('enabled')
+                    for slot in slots)):
+                raise ValueError('所选斐波那契档位已隐藏或移除')
+            try:
+                values = [float(levels[slot].get('value')) for slot in slots]
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError('所选斐波那契档位的比例无效') from None
+            if options.get('fibReverse'):
+                values = [-value if extension_fib else 1 - value for value in values]
+            extension = options.get('fibExtend')
+            geometry.update(extendLeft=extension in ('left', 'both'),
+                            extendRight=extension in ('right', 'both'))
+        if (not isinstance(values, list) or len(values) not in (1, 2)
+                or any(not isinstance(value, (int, float)) or not math.isfinite(value) for value in values)):
+            raise ValueError('斐波那契档位无效')
+        geometry.update(ratios=values, fibLog=bool(options.get('fibLog')))
+        if extension_fib:
+            geometry['fibExtension'] = True
+        _fib_prices(geometry)
+    return geometry
+
+
+def drawing_alert_target(drawings, drawing_id, adjustment, *, default_adjustment,
+                         condition='cross', slots=None):
+    """Resolve the saved price or geometry without screen coordinates."""
     drawing = next((item for item in drawings if item['id'] == drawing_id), None)
-    if drawing is None or drawing['kind'] not in ('horizontal', 'ray'):
-        raise ValueError('关联的水平线或水平射线已移除')
+    if drawing is None or not drawing_alert_conditions(drawing['kind']):
+        raise ValueError('关联的绘图已移除或类型已变更')
     adjustment_of_line = (drawing.get('web') or {}).get('priceBasis') or default_adjustment
     if ''.join(str(adjustment_of_line).split()) != ''.join(str(adjustment).split()):
         raise ValueError('关联绘图的复权口径与提醒不同')
-    return float(drawing['points'][0][1])
+    if drawing['kind'] == 'fib':
+        slots = fib_alert_slots(slots, condition)
+    elif slots is not None:
+        raise ValueError('只有斐波那契提醒可绑定档位')
+    return float(drawing['points'][0][1]), drawing_alert_geometry(drawing, slots=slots)
+
+
+def anchored_vwap(frame, start):
+    """Use actual HLC3 and volume, with no continuation across missing inputs."""
+    required = {'high', 'low', 'close', 'volume'}
+    if start < 0 or not required.issubset(frame.columns):
+        return pd.Series(float('nan'), index=frame.index, dtype=float)
+    tail = frame.iloc[start:]
+    prices = tail[['high','low','close']].apply(pd.to_numeric, errors='coerce').astype(float)
+    price = prices.mean(axis=1, skipna=False)
+    volume = pd.to_numeric(tail.volume, errors='coerce').astype(float)
+    valid_prices = prices.apply(lambda col: col.map(math.isfinite) & col.gt(0)).all(axis=1)
+    valid = valid_prices & volume.map(math.isfinite) & volume.ge(0)
+    weight = volume.cumsum().replace(0, float('nan'))
+    return ((price * volume).cumsum() / weight).where(valid.cummin()).reindex(frame.index)
+
+
+def drawing_period_index(values, timeframe):
+    """Map saved anchors and bar labels to the same display periods."""
+    rule = {'weekly': 'W-FRI', 'monthly': 'M'}.get(timeframe)
+    stamps = pd.DatetimeIndex(pd.to_datetime(values, format='mixed'))
+    if stamps.tz is not None:
+        stamps = stamps.tz_convert('Asia/Shanghai').tz_localize(None)
+    if rule:
+        return stamps.to_period(rule)
+    return stamps.normalize() if timeframe == 'daily' else stamps.floor('min')
+
+
+def _drawing_bounds(geometry, frame, timeframe):
+    """Project both closes in bar space using exact anchor dates or periods."""
+    stamps = drawing_period_index(frame.date, timeframe)
+    anchors = drawing_period_index([point[0] for point in geometry['points']], timeframe)
+    if geometry['kind'] in ('rectangle', 'fib'):
+        first, last = min(anchors), max(anchors)
+        prices = (_fib_prices(geometry) if geometry['kind'] == 'fib'
+                  else tuple(sorted(point[1] for point in geometry['points'])))
+        return [prices if (geometry['extendLeft'] or stamp >= first)
+                and (geometry['extendRight'] or stamp <= last) else None
+                for stamp in stamps[-2:]]
+    if not stamps.is_unique:
+        return None
+    indexes = stamps.get_indexer(anchors)
+    if geometry['kind'] == 'anchoredVwap':
+        values = anchored_vwap(frame, indexes[0]).iloc[-2:]
+        return [(float(price), float(price)) if math.isfinite(price) else None for price in values]
+    if min(indexes) < 0 or indexes[0] == indexes[1]:
+        return None
+    first, second = indexes[:2]
+    left, right = sorted((first, second))
+    base, endpoint = [point[1] for point in geometry['points'][:2]]
+    slope = (endpoint - base) / (second - first)
+    offset = 0
+    if geometry['kind'] == 'channel':
+        offset = geometry['points'][2][1] - (base + slope * (indexes[2] - first))
+        if math.isclose(offset, 0, abs_tol=1e-10):
+            return None
+    bounds = []
+    for index in (len(stamps) - 2, len(stamps) - 1):
+        if ((index < left and not geometry['extendLeft'])
+                or (index > right and not geometry['extendRight'])):
+            bounds.append(None)
+            continue
+        level = base + slope * (index - first)
+        bounds.append((level + min(0, offset), level + max(0, offset)))
+    return bounds
 
 
 def refresh_drawing_alert(alert, drawings, now):
@@ -455,13 +647,20 @@ def refresh_drawing_alert(alert, drawings, now):
     if not alert.get('drawing_id') or not alert.get('enabled', True):
         return alert
     try:
-        threshold = drawing_alert_level(drawings, alert['drawing_id'], alert['adjustment'],
-                                        default_adjustment=alert['adjustment'])
+        threshold, geometry = drawing_alert_target(
+            drawings, alert['drawing_id'], alert['adjustment'], default_adjustment=alert['adjustment'],
+            condition=alert['condition'], slots=alert.get('drawing_levels'))
+        if (bool(geometry) != bool(alert.get('drawing_geometry'))
+                or geometry and geometry['kind'] != alert['drawing_geometry']['kind']):
+            raise ValueError('关联绘图类型已变更，请重新创建提醒')
     except ValueError as exc:
         return {**alert, 'enabled':False, 'status':str(exc)}
-    if threshold != alert['value']:
-        return {**alert, 'value':threshold, 'active_after':str(now), 'cursor':'',
-                'status':'绘图价位已更新，等待下一根已收盘 K 线'}
+    if threshold != alert['value'] or geometry != alert.get('drawing_geometry'):
+        updated = {**alert, 'value':threshold, 'active_after':str(now), 'cursor':'',
+                   'status':'绘图价位已更新，等待下一根已收盘 K 线'}
+        if geometry:
+            updated['drawing_geometry'] = geometry
+        return updated
     return alert
 
 
@@ -506,14 +705,29 @@ def evaluate_alert(alert, frame, *, now, replay=False):
     ema = close.ewm(span=int(alert['ema_length']), adjust=False).mean()
     series = ema if alert['target'] == 'ema' else close
     condition = alert['condition']
-    if condition in ('enter_channel', 'exit_channel', 'inside_channel', 'outside_channel'):
-        upper, lower = float(alert['upper']), float(alert['lower'])
-        previous_inside = lower <= float(series.iloc[-2]) <= upper
-        current_inside = lower <= float(series.iloc[-1]) <= upper
+    geometry = alert.get('drawing_geometry')
+    previous_bounds = current_bounds = (float(alert['value']), float(alert['value']))
+    if geometry:
+        bounds = _drawing_bounds(geometry, closed, alert['timeframe'])
+        needs_previous = condition in ('cross', 'cross_up', 'cross_down', 'enter_channel', 'exit_channel')
+        rectangle = geometry['kind'] == 'rectangle'
+        if bounds is None or (not rectangle and (
+                bounds[1] is None or (needs_previous and bounds[0] is None))):
+            updated['status'] = ('等待锚点和有效成交量'
+                                 if geometry['kind'] == 'anchoredVwap'
+                                 else '等待关联绘图覆盖有效收盘 K 线（检查锚点或延伸设置）')
+            return updated, None
+        current_bounds = bounds[1]
+        previous_bounds = bounds[0]
+    if condition in CHANNEL_ALERT_CONDITIONS:
+        if not geometry:
+            previous_bounds = current_bounds = (float(alert['lower']), float(alert['upper']))
+        previous_inside = previous_bounds is not None and previous_bounds[0] <= float(series.iloc[-2]) <= previous_bounds[1]
+        current_inside = current_bounds is not None and current_bounds[0] <= float(series.iloc[-1]) <= current_bounds[1]
         hit = {'enter_channel': not previous_inside and current_inside,
                'exit_channel': previous_inside and not current_inside,
                'inside_channel': current_inside,
-               'outside_channel': not current_inside}[condition]
+               'outside_channel': current_bounds is not None and not current_inside}[condition]
     elif condition in ('rise', 'fall', 'rise_pct', 'fall_pct'):
         lookback = int(alert.get('bars', 1))
         if len(series) <= lookback:
@@ -530,8 +744,8 @@ def evaluate_alert(alert, frame, *, now, replay=False):
             previous = float(close.iloc[-2] - ema.iloc[-2])
             current = float(close.iloc[-1] - ema.iloc[-1])
         else:
-            previous = float(close.iloc[-2] - float(alert['value']))
-            current = float(close.iloc[-1] - float(alert['value']))
+            previous = float(close.iloc[-2] - (previous_bounds or current_bounds)[0])
+            current = float(close.iloc[-1] - current_bounds[0])
         hit = {'above': current > 0, 'below': current < 0,
                'cross_up': previous <= 0 < current,
                'cross_down': previous >= 0 > current,

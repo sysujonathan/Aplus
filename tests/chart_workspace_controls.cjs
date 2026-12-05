@@ -3,7 +3,8 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),asse
 const elements=new Map();
 function element(id) {
   if(!elements.has(id))elements.set(id,{style:{setProperty(){}},classList:{add(){},remove(){},toggle(){}},
-    listeners:{},children:[],setAttribute(){},append(child){this.children.push(child);},
+    listeners:{},children:[],setAttribute(){},append(...children){this.children.push(...children);},
+    replaceChildren(){this.children=[];},
     addEventListener(key,fn){this.listeners[key]=fn;},click(){this.clicked=true;}});
   return elements.get(id);
 }
@@ -21,7 +22,7 @@ const context=vm.createContext({console,structuredClone,window:{confirm:()=>true
   toolNames:{trend:'趋势线',channel:'通道'},startTool(value){context.lastTool=value;},
   closingWorkspace:false,replayActive:false,activeDrawingTool:null,activeTimeframeUnit:'daily',
   magnetEnabled:true,drawingsVisible:true,indicatorSettings:{lock_drawings:false},
-  bars:structuredClone(frame),viewOffset:0,viewCount:2,bridgeSaveFailed:false,bridgeRevision:0,
+  bars:structuredClone(frame),viewOffset:0,viewCount:2,priceZoom:2,priceCenterOffset:.3,bridgeSaveFailed:false,bridgeRevision:0,
   canvas:Object.assign(element('canvas'),{_view:null}),crosshair:element('crosshair'),
   chartPrice:String,switchProductionTimeframe(period){
     if(!context.chartBoot.series[period])return false;context.activeTimeframeUnit=period;return true;
@@ -49,6 +50,21 @@ api.aplusWorkspaceSaveFinished();
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'m5'}}),true);
 assert.equal(context.activeTimeframeUnit,'m5');
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'m60'}}),false,'no fabricated hourly candles');
+context.activeTimeframeUnit='daily';
+context.canvas._view={xGlobal:i=>i,y:price=>price,top:0};
+const crosshairValue={crosshair:{date:frame[0].date,price:11,
+  identity:context.chartBoot.identity,basis:'不复权'}};
+assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:crosshairValue}),true);
+assert.equal(element('#crossPrice').textContent,'11');
+for (const [axisPrice, expected] of [
+  [price=>((price/10-1)*100).toFixed(2)+'%','10.00%'],
+  [price=>(price/10*100).toFixed(2),'110.00'],
+]) {
+  context.canvas._view.axisPrice=axisPrice;
+  assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:crosshairValue}),true);
+  assert.equal(element('#crossPrice').textContent,expected);
+}
+context.activeTimeframeUnit='m5';
 const picker=element('#selectedObject').children[0];
 picker.value='pane';picker.listeners.change();
 assert.equal(context.userObjects.length,2);
@@ -60,7 +76,64 @@ const remote=[...structuredClone(context.userObjects),{...object,id:'peer'}];
 assert.equal(api.aplusWorkspaceDrawings(remote,7),true);
 assert.ok(context.undoStack[0].some(o=>o.id==='peer'),'local undo retains peer work');
 assert.equal(context.bridgeRevision,7);
+const minutes = ['10:13','10:14','10:15','10:16'].map((time,index) =>
+  ({date:`2026-10-30 ${time}`,close:[10,11,12,18][index]}));
+const compare = (symbol, bars) => api.aplusWorkspaceCommand({kind:'compare', value:{
+  symbol, minuteSource:'腾讯分钟行情', minuteAdjustment:'不复权', series:{m5:bars},
+}});
+assert.equal(compare('510300',minutes.slice(1).map((row,index)=>({...row,close:[100,108,101][index]}))),true);
+assert.equal(compare('512800',minutes.slice(1,3).map((row,index)=>({...row,close:[200,202][index]}))),true);
+const comparison = api.aplusComparisonPane(minutes,12,420);
+assert.equal(comparison.lines.length,3);
+for (const line of comparison.lines) {
+  assert.equal(line.points[0].index,1);
+  assert.equal(line.points[0].pct,0);
+  assert.equal(line.points.at(-1).index,2);
+}
+const live = (payload) => api.aplusWorkspaceCommand({kind:'compareLive',value:{
+  symbol:'512800',unit:'m5',...payload,
+}});
+assert.equal(live({asof:minutes[3].date,rows:[{...minutes[3],close:206}]}),true);
+assert.equal(context.window.aplusComparisonPane(minutes,12,420).lines[2].points.at(-1).index,3);
+assert.equal(live({asof:minutes[2].date,rows:[{...minutes[2],close:1000}]}),true);
+assert.ok(Math.abs(api.aplusComparisonPane(minutes,12,420).lines[2].points[1].pct-1)<1e-9);
+assert.equal(live({unavailable:true}),true);
+assert.equal(api.aplusComparisonPane(minutes,12,420).lines[2].points.at(-1).index,3);
+const legend=element('.chart-wrap').children.find(child=>child.className==='comparison-legend');
+const chooseMode = (index, mode) => {
+  const picker = legend.children[index].children[1];
+  picker.value = mode;
+  picker.onchange();
+};
+chooseMode(1,'price');
+const axes=api.aplusComparisonScales(minutes,640);
+assert.equal(axes.length,1);
+assert.equal(axes[0].symbol,'512800');
+assert.deepEqual(Array.from(axes[0].points,point=>point.price),[200,202,206]);
+assert.equal(api.aplusComparisonPane(minutes,12,420,axes,70).lines.length,2);
+assert.equal(api.aplusComparisonScales(minutes,240).length,0);
+assert.equal(live({asof:minutes[3].date,rows:[{...minutes[3],close:207}]}),true);
+assert.equal(api.aplusComparisonScales(minutes,640)[0].points.at(-1).price,207);
+chooseMode(0,'shared');
+const shared = api.aplusSharedComparison(minutes);
+assert.equal(shared.base,11);
+assert.equal(shared.lines.length,2);
+assert.equal(shared.lines[1].points[0].pct,0);
+assert.ok(Math.abs(shared.lines[1].points.at(-1).pct-1)<1e-9);
+assert.equal(api.aplusComparisonPane(minutes,12,420,axes,70,shared),null);
+assert.equal(api.aplusSharedComparison(minutes.slice(2)).base,12,'panning rebases at the new first visible common timestamp');
+assert.equal(api.aplusSharedComparison(minutes.slice(3)),null,'one common close cannot qualify for an overlay');
+api.aplusUpdateComparisonAxis(true);
+assert.equal(context.priceZoom,1);
+assert.equal(context.priceCenterOffset,0);
+context.priceZoom=3;
+api.aplusUpdateComparisonAxis(false);
+assert.equal(context.priceZoom,2);
+assert.equal(context.priceCenterOffset,.3);
 context.replayActive=true;
+assert.equal(api.aplusComparisonPane(minutes,12,420),null);
+assert.equal(api.aplusComparisonScales(minutes,640).length,0);
+assert.equal(api.aplusSharedComparison(minutes),null);
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'daily'}}),false);
 assert.equal(api.aplusWorkspaceCommand({kind:'compare',value:{source:'other',adjustment:'不复权',series:{}}}),false);
 console.log(JSON.stringify({ok:true,scopeCopy:true,pendingPreserved:true,peerUndoPreserved:true}));

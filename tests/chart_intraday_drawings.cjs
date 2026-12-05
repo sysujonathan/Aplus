@@ -26,7 +26,7 @@ const states=[],context=vm.createContext({futureViewsByTimeframe:new Map(),windo
  DEFAULT_VISIBLE_BARS:204,RIGHT_MARGIN_BARS:12,bridgeRevision:0,bridgeSaveChain:Promise.resolve(),bridgeSaveFailed:false,tvStateKey:'isolated',
  drawingTemplates:{},draftAnchor:null,draftCursor:null,draftPoints:[],pendingDrawingText:null,activeDrawingTool:null,magnetEnabled:false,
  objectSettingsSnapshot:null,objectSettingsHistory:null,drawingsVisible:true,gesture:null,
- onePointTools:new Set(['ray','up','down','text']),toolNames:{},fibLevelDefaults:[[0,true,'#fff'],[.5,true,'#fff'],[1,true,'#fff']],
+ onePointTools:new Set(['ray','up','down','text','anchoredVwap']),toolNames:{},fibLevelDefaults:[[0,true,'#fff'],[.5,true,'#fff'],[1,true,'#fff']],
  fibVisibilityDefaults:{minutes:{enabled:true,min:1,max:59},hours:{enabled:true,min:1,max:24},days:{enabled:true,min:1,max:366},weeks:{enabled:true,min:1,max:52},months:{enabled:true,min:1,max:12}},
  canvas:{_view:{high:12,low:8,plotHeight:500,candleWidth:8},classList:{remove(){}}},
  renderWorkspace(){},updateObjectTree(){},showToast(){},selectObject(){},updateUndoButtons(){},updateReadout(){},chartPrice:String,
@@ -67,21 +67,26 @@ async function run(){
  call('moveObjectFromOriginal(movedChannel,originalChannel,{index:1,value:10},{index:2,value:10.1},null)');
  assert.equal(context.movedChannel.a.date,'2026-10-19 09:40:00');
  // Actually create every supported drawing through the production placement code.
- const kinds=['fib','long','ray','trend','short','rectangle','up','down','arrow','path','channel'];
+ const kinds=['fib','long','ray','trend','short','rectangle','up','down','arrow','path','channel','fibExtension','anchoredVwap'];
  for(const kind of kinds){context.activeDrawingTool=kind;context.draftAnchor=null;context.draftPoints=[];
    call('placeDrawing({index:210,value:10,x:400,y:200})');
    if(kind==='path'){call('placeDrawing({index:216,value:10.2,x:450,y:190});finishPath()');}
-   else if(!['long','short','ray','up','down'].includes(kind)){
+   else if(!['long','short','ray','up','down','anchoredVwap'].includes(kind)){
      call('placeDrawing({index:222,value:10.4,x:500,y:180})');
-     if(kind==='channel')call('placeDrawing({index:213,value:10.6,x:430,y:160})');
+     if(['channel','fibExtension'].includes(kind))call('placeDrawing({index:213,value:10.6,x:430,y:160})');
    }
-   assert.equal(context.userObjects.at(-1).type,kind);
+   assert.equal(context.userObjects.at(-1).type,kind==='fibExtension'?'fib':kind);
    assert.equal(call('drawingVisibleInWorkspace(userObjects.at(-1))'),true,kind);
  }
  await context.bridgeSaveChain;
  assert.equal(context.bridgeRevision,kinds.length,'rapidly queued edits use acknowledged revisions');
  const original=signatures();
- assert.equal(context.userObjects.length,12);
+ assert.equal(context.userObjects.length,14);
+ assert.equal(context.userObjects.at(-2).fibExtension,true);
+ assert.equal(context.userObjects.at(-2).c.value,10.6);
+ assert.equal(context.userObjects[1].fibExtension,undefined);
+ assert.equal(context.userObjects.at(-1).a.value,context.bars[210].close);
+ assert.equal(context.userObjects.at(-1).a.date,context.bars[210].date);
  assert.equal(context.userObjects[1].a.date,'2026-10-30 11:05:00');
  assert.equal(call("objectVisibleAtTimeframe({type:'trend',visibility:{m5:false}})"),false);
  assert.equal(call("objectVisibleAtTimeframe({type:'fib',fibVisibility:{minutes:{enabled:true,min:6,max:10}}})"),false);

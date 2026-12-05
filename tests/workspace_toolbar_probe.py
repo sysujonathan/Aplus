@@ -121,6 +121,48 @@ def child(session):
                           dialog.close();
                           return indicatorSettings.horizontal_grid===false;
                         })()""")
+                    elif operation=='relative-price-axis':
+                        assert window.evaluate_js("""(() => {
+                          function selectMode(label) {
+                            const view=canvas._view, rect=canvas.getBoundingClientRect();
+                            canvas.dispatchEvent(new MouseEvent('contextmenu',{
+                              clientX:rect.left+view.width-view.right/2,
+                              clientY:rect.top+view.top+view.plotHeight/2,
+                              bubbles:true,cancelable:true,button:2
+                            }));
+                            const menu=document.querySelector('#plotContextMenu.show');
+                            const item=[...(menu?.querySelectorAll('button') || [])].find(button=>button.textContent===label);
+                            if (!item) throw Error('Missing price axis menu option '+label);
+                            item.click();
+                            const activeView=canvas._view;
+                            const price=activeView.rows[0].close;
+                            if(Math.abs(activeView.priceAtY(activeView.y(price))-price)>1e-8) return null;
+                            return activeView.axisPrice(price);
+                          }
+                          const actual=selectMode('百分比');
+                          const normalized=selectMode('100 基准');
+                          selectMode('线性价格轴');
+                          return actual==='0.00%' && normalized==='100.00' && indicatorSettings.price_scale==='linear';
+                        })()""")
+                    elif operation=='change-baseline':
+                        assert window.evaluate_js("""(() => {
+                          const view=canvas._view, rect=canvas.getBoundingClientRect();
+                          canvas.dispatchEvent(new MouseEvent('contextmenu',{
+                            clientX:rect.left+view.left+view.plotWidth/2,
+                            clientY:rect.top+view.top+view.plotHeight/2,
+                            bubbles:true,cancelable:true,button:2
+                          }));
+                          const item=[...document.querySelectorAll('#plotContextMenu.show button')]
+                            .find(button=>button.textContent==='图表样式设置');
+                          if (!item) return false;
+                          item.click();
+                          const value=document.querySelector('#chartControlBody input[type="number"]');
+                          const source=document.querySelector('#chartControlBody select');
+                          value.value='35';value.dispatchEvent(new Event('change'));
+                          source.value='high';source.dispatchEvent(new Event('change'));
+                          closeWorkspaceModal();
+                          return indicatorSettings.baseline_level===35 && indicatorSettings.baseline_source==='high';
+                        })()""")
                     elif operation!='inspect':raise AssertionError('unknown probe operation')
                     data=window.evaluate_js(INSPECT)
                     chart_embed.atomic_json(session.with_suffix('.probe-reply.json'),dict(id=last,data=data))
@@ -205,6 +247,16 @@ def run(folder):
             wait(lambda:(host._last_workspace_state or {}).get('timeframe')=='daily','daily direct button')
             grid.controls.chart_types['line'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='line','line icon command')
+            if count==1:
+                ask(host,'relative-price-axis')
+                button=grid.controls.chart_type_more
+                menu=button.nametowidget(button.cget('menu'))
+                for index,kind in enumerate(('ohlcBars','hlcBars','stepLine','heikinAshi',
+                                             'hollowCandles','highLow','markedLine','hlcArea',
+                                             'baseline','columns','volumeCandles')):
+                    menu.invoke(index)
+                    wait(lambda:(host._last_workspace_state or {}).get('chartType')==kind,'chart type menu '+kind)
+                    if kind=='baseline':ask(host,'change-baseline')
             grid.controls.chart_types['candles'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='candles','candles icon command')
             if count==6:

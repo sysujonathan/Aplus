@@ -109,6 +109,7 @@ function drawAxisPriceTags(ctx, view, countdown = '', levelTags = []) {
     tags.push({value,color,py:view.y(value),subtitle,extra:subtitle ? 14 : 0});
   };
   tag(view.rows.at(-1).close, '#f3f3f3', countdown);
+  tag(view.heikinClose, '#78c4ee', '平均K线');
   if(indicatorSettings.ema && indicatorSettings.indicators_visible!==false && indicatorSettings['ema_'+activeTimeframeUnit]!==false && indicatorSettings.ema_price_labels!==false){
     const index=Math.min(replayIndex,bars.length-1)-Number(indicatorSettings.ema_offset);
     if(index<=replayIndex)tag(ema[index],indicatorSettings.ema_color);
@@ -123,13 +124,13 @@ function drawAxisPriceTags(ctx, view, countdown = '', levelTags = []) {
     }
   });
   for (const level of levelTags) tag(level.value, level.color, level.label);
-  layoutAxisPriceTags(tags,view.top,view.volumePane?.top ?? view.height-view.bottom).forEach(item => {
+  layoutAxisPriceTags(tags,view.top,view.comparisonPane?.top ?? view.volumePane?.top ?? view.height-view.bottom).forEach(item => {
     if (Math.abs(item.labelY-item.py)>1) {
       ctx.save();ctx.strokeStyle=item.color;ctx.lineWidth=1;ctx.setLineDash([]);
       ctx.beginPath();ctx.moveTo(view.width-view.right,item.py);
       ctx.lineTo(view.width-view.right+5,item.labelY);ctx.stroke();ctx.restore();
     }
-    priceTag(ctx,chartPrice(item.value),item.labelY,item.color,view.width,view.right,item.subtitle);
+    priceTag(ctx,(view.axisPrice || chartPrice)(item.value),item.labelY,item.color,view.width,view.right,item.subtitle);
   });
 }
 function configureDrawingTabs(object) {

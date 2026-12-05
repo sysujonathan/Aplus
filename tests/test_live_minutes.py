@@ -73,6 +73,38 @@ def test_minute_alert_and_chart_paging_share_verified_source(tmp_path):
     assert chart.read_older_minutes('m1', '2026-10-26 14:30')['rows'] == cached[:2]
 
 
+def test_native_five_minute_alert_cache_refreshes_after_close_and_retries(tmp_path):
+    from gui.chart_alerts import load_alert_frame
+
+    store = Store(tmp_path)
+    requested = []
+
+    def fetch(code, moment, *, period, count):
+        assert period == 'm5'
+        requested.append(moment.minute)
+        if moment.minute == 31:
+            raise OSError('provider unavailable')
+        stamps = ['202610261420', '202610261425', '202610261430']
+        return parse_minute_bars(
+            payload([row(stamp) for stamp in stamps], symbol=code.replace('.', ''), period=period),
+            code, moment, period=period, count=count,
+        )
+
+    source = IntradaySource(fetch=fetch, store=store)
+    alert = dict(code=CODE, source='腾讯分钟行情', adjustment='不复权', timeframe='5m')
+    source.skeleton(CODE, NOW.replace(minute=29))
+    source.skeleton(CODE, NOW)
+    source.skeleton(CODE, NOW.replace(minute=31))
+    source.skeleton(CODE, NOW.replace(minute=31, second=20))
+    assert requested == [29, 31]
+    assert load_alert_frame(store, 'chart', alert, NOW.replace(minute=31)).date.iloc[-1] == '2026-10-26 14:25'
+
+    source.skeleton(CODE, NOW.replace(minute=32))
+    source.skeleton(CODE, NOW.replace(minute=33))
+    assert requested == [29, 31, 32]
+    assert load_alert_frame(store, 'chart', alert, NOW.replace(minute=33)).date.iloc[-1] == '2026-10-26 14:30'
+
+
 def payload(rows, *, status=0, symbol="sz002912", period="m5"):
     return json.dumps({"code": status, "msg": "", "data": {symbol: {period: rows}}})
 

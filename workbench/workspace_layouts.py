@@ -5,6 +5,7 @@ import uuid
 PERIODS = ('m1', 'm5', 'm15', 'm30', 'm60', 'm240', 'daily', 'weekly', 'monthly')
 DEFAULT_PERIOD_FAVORITES = ('m5', 'm60', 'daily', 'weekly', 'monthly')
 SYNC_KEYS = ('symbol', 'timeframe', 'crosshair', 'time', 'range')
+LINK_GROUPS = ('', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'off')
 SHAPES = {1: (1, 1), 4: (2, 2), 6: (2, 3), 8: (2, 4), 9: (3, 3)}
 
 def _favorite_periods(document):
@@ -49,6 +50,16 @@ def validate_layout(value):
     if not isinstance(value.get('sync', {}), dict):
         raise ValueError('联动设置无效')
     value['sync'] = {key: bool(value.get('sync', {}).get(key, False)) for key in SYNC_KEYS}
+    groups = value.get('linkGroups', {})
+    if not isinstance(groups, dict) or any(
+        index not in tuple(map(str, range(9))) or group not in LINK_GROUPS
+        for index, group in groups.items()
+    ):
+        raise ValueError('图格联动分组无效')
+    if groups:
+        value['linkGroups'] = groups
+    if not isinstance(value.get('replayAll', False), bool):
+        raise ValueError('多图回放设置无效')
     panes = value.get('panes', [])
     if not isinstance(panes, list) or len(panes) > rows * columns:
         raise ValueError('图格设置无效')
@@ -94,6 +105,13 @@ def validate_layout(value):
     value['active'] = max(0, min(int(value.get('active', 0)), rows * columns - 1))
     value['name'] = value['name'].strip()
     return value
+
+
+def panes_linked(layout, source, target):
+    """Legacy layouts have one default group. An independent pane never links."""
+    groups = layout.get('linkGroups', {})
+    group = groups.get(str(source), '')
+    return source != target and group != 'off' and group == groups.get(str(target), '')
 
 
 def new_layout(name='默认布局', rows=1, columns=1):

@@ -26,6 +26,26 @@ def bars(dates=None, closes=None):
                          'volume':[1000]*len(dates)})
 
 
+@pytest.mark.parametrize('kind', ['dateRange', 'datePriceRange'])
+def test_range_measurement_preserves_both_anchors_on_period_switch(tmp_path, kind):
+    from gui.chart_workspace import DRAWING_LABELS, _range_readout
+
+    store = Store(tmp_path)
+    frame = bars()
+    boot = workspace_boot(store, dict(frame=frame, code='sz.000001', timeframe='daily',
+        record={'source':'test', 'adjustment':'前复权'}))
+    bridge = ChartBridge(store, boot)
+    obj = dict(id='range', type=kind, a=dict(index=0, value=10), b=dict(index=5, value=11))
+    bridge.save_state(dict(objects=[obj], timeframe='daily'))
+    saved = store.chart_document(boot['identity'])['drawings'][0]
+    assert saved['points'] == [[frame.date.iloc[0], 10.], [frame.date.iloc[5], 11.]]
+    assert kind in DRAWING_LABELS
+    assert _range_readout(saved) == ('7天' if kind == 'dateRange' else '7天 · +1.000 (+10.00%)')
+    projected = drawing_to_frontend(saved, list(pd.to_datetime(['2026-01-09','2026-01-16'])), 'weekly')
+    bridge.save_state(dict(objects=[projected], timeframe='weekly'))
+    assert store.chart_document(boot['identity'])['drawings'][0]['points'] == saved['points']
+
+
 def test_drawing_undo_never_rewinds_alert_cursor():
     frame = bars(closes=[9, 9.5])
     value = document()
@@ -278,6 +298,29 @@ def test_custom_chart_style_can_hide_volume_and_reports_ema_coordinates():
     assert info['price_bounds'][0] < min(frame.low) and info['price_bounds'][1] > max(frame.high)
 
 
+@pytest.mark.parametrize('unit', ['weekly', 'monthly'])
+@pytest.mark.parametrize('first_period, known_sum', [
+    ([float('nan'), float('nan')], None),
+    ([float('nan'), 40.], 40.),
+    ([0., float('nan')], 0.),
+])
+def test_chart_boot_retains_missing_volume_in_calendar_bars(tmp_path, unit, first_period, known_sum):
+    import math
+    frame = bars(['2026-11-02', '2026-11-03', '2026-12-01'], [10., 11., 12.]).assign(
+        volume=[*first_period, 100.])
+    boot = workspace_boot(Store(tmp_path), dict(frame=frame, code='sz.000001', timeframe='daily',
+        record={'source':'tickflow','adjustment':'前复权'}))
+    first, second = boot['series'][unit]
+    if known_sum is None:
+        assert math.isnan(first['volume'])
+    else:
+        assert first['volume'] == known_sum
+    assert first.get('volumePartial', False) == (known_sum is not None)
+    assert (first['open'], first['close']) == (frame.iloc[0].open, frame.iloc[1].close)
+    assert second['volume'] == 100.
+    assert 'volumePartial' not in second
+
+
 def test_weekly_and_monthly_views_are_derived_only_from_real_daily_bars():
     frame = bars(pd.bdate_range('2026-01-05',periods=30).strftime('%Y-%m-%d').tolist())
     weekly = resample_daily(frame,'weekly'); monthly = resample_daily(frame,'monthly')
@@ -375,6 +418,209 @@ def test_drawing_alert_tracks_saved_line_without_replaying_old_closes(tmp_path):
     assert event['price'] == 12.5
     deleted = bridge.save_state(dict(objects=[], timeframe='daily'))['alerts'][0]
     assert not deleted['enabled'] and '已移除' in deleted['status']
+
+
+@pytest.mark.parametrize(('kind', 'condition', 'closes'), [
+    ('trend', 'cross_down', [11, 12.5, 12.5]),
+    ('channel', 'enter_channel', [14, 13.5, 13.5]),
+])
+def test_drawing_alert_compares_each_close_to_its_own_bounds(tmp_path, kind, condition, closes):
+    from workbench.market import save_dataset
+
+    store = Store(tmp_path)
+    code = 'sz.000001'
+    frame = bars(closes=closes)
+    save_dataset(store, code, frame.iloc[:2], 'baostock', '前复权')
+    boot = workspace_boot(store, dict(frame=frame.iloc[:2], code=code, timeframe='daily',
+        context_kind='watch', record={'source':'baostock', 'adjustment':'前复权'}))
+    clock = ['2026-01-06T20:00:00+08:00']
+    bridge = ChartBridge(store, boot, clock=lambda: clock[0])
+    drawing = dict(id='sloping', type=kind, a={'index':0, 'value':10},
+                   b={'index':1, 'value':11.5}, priceBasis='前复权', extendRight=True)
+    if kind == 'channel':
+        drawing['c'] = {'index':1, 'value':12.5}
+    bridge.save_state(dict(objects=[drawing], timeframe='daily', indicators={'price_scale':'log'}))
+    with pytest.raises(ValueError, match='线性价格轴'):
+        bridge.create_drawing_alert(drawing['id'], 'daily', condition, '', 'bar_close', None)
+    bridge.save_state(dict(objects=[drawing], timeframe='daily'))
+    alert = bridge.create_drawing_alert(
+        drawing['id'], 'daily', condition, '', 'bar_close', None)['alert']
+    assert alert['drawing_geometry']['kind'] == kind
+    assert 'upper' not in alert
+    ending = '2026-01-07T20:00:00+08:00'
+    _, event = evaluate_alert(alert, frame, now=ending)
+    assert event and event['price'] == closes[-1]
+    _, event = evaluate_alert(alert, frame, now='2026-01-07T14:00:00+08:00')
+    assert event is None
+    missing = frame.iloc[[1, 2]].reset_index(drop=True)
+    waiting, event = evaluate_alert(alert, missing, now=ending)
+    assert event is None and '锚点' in waiting['status']
+
+    clock[0] = ending
+    drawing['extendRight'] = False
+    saved = bridge.save_state(dict(objects=[drawing], timeframe='daily'))['alerts'][0]
+    assert saved['active_after'] == ending
+    assert not saved['drawing_geometry']['extendRight']
+    _, event = evaluate_alert(saved, frame, now=ending)
+    assert event is None
+
+
+def test_rectangle_alert_enters_and_exits_across_time_edges():
+    from workbench.chart_workspace import drawing_alert_geometry
+
+    geometry = drawing_alert_geometry(dict(kind='rectangle',
+        points=[['2026-01-07', 12], ['2026-01-08', 10]]))
+    frame = bars(closes=[11, 11, 11, 11, 11])
+    def evaluate(condition, count):
+        alert = create_alert(name='', code='sz.000001', source='baostock', adjustment='前复权',
+            timeframe='daily', target='price', condition=condition, value=12,
+            frame=frame.iloc[:2], drawing_id='box', drawing_geometry=geometry)
+        now = frame.date.iloc[count - 1] + 'T20:00:00+08:00'
+        return evaluate_alert(alert, frame.iloc[:count], now=now)[1]
+    assert evaluate('enter_channel', 3)['bar'] == '2026-01-07'
+    assert evaluate('inside_channel', 4)['bar'] == '2026-01-08'
+    assert evaluate('exit_channel', 5)['bar'] == '2026-01-09'
+    assert evaluate('outside_channel', 5) is None
+    assert evaluate('exit_channel', 4) is None
+
+
+def test_fib_alert_follows_selected_log_levels_and_pauses_when_hidden(tmp_path):
+    from workbench.market import save_dataset
+
+    store = Store(tmp_path)
+    code = 'sz.000001'
+    frame = bars(closes=[45, 53, 55, 56, 90])
+    save_dataset(store, code, frame.iloc[:2], 'baostock', '前复权')
+    clock = ['2026-01-06T20:00:00+08:00']
+    boot = workspace_boot(store, dict(frame=frame, code=code, timeframe='daily',
+        context_kind='watch', record={'source': 'baostock', 'adjustment': '前复权'}))
+    bridge = ChartBridge(store, boot, clock=lambda: clock[0])
+    fib = dict(id='fib1', type='fib', a={'index':0, 'value':16}, b={'index':1, 'value':81},
+        priceBasis='前复权', fibLog=True, fibReverse=True, fibExtend='right',
+        fibLevels=[dict(value=ratio, enabled=enabled) for ratio, enabled in [
+            (0, True), (.25, True), (1, True), (.618, False)]])
+    def save():
+        return bridge.save_state(dict(objects=[fib], timeframe='daily',
+                                      indicators={'price_scale': 'log'}))
+    save()
+    with pytest.raises(ValueError, match='隐藏'):
+        bridge.create_drawing_alert('fib1', 'daily', 'above', '', 'bar_close', None, drawing_levels=[3])
+    with pytest.raises(ValueError, match='不同档位'):
+        bridge.create_drawing_alert('fib1', 'daily', 'enter_channel', '', 'bar_close', None,
+                                    drawing_levels=[1, 1])
+    alert = bridge.create_drawing_alert('fib1', 'daily', 'cross_up', '', 'bar_close', None,
+                                        drawing_levels=[1])['alert']
+    assert alert['drawing_geometry']['ratios'] == [.75]
+    _, event = evaluate_alert(alert, frame.iloc[:3], now='2026-01-07T20:00:00+08:00')
+    assert event and event['price'] == 55
+
+    clock[0] = '2026-01-07T20:00:00+08:00'
+    updated = bridge.update_alert(alert['id'], dict(condition='exit_channel',
+                                                   drawing_levels=[0, 1]))['alerts'][0]
+    assert updated['drawing_levels'] == [0, 1]
+    _, event = evaluate_alert(updated, frame, now='2026-01-09T20:00:00+08:00')
+    assert event and event['price'] == 90
+
+    clock[0] = '2026-01-09T20:00:00+08:00'
+    fib['fibLevels'][1]['value'] = .5
+    changed = save()['alerts'][0]
+    assert changed['drawing_geometry']['ratios'] == [1, .5]
+    assert changed['active_after'] == clock[0]
+    assert evaluate_alert(changed, frame, now=clock[0])[1] is None
+    fib['fibLevels'][1]['enabled'] = False
+    paused = save()['alerts'][0]
+    assert not paused['enabled'] and '隐藏' in paused['status']
+    assert paused['drawing_levels'] == [0, 1]
+
+
+def test_trend_fib_extension_round_trips_three_anchors_and_alerts(tmp_path):
+    from workbench.market import save_dataset
+
+    store = Store(tmp_path)
+    frame = bars(closes=[11, 15, 16, 18])
+    code = 'sz.000001'
+    save_dataset(store, code, frame.iloc[:3], 'baostock', '前复权')
+    boot = workspace_boot(store, dict(frame=frame.iloc[:3], code=code, timeframe='daily',
+        context_kind='watch', record={'source': 'baostock', 'adjustment': '前复权'}))
+    bridge = ChartBridge(store, boot, clock=lambda: '2026-01-07T20:00:00+08:00')
+    extension = dict(id='extension', type='fib', fibExtension=True, fibExtend='right',
+        priceBasis='前复权', a={'index':0, 'value':10}, b={'index':1, 'value':15},
+        c={'index':2, 'value':12}, fibLevels=[dict(value=1, enabled=True)])
+    bridge.save_state(dict(objects=[extension], timeframe='daily'))
+    stored = store.chart_document(boot['identity'])['drawings'][0]
+    assert stored['points'] == [[date, price] for date, price in zip(frame.date, [10,15,12])]
+    restored = drawing_to_frontend(stored, list(pd.to_datetime(frame.date)), 'daily')
+    assert restored['fibExtension'] and restored['c'] == {'index':2, 'date':'2026-01-07', 'value':12.}
+    alert = bridge.create_drawing_alert('extension', 'daily', 'cross_up', '', 'bar_close', None,
+                                        drawing_levels=[0])['alert']
+    assert alert['drawing_geometry']['fibExtension']
+    _, event = evaluate_alert(alert, frame, now='2026-01-08T20:00:00+08:00')
+    assert event and event['price'] == 18
+
+
+def test_compatible_vwap_uses_weekly_anchor_and_draws_only_visible_prices():
+    from gui.chart_workspace import ChartWorkspaceDialog
+    from workbench.chart_workspace import _drawing_bounds
+
+    frame = bars(['2026-11-13', '2026-11-20', '2026-11-27'], [10., 12., 14.]).assign(volume=1.)
+    chart = ChartWorkspaceDialog.__new__(ChartWorkspaceDialog)
+    chart.frame, chart.timeframe, chart.replay_index = frame, 'weekly', 1
+    chart._info = dict(candles=frame.to_dict('records'), candle_x=[20, 40, 60],
+                       price_bounds=(0, 20), price_y=(0, 100))
+    drawing = dict(kind='anchoredVwap', points=[['2026-11-11', 10.]])
+    assert chart._anchored_vwap_coordinates(drawing) == [(20., 50.), (40., 45.)]
+    assert _drawing_bounds(drawing, frame.iloc[:2], 'weekly') == [(10., 10.), (11., 11.)]
+
+
+def test_anchored_vwap_alert_follows_weighted_curve_and_waits_for_volume(tmp_path):
+    from workbench.chart_workspace import anchored_vwap
+    from workbench.market import save_dataset
+
+    store = Store(tmp_path)
+    code = 'sz.000001'
+    frame = bars(closes=[10., 20., 15.]).assign(volume=[1.,9.,1.])
+    save_dataset(store, code, frame.iloc[:2], 'baostock', '前复权')
+    boot = workspace_boot(store, dict(frame=frame, code=code, timeframe='daily', context_kind='watch',
+        record={'source':'baostock','adjustment':'前复权'}))
+    bridge = ChartBridge(store, boot, clock=lambda: '2026-01-06T20:00:00+08:00')
+    drawing = dict(id='avwap', type='anchoredVwap', a=dict(index=0,value=10), priceBasis='前复权')
+    bridge.save_state(dict(objects=[drawing], timeframe='daily', indicators={'price_scale':'log'}))
+    alert = bridge.create_drawing_alert('avwap', 'daily', 'cross_down', '', 'bar_close', None)['alert']
+    assert alert['drawing_geometry']['points'] == [['2026-01-05',10]]
+    assert anchored_vwap(frame,0).tolist() == pytest.approx([10,19,205/11])
+    now = '2026-01-07T20:00:00+08:00'
+    _, event = evaluate_alert(alert, frame, now=now)
+    assert event and event['price'] == 15
+
+    missing = frame.copy()
+    missing.loc[1,'volume'] = float('nan')
+    waiting, event = evaluate_alert(alert, missing, now=now)
+    assert not event and '成交量' in waiting['status']
+    waiting, event = evaluate_alert(alert, frame.iloc[1:], now=now)
+    assert not event and '锚点' in waiting['status']
+
+
+@pytest.mark.parametrize(('kind', 'point_count'), [
+    ('fixedVolumeProfile', 2),
+    ('anchoredVolumeProfile', 1),
+])
+def test_volume_profile_drawing_round_trips_anchors_and_settings(tmp_path, kind, point_count):
+    store = Store(tmp_path)
+    frame = bars(closes=[10, 11])
+    context = dict(frame=frame, code='sz.000001', timeframe='daily', context_kind='watch',
+                   record={'source': 'baostock', 'adjustment': '前复权'})
+    boot = workspace_boot(store, context)
+    drawing = dict(id='profile', type=kind, a=dict(index=0, value=10), priceBasis='前复权',
+                   profileRows=32, profileArea=75)
+    if point_count == 2:
+        drawing['b'] = dict(index=1, value=11)
+    ChartBridge(store, boot).save_state(dict(objects=[drawing], timeframe='daily'))
+
+    saved = store.chart_document(boot['identity'])['drawings'][0]
+    assert saved['points'] == list(map(list, zip(frame.date[:point_count], [10, 11])))
+    restored = workspace_boot(store, context)['drawings'][0]
+    assert restored['type'] == kind
+    assert (restored['profileRows'], restored['profileArea']) == (32, 75)
 
 
 @pytest.mark.parametrize('timeframe', ['weekly', 'monthly'])

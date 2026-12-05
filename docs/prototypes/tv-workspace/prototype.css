@@ -117,6 +117,8 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .session { color: #ffb74d; font-weight: 700; }
 .ohlc { color: #b8bbc2; flex-shrink:0; }
 .ohlc b { color: #d8d9dd; }
+.chart-style-setting {display:flex; align-items:center; justify-content:space-between; gap:16px; margin:8px 0}
+.chart-style-setting input[type="number"] {width:6em}
 #readoutDate { color:#b8c9df; margin-right:6px; }
 .replay-mode-badge { display: none; height: 26px; padding: 0 9px; border: 1px solid #3d3d3d; border-radius: 5px; background: #252525; color: #d6d7da; }
 .replay-mode-badge.visible { display: block; }
@@ -141,6 +143,9 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .indicator-legend { position: absolute; top: 69px; left: 14px; z-index: 4; display: grid; gap: 6px; font-size: 14px; text-shadow: 0 1px 2px #000; }
 .indicator-legend>div { display: flex; align-items: center; gap: 8px; }
 .indicator-legend button { border: 0; background: transparent; color: var(--muted); }
+#extraEmaLegend { display:flex; flex-wrap:wrap; column-gap:9px; }
+.indicator-template-row { display:flex; justify-content:space-between; gap:8px; margin-bottom:5px; }
+.indicator-template-row button:first-child { flex:1; text-align:left; min-width:0; overflow-wrap:anywhere; }
 .ema-value { color: var(--orange); }
 .disabled-indicator { color: #5e6065; }
 .disabled-indicator .hint { display: none; padding: 4px 7px; border-radius: 4px; background: #2a2a2a; color: #bbb; font-size: 11px; }
@@ -204,7 +209,17 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .price-scale-controls{position:absolute;right:5px;bottom:42px;z-index:4}
 .price-scale-controls button{padding:3px 6px;font-size:11px;border:1px solid #444;border-radius:4px;background:#17181a;color:#b9bec5}
 .price-scale-controls button[aria-pressed="true"]{background:#264d73;color:#fff;border-color:#3c78ad}
+#relativePriceUnavailable{margin-right:6px;padding:3px 6px;background:#17181a;color:#ddd;font-size:11px}
 #volumeLegend { position: absolute; left: 12px; z-index: 2; pointer-events: none; color: #c8cbd2; background: var(--bg); font: 11px "Segoe UI", sans-serif; padding: 0 3px; }
+#autoVwapLegend { position:absolute; left:12px; top:90px; z-index:2; max-width:70%; pointer-events:none; color:#73cabc; background:var(--bg); padding:0 3px; font:11px "Segoe UI",sans-serif; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.comparison-legend { position:absolute; left:12px; right:65px; z-index:3; display:flex; gap:4px; overflow-x:auto; }
+.comparison-legend button { flex:0 0 auto; padding:0 4px; border:1px solid #404550; border-radius:3px; background:#17191f; font:11px "Segoe UI",sans-serif; white-space:nowrap; }
+.comparison-legend > span { display:flex; align-items:center; flex:0 0 auto; gap:3px; background:#17191f; }
+.comparison-legend span > span { padding:0 3px; font:11px "Segoe UI",sans-serif; white-space:nowrap; }
+.comparison-legend select { padding:0 2px; font:11px "Segoe UI",sans-serif; }
+#linkedReplayCurtain { position:absolute; inset:0; z-index:30; display:grid; place-content:center; text-align:center; padding:14px; background:#141619; color:#c9d1dc; font-size:12px; }
+.linked-replay-follower .replay-bar { visibility:hidden; pointer-events:none; }
+.linked-replay-pending .ohlc, .linked-replay-pending #referenceQuote { visibility:hidden; }
 .chart-crosshair.show { display: block; }
 .cross-x, .cross-y { position: absolute; opacity: .8; }
 .cross-x { top: 0; bottom: 39px; width: 1px; border-left: 1px dashed #8e8e8e; left: var(--cx); }
@@ -512,6 +527,8 @@ body.embedded .modal {max-width:calc(100vw - 30px);max-height:calc(100vh - 20px)
 .chart-context-menu.remove-menu {min-width:min(250px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow-y:auto}
 .chart-context-menu button {display:block;width:100%;padding:9px 14px;text-align:left;border:0;background:transparent;color:#ddd;font:13px "Microsoft YaHei",sans-serif}
 .chart-context-menu button:hover {background:#343434}
+.chart-context-menu button[aria-pressed] {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.chart-context-menu button[aria-pressed="true"]::after {content:"✓";color:#92b9fc}
 .object-tree [data-object-lock] {border:0;background:transparent;color:#888;padding:3px;display:flex}
 .object-tree [data-object-lock] svg {width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.5}
 .object-tree [data-object-lock][aria-pressed="true"] {color:#f5f5f5}

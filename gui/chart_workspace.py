@@ -21,7 +21,8 @@ import pandas as pd
 from PIL import ImageDraw, ImageTk
 
 from workbench.chart_workspace import (
-    History, POINT_COUNTS, TOOLS, aggregate_minutes, create_alert, evaluate_alert, identity,
+    History, POINT_COUNTS, TOOLS, aggregate_minutes, anchored_vwap, create_alert, evaluate_alert,
+    drawing_period_index, fib_projection_price, identity,
     make_drawing, minute_frame, risk_readout, session_counts, validate_document,
 )
 from .chart_renderer import render_chart
@@ -30,7 +31,9 @@ from .workspace_icons import control_icon
 from .theme import ACCENT, APP_BG, BORDER, CHART_BG, CONTROL_BG, MUTED, PANEL_BG, TEXT
 
 
-DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围'}
+DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围', 'anchoredVwap': '锚定 VWAP',
+                  'fixedVolumeProfile': '固定范围成交量分布图', 'anchoredVolumeProfile': '锚定成交量分布图',
+                  'dateRange': '日期范围', 'datePriceRange': '日期和价格范围'}
 MINUTE_UNITS = {'1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'm60'}
 TF_LABELS = [('1m', '1分'), ('5m', '5分'), ('15m', '15分'), ('30m', '30分'), ('1h', '1小时'),
              ('daily', '日'), ('weekly', '周'), ('monthly', '月')]
@@ -58,6 +61,21 @@ def _ruler_readout(obj):
     start, end = (float(point[1]) for point in obj['points'])
     delta = end - start
     return f'{delta:+.3f} ({delta / start * 100:+.2f}%)'
+
+
+def _range_readout(obj):
+    stamps = [pd.Timestamp(point[0]) for point in obj['points']]
+    local = [stamp.tz_localize('Asia/Shanghai') if stamp.tzinfo is None else stamp for stamp in stamps]
+    seconds = int(abs((local[1] - local[0]).total_seconds()))
+    elapsed = []
+    for size, unit in ((86400, '天'), (3600, '小时'), (60, '分'), (1, '秒')):
+        count, seconds = divmod(seconds, size)
+        if count:
+            elapsed.append(f'{count}{unit}')
+    label = ' '.join(elapsed) or '0 秒'
+    if obj['kind'] == 'datePriceRange':
+        label += ' · ' + _ruler_readout(obj)
+    return label
 
 
 def _path_ends(obj):
@@ -508,6 +526,49 @@ class ChartWorkspaceDialog:
                                 fill=settings['count_color'], font=('Segoe UI', settings['count_size']),
                                 tags='overlay')
 
+    def _fib_overlay_levels(self, obj, screen_points):
+        options = obj.get('web') or {}
+        prices = [float(point[1]) for point in obj['points']]
+        left, right = self._info.get('price_x', (0, self.canvas.winfo_width()))
+        projection = len(prices) == 3
+        extension = options.get('fibExtend', 'right') if projection else 'right'
+        x1 = left if extension in ('left', 'both') else min(point[0] for point in screen_points)
+        x2 = right if extension in ('right', 'both') else max(point[0] for point in screen_points)
+        levels = options.get('fibLevels')
+        ratios = ([level['value'] for level in levels if level.get('enabled')]
+                  if projection and levels else obj.get('levels', [0, .5, 1]))
+        low, high = map(float, self._info['price_bounds'])
+        top, bottom = map(float, self._info['price_y'])
+        for ratio in map(float, ratios):
+            try:
+                price = fib_projection_price(prices, ratio,
+                    log=projection and options.get('fibLog', False),
+                    reverse=projection and options.get('fibReverse', False))
+            except OverflowError:
+                continue
+            if math.isfinite(price) and price > 0:
+                y = bottom - (price - low) / (high - low or 1) * (bottom - top)
+                yield ratio, price, x1, x2, y
+
+    def _anchored_vwap_coordinates(self, obj):
+        candles = self._info.get('candles', [])
+        xs = self._info.get('candle_x', [])
+        bounds, price_y = self._info.get('price_bounds'), self._info.get('price_y')
+        if not candles or not xs or not bounds or not price_y:
+            return []
+        frame = self._render_frame()
+        dates = drawing_period_index(frame.date, self.timeframe)
+        anchor = drawing_period_index([obj['points'][0][0]], self.timeframe)
+        if not dates.is_unique or anchor[0] not in dates:
+            return []
+        values = pd.Series(anchored_vwap(frame, dates.get_loc(anchor[0])).to_numpy(), index=dates)
+        visible = drawing_period_index([row['date'] for row in candles], self.timeframe)
+        low, high = map(float, bounds)
+        top, bottom = map(float, price_y)
+        scale = (bottom - top) / (high - low or 1)
+        return [(float(x), bottom - (value - low) * scale)
+                for x, value in zip(xs, values.reindex(visible)) if math.isfinite(value)]
+
     def _draw_object(self, obj, *, selected=False):
         points = [self._xy(point) for point in obj['points']]
         if any(point is None for point in points):
@@ -515,14 +576,15 @@ class ChartWorkspaceDialog:
         tag = ('overlay', 'object', 'obj:'+obj['id'])
         color, width = obj.get('color', '#26b9c5'), int(obj.get('width', 2))
         kind = obj['kind']; x_right = self._info.get('price_x', (0, self.canvas.winfo_width()))[1]
-        if kind == 'fib':
-            (x1, y1), (x2, y2) = points
-            levels = obj.get('levels', [0, .5, 1])
-            for level in levels:
-                y = y1+(y2-y1)*float(level)
-                self.canvas.create_line(min(x1,x2), y, x_right, y, fill=color, width=width, tags=tag)
-                price = obj['points'][0][1]+(obj['points'][1][1]-obj['points'][0][1])*float(level)
-                self.canvas.create_text(min(x1,x2)+4, y-2, text=f'{level:g} ({price:.3f})',
+        if kind == 'anchoredVwap':
+            line = self._anchored_vwap_coordinates(obj)
+            if len(line) > 1:
+                self.canvas.create_line(*[value for point in line for value in point],
+                                        fill=color, width=width, tags=tag)
+        elif kind == 'fib':
+            for level, price, x1, x2, y in self._fib_overlay_levels(obj, points):
+                self.canvas.create_line(x1, y, x2, y, fill=color, width=width, tags=tag)
+                self.canvas.create_text(x1+4, y-2, text=f'{level:g} ({price:.3f})',
                                         fill=color, anchor=tk.SW, tags=tag)
         elif kind in ('ray', 'horizontal', 'vertical'):
             x, y = points[0]
@@ -536,6 +598,16 @@ class ChartWorkspaceDialog:
         elif kind in ('trend', 'arrow'):
             self.canvas.create_line(*points[0], *points[1], fill=color, width=width,
                                     arrow=tk.LAST if kind == 'arrow' else tk.NONE, tags=tag)
+        elif kind in ('dateRange', 'datePriceRange'):
+            (x1, y1), (x2, y2) = points
+            top, bottom = self._info['price_y'] if kind == 'dateRange' else sorted((y1, y2))
+            self.canvas.create_rectangle(min(x1, x2), top, max(x1, x2), bottom, outline=color,
+                width=width, tags=tag)
+            center = (top + bottom) / 2
+            self.canvas.create_line(x1, center, x2, center, fill=color, width=width, tags=tag)
+            if (obj.get('web') or {}).get('showLabel', True):
+                self.canvas.create_text((x1+x2)/2, center+4, text=_range_readout(obj),
+                                        fill=color, anchor=tk.N, tags=tag)
         elif kind == 'ruler':
             (x1, y1), (x2, y2) = points
             self.canvas.create_rectangle(min(x1,x2), min(y1,y2), max(x1,x2), max(y1,y2),
@@ -1164,10 +1236,13 @@ class ChartWorkspaceDialog:
             if any(p is None for p in pts): continue
             color=obj.get('color','#26b9c5'); width=int(obj.get('width',2)); kind=obj['kind']
             right=self._info.get('price_x',(0,image.width))[1]
-            if kind=='fib':
-                for level in obj.get('levels',[0,.5,1]):
-                    y=pts[0][1]+(pts[1][1]-pts[0][1])*float(level)
-                    draw.line((min(pts[0][0],pts[1][0]),y,right,y),fill=color,width=width)
+            if kind=='anchoredVwap':
+                line = self._anchored_vwap_coordinates(obj)
+                if len(line) > 1:
+                    draw.line(line,fill=color,width=width)
+            elif kind=='fib':
+                for _, _, x1, x2, y in self._fib_overlay_levels(obj, pts):
+                    draw.line((x1,y,x2,y),fill=color,width=width)
             elif kind in ('ray', 'horizontal', 'vertical'):
                 x, y = pts[0]
                 left = self._info.get('price_x', (0, right))[0]
@@ -1177,6 +1252,14 @@ class ChartWorkspaceDialog:
             elif kind=='arrow' and (obj.get('web') or {}).get('arrow_marker_version'):
                 draw.polygon(_arrow_marker_points(*pts[:2]), fill=color)
             elif kind in ('trend','arrow'): draw.line((*pts[0],*pts[1]),fill=color,width=width)
+            elif kind in ('dateRange', 'datePriceRange'):
+                (x1, y1), (x2, y2) = pts
+                top, bottom = self._info['price_y'] if kind == 'dateRange' else sorted((y1, y2))
+                center = (top+bottom)/2
+                draw.rectangle((min(x1,x2),top,max(x1,x2),bottom),outline=color,width=width)
+                draw.line((x1,center,x2,center),fill=color,width=width)
+                if (obj.get('web') or {}).get('showLabel', True):
+                    draw.text(((x1+x2)/2,center+4),_range_readout(obj),fill=color,anchor='mt')
             elif kind=='ruler':
                 (x1,y1),(x2,y2)=pts
                 draw.rectangle((min(x1,x2),min(y1,y2),max(x1,x2),max(y1,y2)),outline=color,width=width)

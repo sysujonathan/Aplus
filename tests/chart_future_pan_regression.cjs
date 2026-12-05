@@ -52,8 +52,11 @@ const context = vm.createContext({
 vm.runInContext(fs.readFileSync(path.join(assets, 'chart-coordinates.js'), 'utf8'), context);
 context.chartCoordinates = context.window.AplusChartCoordinates;
 context.chartCoordinates.configure({ daily: dates });
+const scaleHelpers = ['priceScaleCoordinates','relativePriceAxis','drawSessionBreaks']
+  .filter(name => source.includes(`function ${name}(`));
 vm.runInContext(['clamp','sizeCanvas','saveViewState','loadPrototypeState','visibleWindow','panLimits','timeAxisTicks',
-  'volumePaneFor','drawVolumePane','renderWorkspace','drawReplayBoundary','panViewFromGesture','zoomAround','resetChartView','drawUserObject','dashPattern'].map(extract).join('\n'), context);
+  'volumePaneFor','drawVolumePane', ...scaleHelpers, 'renderWorkspace','drawReplayBoundary','panViewFromGesture',
+  'zoomAround','resetChartView','drawUserObject','dashPattern'].map(extract).join('\n'), context);
 vm.runInContext(fs.readFileSync(path.join(assets, 'drawing-settings.js'), 'utf8'), context);
 context.chartBoot.state = { view: { count: 204, offset: 0 } };
 const render = () => context.renderWorkspace();

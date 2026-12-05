@@ -5,8 +5,9 @@ from tkinter import simpledialog, messagebox
 import ttkbootstrap as ttk
 from ttkbootstrap.widgets import ToolTip
 
-from workbench.workspace_layouts import (DEFAULT_PERIOD_FAVORITES, SHAPES, SYNC_KEYS, load_period_favorites,
-                                         new_layout, save_period_favorite, validate_layout)
+from workbench.workspace_layouts import (DEFAULT_PERIOD_FAVORITES, LINK_GROUPS, SHAPES, SYNC_KEYS,
+                                         load_period_favorites, new_layout, panes_linked,
+                                         save_period_favorite, validate_layout)
 from .chart_items import ChartItem
 from .theme import APP_BG, CONTROL_BG, TEXT, MUTED
 from .workspace_icons import control_icon, icon
@@ -40,7 +41,13 @@ class WorkspaceControls:
             self.layouts = [new_layout()]
         self.current = next((v for v in self.layouts if v['id'] == saved['data'].get('active')), self.layouts[0])
         self.states = {}
+        self._live_view_states = {}
         self.sync = {key: tk.BooleanVar(value=self.current['sync'][key]) for key in SYNC_KEYS}
+        self.link_group = tk.StringVar(value=self.current.get('linkGroups', {}).get(str(grid._active_slot), ''))
+        self.replay_all = tk.BooleanVar(value=self.current.get('replayAll', False))
+        self._replay_owner = None
+        self._replay_sent = {}
+        self._replay_clear = set()
         self.scope = tk.StringVar(value=self.current.get('drawingScope', 'pane'))
         self._save_timer = None
         self._autosave_reader = None
@@ -77,6 +84,19 @@ class WorkspaceControls:
         self.chart_types={}
         for glyph,kind,label in [('candle','candles','蜡烛图'),('chartLine','line','折线图'),('chartArea','area','面积图')]:
             self.chart_types[kind]=self._top_button(glyph,label,lambda k=kind:self.command('chartType',k))
+        self.chart_type_more = self._menu_button(self.left_actions,
+            image=control_icon(self.grid, 'chevron-down', 12, TEXT))
+        ToolTip(self.chart_type_more,text='更多图表类型',delay=650)
+        self._top_actions.append(self.chart_type_more)
+        self._extra_chart_type = tk.StringVar(master=self.top)
+        more_types = self._menu(self.chart_type_more)
+        for kind,label in [('ohlcBars','OHLC 棒形图'),('hlcBars','HLC 棒形图'),('stepLine','阶梯线'),
+                           ('heikinAshi','平均K线'),('hollowCandles','空心蜡烛'),('highLow','高低价图'),
+                           ('markedLine','带标记折线'),('hlcArea','HLC 面积图'),('baseline','基准线图'),
+                           ('columns','价格柱状图'),('volumeCandles','成交量蜡烛')]:
+            more_types.add_radiobutton(label=label,variable=self._extra_chart_type,
+                value=kind,command=lambda k=kind:self.command('chartType',k))
+        self.chart_type_more.configure(menu=more_types)
         self._separator()
         self._top_button('indicators','指标',lambda:self.command('action','indicators'))
         self._separator()
@@ -95,6 +115,13 @@ class WorkspaceControls:
         sync_menu = self._menu(self.sync_button)
         for key, label in zip(SYNC_KEYS, ('标的','周期','十字线','时间位置','可见日期范围')):
             sync_menu.add_checkbutton(label=label, variable=self.sync[key], command=self.preferences_changed)
+        link_menu = self._menu(sync_menu)
+        for group in LINK_GROUPS:
+            label = {'':'默认组', 'off':'独立图格'}.get(group, f'{group} 组')
+            link_menu.add_radiobutton(label=label, variable=self.link_group, value=group,
+                                      command=self.set_link_group)
+        sync_menu.add_cascade(label='活动图格分组（标的／周期）', menu=link_menu)
+        sync_menu.add_checkbutton(label='回放整套布局', variable=self.replay_all, command=self.set_replay_scope)
         sync_menu.add_separator()
         scope_menu = self._menu(sync_menu)
         for key, label in [('pane','本图'),('layout','当前布局'),('global','全部布局')]:
@@ -416,6 +443,9 @@ class WorkspaceControls:
             self.symbol.configure(text=symbol,background='#252525')
             for kind,button in self.chart_types.items():
                 button.configure(background='#33363B' if ready and chart_type==kind else APP_BG)
+            extra = ready and chart_type not in self.chart_types
+            self._extra_chart_type.set(chart_type if extra else '')
+            self.chart_type_more.configure(background='#33363B' if extra else APP_BG)
         slot=self.grid._slots[index] if 0<=index<len(self.grid._slots) else None
         title=slot._title_var.get() if slot else ''
         date=state.get('asof') or ''
@@ -429,8 +459,67 @@ class WorkspaceControls:
                 button.configure(state=tk.NORMAL if ready else tk.DISABLED)
 
     def activate(self):
+        group = self.current.get('linkGroups', {}).get(str(self.grid._active_slot), '')
+        if self.link_group.get() != group:
+            self.link_group.set(group)
         if hasattr(self,'drawing_tools'):
             self.drawing_tools.refresh()
+        if self.states.get(self.grid._active_slot, {}).get('comparisonSymbols'):
+            self.grid.refresh_live_comparisons()
+
+    def set_link_group(self):
+        groups = self.current.setdefault('linkGroups', {})
+        pane = str(self.grid._active_slot)
+        group = self.link_group.get()
+        if group:
+            groups[pane] = group
+        else:
+            groups.pop(pane, None)
+        self.schedule_save()
+
+    def panes_linked(self, source, target):
+        return panes_linked(self.current, source, target)
+
+    def set_replay_scope(self):
+        self.current['replayAll'] = self.replay_all.get()
+        if not self.replay_all.get():
+            self.stop_linked_replay()
+        self.schedule_save()
+
+    def stop_linked_replay(self):
+        self._replay_owner = None
+        self._replay_clear.update(self._replay_sent)
+        self._replay_sent.clear()
+        self._clear_linked_followers()
+
+    def _clear_linked_followers(self):
+        for index, token in tuple(self._replay_clear):
+            host = self.grid._slots[index]._embedded if index < len(self.grid._slots) else None
+            if not host or host.token != token or host.command('linkedReplay', None):
+                self._replay_clear.discard((index, token))
+
+    def _sync_replay_clock(self, index, old, state):
+        self._clear_linked_followers()
+        owner = self._replay_owner
+        if owner and owner[0] == index and (owner[1] != state.get('token') or not state.get('replay')):
+            self.stop_linked_replay()
+            return
+        if (owner is None and self.replay_all.get() and index == self.grid._active_slot
+                and state.get('replay') and not old.get('replay') and not state.get('replayFollower')):
+            owner = self._replay_owner = (index, state.get('token'))
+        if owner is None:
+            return
+        leader = self.states.get(owner[0], {})
+        cutoff = leader.get('replayCutoff')
+        if not cutoff or not leader.get('replay'):
+            return
+        for target, slot in enumerate(self.grid._slots):
+            host = slot._embedded
+            if not host or target == owner[0]:
+                continue
+            key = (target, host.token)
+            if self._replay_sent.get(key) != cutoff and host.command('linkedReplay', cutoff):
+                self._replay_sent[key] = cutoff
 
     def descriptor(self, index):
         return {'layout':self.current['id'], 'pane':str(index), 'defaultScope':self.scope.get(),
@@ -475,6 +564,12 @@ class WorkspaceControls:
             return
         old = self.states.get(index, {})
         self.states[index] = state
+        if index == self.grid._active_slot and (state.get('comparisonSymbols') or old.get('comparisonSymbols')):
+            self.grid.refresh_live_comparisons()
+        if not state.get('replay') and not state.get('replayFollower') and hasattr(self, '_live_view_states'):
+            self._live_view_states[index] = state
+        if hasattr(self, '_replay_owner'):
+            self._sync_replay_clock(index, old, state)
         restore = getattr(slot, '_workspace_restore', {})
         if restore:
             sent = getattr(slot, '_workspace_restore_sent', 0)
@@ -491,8 +586,11 @@ class WorkspaceControls:
         if index != self.grid._active_slot:
             return
         self.period.set(PERIOD_LABELS.get(state.get('timeframe'), '日线'))
-        if state.get('dirty') or state.get('replay'):
-            self.caption.set(f'图格 {index+1} · ' + (state.get('saveError') or ('回放中，联动暂停' if state.get('replay') else '正在保存绘图…')))
+        if state.get('replayFollower'):
+            self.caption.set(f'图格 {index+1} · 跟随整套布局回放')
+        elif state.get('dirty') or state.get('replay'):
+            label = '整套布局回放中' if getattr(self,'_replay_owner',None) else '回放中，行情联动暂停'
+            self.caption.set(f'图格 {index+1} · ' + (state.get('saveError') or (label if state.get('replay') else '正在保存绘图…')))
         elif old.get('dirty'):
             self.caption.set(f'图格 {index+1} · 绘图已保存')
         patch = {key:state.get(key) for key in ('timeframe','crosshair','time','range')
@@ -500,8 +598,14 @@ class WorkspaceControls:
         if patch and not state.get('replay') and not state.get('dirty'):
             for target, slot in enumerate(self.grid._slots):
                 if target != index and slot._embedded and not self.states.get(target, {}).get('replay'):
-                    slot._embedded.command('sync', patch)
-        if any(state.get(key) != old.get(key) for key in ('timeframe','range','time')):
+                    changes = patch if self.panes_linked(index, target) else {
+                        key: value for key, value in patch.items() if key != 'timeframe'
+                    }
+                    if changes:
+                        slot._embedded.command('sync', changes)
+        if not state.get('replay') and not state.get('replayFollower') and any(
+            state.get(key) != old.get(key) for key in ('timeframe','range','time')
+        ):
             self.schedule_save()
 
     def schedule_save(self):
@@ -519,6 +623,8 @@ class WorkspaceControls:
         panes = []
         for index, item in enumerate(self.grid._display_items):
             state = self.states.get(index, {})
+            if state.get('replay') or state.get('replayFollower'):
+                state = getattr(self, '_live_view_states', {}).get(index, {})
             # A slow minute feed must not replace the saved layout with its
             # temporary daily boot while restoration is still pending.
             restore = getattr(self.grid._slots[index], '_workspace_restore', None) or {}
@@ -783,11 +889,14 @@ class WorkspaceControls:
         if save_previous and self.current['id'] != identity:
             if self.save() is False: return
         layout = next(v for v in self.layouts if v['id']==identity)
+        self.stop_linked_replay()
         self._restoring = True
         self.current = layout
         self.states = {}
+        self._live_view_states = {}
         for key,var in self.sync.items():var.set(layout['sync'][key])
         self.scope.set(layout.get('drawingScope','pane'))
+        self.replay_all.set(layout.get('replayAll', False))
         self.grid.set_grid(layout['rows'],layout['columns'], render=False)
         panes = layout['panes']
         self.grid._display_items = [ChartItem(**pane['item']) if pane.get('item') else None for pane in panes]
