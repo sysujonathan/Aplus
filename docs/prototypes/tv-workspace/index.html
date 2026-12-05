@@ -152,6 +152,8 @@
             <button id="quickSettings" title="打开对象设置"><svg><use href="#i-settings"/></svg></button>
             <button id="quickDelete" title="删除所选图形"><svg><use href="#i-trash"/></svg></button>
           </div>
+          <div id="volumeLegend" hidden></div>
+          <div class="price-scale-controls"><button id="logPriceScale" type="button" aria-pressed="false" title="对数价格轴（Alt+L）" aria-label="对数价格轴">log</button></div>
           <div class="chart-crosshair" id="crosshair"><span class="cross-x"></span><span class="cross-y"></span><em id="crossPrice">4.86</em><small id="crossDate">2026-09-30</small></div>
           <div class="zoom-selection" id="zoomSelection"></div>
           <button id="drawingTextHint" type="button" hidden>+ 添加文字</button>
@@ -163,7 +165,9 @@
             <button id="navZoomIn" title="放大时间范围" aria-label="放大时间范围"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
             <button id="navMoveLeft" title="向左移动到更早K线" aria-label="向左移动到更早K线"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
             <button id="navMoveRight" title="向右移动到更新K线" aria-label="向右移动到更新K线"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
-            <button id="navReset" title="重置图表视图：204根K线并保留右侧空间" aria-label="重置图表视图"><svg viewBox="0 0 24 24"><path d="M8 5a8 8 0 1 1-4 7M8 1v6H2"/></svg></button>
+            <button id="panInertia" type="button" aria-label="惯性平移"><svg viewBox="0 0 24 24"><path d="M3 8h8M3 12h17m-5-5 5 5-5 5M3 16h8"/></svg></button>
+            <button id="goToDate" type="button" title="跳转到日期（Alt+G）" aria-label="跳转到日期"><svg viewBox="0 0 24 24"><path d="M4 6h16v14H4zM8 3v6m8-6v6M4 11h16m-12 5h7m-2-2 2 2-2 2"/></svg></button>
+            <button id="navReset" title="重置图表视图：恢复默认K线范围与右侧留白" aria-label="重置图表视图"><svg viewBox="0 0 24 24"><path d="M8 5a8 8 0 1 1-4 7M8 1v6H2"/></svg></button>
           </div>
           <div class="rangebar">
             <nav><button>1天</button><button>5天</button><button>1个月</button><button>3个月</button><button>6个月</button><button>YTD</button><button>1年</button><button>5年</button><button>全部</button></nav>
@@ -238,7 +242,7 @@
         <div class="field-row" id="alertChannelFields" hidden><label>上轨<input id="alertUpper" type="number" step="any" value="5.30"></label><label>下轨<input id="alertLower" type="number" step="any" value="5.10"></label></div>
         <div class="field-row" id="alertMovementFields" hidden><label>回看 K 线<input id="alertBars" type="number" min="1" max="500" step="1" value="1"></label><span class="field-unit">根已收盘 K 线</span></div>
         <label>EMA 长度<input id="alertEmaLength" type="number" min="1" max="500" value="20"></label>
-        <label>周期<select id="alertTimeframe"><option value="daily">日</option><option value="weekly">周</option><option value="monthly">月</option></select></label>
+        <label>周期<select id="alertTimeframe"><option value="1m">1分</option><option value="5m">5分</option><option value="15m">15分</option><option value="30m">30分</option><option value="1h">1小时</option><option value="daily">日</option><option value="weekly">周</option><option value="monthly">月</option><option value="4h" hidden>4小时（旧提醒）</option></select></label>
         <label>触发频率<select id="alertFrequency"><option value="bar_close">每根已收盘K线一次</option><option value="once">仅一次</option></select></label>
         <label>到期时间（上海时间，可空）<input id="alertExpires" type="datetime-local"></label>
         <label>名称<input id="alertName" value="002259 向上穿越 5.20"></label>
@@ -303,6 +307,16 @@
       <footer><button class="secondary close-modal">关闭</button></footer>
     </section>
 
+    <section class="modal" id="goToDateModal" role="dialog" aria-labelledby="goToDateTitle">
+      <header><b id="goToDateTitle">跳转到日期</b><button class="close-modal" aria-label="关闭"><svg><use href="#i-close"/></svg></button></header>
+      <div class="modal-body">
+        <label>交易日期<input id="goToDateInput" type="date" aria-describedby="goToDateStatus"></label>
+        <label id="goToTimeField" hidden>时间（UTC+8，可选）<input id="goToTimeInput" type="time"></label>
+        <p id="goToDateStatus" role="status"></p>
+      </div>
+      <footer><button class="secondary close-modal">取消</button><button class="primary" id="confirmGoToDate">跳转</button></footer>
+    </section>
+
     <section class="modal replay-start-modal" id="replayStartModal">
       <header><b>选择日期</b><button class="close-modal"><svg><use href="#i-close"/></svg></button></header>
       <div class="modal-body">
@@ -320,6 +334,7 @@
     </section>
   </div>
 
+  <div class="chart-context-menu" id="plotContextMenu" aria-label="图表操作"></div>
   <div class="chart-context-menu" id="visibilityMenu"><button data-hide-scope="drawings">隐藏／显示所有图形</button><button data-hide-scope="indicators">隐藏／显示所有指标</button><button data-hide-scope="strategy" aria-pressed="true">策略证据</button><button data-hide-scope="all">隐藏／显示全部</button></div>
   <div class="chart-context-menu remove-menu" id="removeModal" role="menu" aria-label="移除对象">
     <button class="remove-option" data-remove-scope="drawings">移除绘图</button>

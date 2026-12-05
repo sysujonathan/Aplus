@@ -9,12 +9,19 @@ from tkinter import messagebox
 import pandas as pd
 
 from workbench.chart_workspace import (aggregate_minutes, bar_close_time, bar_completed,
-                                       evaluate_alert, validate_document)
+                                       evaluate_alert, refresh_drawing_alert, validate_document)
 
 
 def load_alert_frame(store, chart_identity, alert, now):
     """Read verified local source data, never a historical display snapshot."""
     timeframe = alert['timeframe']
+    if alert.get('source') == '腾讯分钟行情' and alert.get('adjustment') == '不复权':
+        from workbench.live_minutes import cached_tencent_period
+        units = {'1m':'m1', '5m':'m5', '15m':'m15', '30m':'m30', '1h':'m60'}
+        if timeframe not in units:
+            return None
+        rows = cached_tencent_period(store, alert['code'], units[timeframe])
+        return pd.DataFrame(rows) if rows else None
     if timeframe in ('5m', '1h', '4h'):
         frame, _ = store.load_chart_series(chart_identity, '5m')
         if frame is None:
@@ -77,7 +84,11 @@ class ChartAlertMonitor:
                     continue
                 revised = deepcopy(doc)
                 frames = {}
+                document_events = []
+                now = self.clock()
                 for index, alert in enumerate(doc['alerts']):
+                    alert = refresh_drawing_alert(alert, doc['drawings'], now)
+                    revised['alerts'][index] = alert
                     if not alert.get('enabled', True):
                         continue
                     signature = (alert['code'], alert['source'], alert['adjustment'], alert['timeframe'])
@@ -87,11 +98,13 @@ class ChartAlertMonitor:
                     if frame is None or len(frame) < 2:
                         continue
                     revised['alerts'][index], event = evaluate_alert(
-                        alert, frame, now=self.clock())
-                    if event: events.append(event)
+                        alert, frame, now=now)
+                    if event:
+                        document_events.append(event)
                 if revised['alerts'] != doc['alerts']:
                     try: self.store.save_chart_document(key.split(':',1)[1], revised, doc['revision'])
                     except ValueError: pass  # an open workspace owns the newer revision
+                    else: events.extend(document_events)
             self.last_error = None
         except Exception as exc:
             error = str(exc)

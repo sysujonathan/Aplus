@@ -9,7 +9,8 @@ import threading
 
 import pandas as pd
 
-from workbench.chart_workspace import create_alert, identity, validate_document
+from workbench.chart_workspace import (create_alert, drawing_alert_level, identity,
+                                       refresh_document_drawing_alerts, validate_document)
 from workbench.workspace_layouts import DEFAULT_PERIOD_FAVORITES, load_period_favorites, save_period_favorite
 
 
@@ -223,7 +224,7 @@ def drawing_from_frontend(value, rows):
         offset = max(.000001, abs(b[1] - a[1]) * .34)
         third = _store_point(value["c"], rows) if value.get("c") else [a[0], a[1] + offset]
         points = [a, b, third]
-    elif kind in ("ray", "up", "down", "text"):
+    elif kind in ("ray", "horizontal", "vertical", "up", "down", "text"):
         points = [a]
     else:
         points = [a, b]
@@ -498,6 +499,7 @@ class ChartBridge:
                 updated = deepcopy(current)
                 updated['drawings'] = merge_drawings(baseline.get('drawings', []), current['drawings'],
                     drawings, self.boot['workspace'])
+                refresh_document_drawing_alerts(updated, self._clock())
                 # Each pane owns its viewport/settings; alerts remain the shared
                 # identity's real monitor state and are never copied by sync.
                 pane_key = self.boot['workspace']['layout'] + ':' + self.boot['workspace']['pane']
@@ -533,6 +535,7 @@ class ChartBridge:
                     raise ValueError(conflict)
                 document = deepcopy(current)
                 edit(document)
+                refresh_document_drawing_alerts(document, self._clock())
                 document = validate_document(document)
                 try:
                     saved = self._save_document(document, revision, strategy_visibility)
@@ -549,32 +552,66 @@ class ChartBridge:
                         "alerts": _native(document["alerts"])}
             raise ValueError("提醒状态持续更新，请稍后重试保存；本窗口修改仍保留")
 
+    def read_older_minutes(self, unit, before, session_token=None):
+        from workbench.live_minutes import cached_tencent_period
+        from .chart_embed import HISTORY_PAGE
+        if self.boot.get('externalMarket') or self.boot.get('contextKind') not in ('candidate', 'watch', 'holding'):
+            return {'rows': []}
+        if not isinstance(before, str) or len(before) != 16:
+            raise ValueError('分钟分页时间无效')
+        rows = cached_tencent_period(self.store, self.boot['symbol'], unit, before=before)
+        return {'rows': rows[-HISTORY_PAGE:]}
+
     def create_price_alert(self, value, condition="cross_up", name="", target="price",
                            timeframe=None, ema_length=20, frequency='bar_close', expires=None,
-                           upper=None, lower=None, bars=1):
+                           upper=None, lower=None, bars=1, *, drawing_id=None):
         timeframe = str(timeframe or self.boot["timeframe"])
+        minute = (timeframe in ('1m', '5m', '15m', '30m', '1h')
+                  and not self.boot.get('externalMarket')
+                  and self.boot.get('contextKind') in ('candidate', 'watch', 'holding'))
         rows = (self.boot.get("series") or {}).get(timeframe)
-        if not rows:
+        if not rows and not minute:
             raise ValueError("当前入口没有该周期的真实行情，无法创建提醒")
         moment = self._clock()
         from .chart_alerts import load_alert_frame
+        source = '腾讯分钟行情' if minute else self.boot['source']
+        adjustment = '不复权' if minute else self.boot['adjustment']
         frame = load_alert_frame(self.store, self.identity, dict(
-            code=self.boot['symbol'], source=self.boot['source'],
-            adjustment=self.boot['adjustment'], timeframe=timeframe), moment)
+            code=self.boot['symbol'], source=source,
+            adjustment=adjustment, timeframe=timeframe), moment)
         if frame is None:
+            if minute:
+                raise ValueError('当前未缓存该周期的真实行情，请打开分钟图并更新行情')
             raise ValueError('没有同来源、同复权的正式行情，请更新行情后创建提醒')
         if frame.empty:
             raise ValueError("该周期尚无已完成 K 线，暂不能创建收盘提醒")
-        alert = create_alert(
-            name=name, code=self.boot["symbol"], source=self.boot["source"],
-            adjustment=self.boot["adjustment"], timeframe=timeframe,
-            target=target, condition=condition, value=float(value), frame=frame,
-            active_after=moment,
-            ema_length=int(ema_length), frequency=frequency, expires=_alert_expiry(expires),
-            upper=upper, lower=lower, bars=bars,
-        )
-        result = self._commit(lambda document: document["alerts"].append(alert))
+        from workbench.workspace_layouts import drawing_visible
+        alert = None
+        def append(document):
+            nonlocal alert
+            threshold = value
+            if drawing_id:
+                drawings = [drawing for drawing in document['drawings']
+                            if drawing_visible(drawing, self.boot.get('workspace'))]
+                threshold = drawing_alert_level(drawings, drawing_id, adjustment,
+                                                default_adjustment=self.boot['adjustment'])
+            alert = create_alert(
+                name=name, code=self.boot["symbol"], source=source, adjustment=adjustment,
+                timeframe=timeframe, target=target, condition=condition, value=float(threshold), frame=frame,
+                active_after=moment, ema_length=int(ema_length), frequency=frequency,
+                expires=_alert_expiry(expires), upper=upper, lower=lower, bars=bars,
+            )
+            if drawing_id:
+                alert['drawing_id'] = drawing_id
+            document['alerts'].append(alert)
+        result = self._commit(append)
         return {**result, "alert": _native(alert)}
+
+    def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires, session_token=None):
+        if not isinstance(drawing_id, str) or not drawing_id:
+            raise ValueError('请选择需要跟随的水平绘图')
+        return self.create_price_alert(None, condition, name, timeframe=timeframe,
+                                       frequency=frequency, expires=expires, drawing_id=drawing_id)
 
     def update_alert(self, alert_id, changes):
         """Edit without replaying historical closes or losing monitor writes."""
@@ -597,6 +634,18 @@ class ChartBridge:
             reseed = any(key in patch and patch[key] != current.get(key) for key in semantic)
             reseed |= patch.get('enabled') is True and not current.get('enabled', True)
             candidate = {**current, **patch}
+            if current.get('drawing_id'):
+                if any(candidate[key] != current[key] for key in ('timeframe','target','value')):
+                    raise ValueError('请移动绘图调整触发价，或在其他周期创建新提醒')
+                if reseed:
+                    candidate['value'] = drawing_alert_level(
+                        document['drawings'], current['drawing_id'], current['adjustment'],
+                        default_adjustment=self.boot['adjustment'])
+            if 'timeframe' in patch and patch['timeframe'] != current['timeframe']:
+                if patch['timeframe'] in ('1m', '5m', '15m', '30m', '1h'):
+                    candidate.update(source='腾讯分钟行情', adjustment='不复权')
+                elif patch['timeframe'] in ('daily', 'weekly', 'monthly'):
+                    candidate.update(source=self.boot['source'], adjustment=self.boot['adjustment'])
             channel = candidate['condition'] in (
                 'enter_channel', 'exit_channel', 'inside_channel', 'outside_channel')
             movement = candidate['condition'] in ('rise', 'fall', 'rise_pct', 'fall_pct')

@@ -524,8 +524,12 @@ class ChartWorkspaceDialog:
                 price = obj['points'][0][1]+(obj['points'][1][1]-obj['points'][0][1])*float(level)
                 self.canvas.create_text(min(x1,x2)+4, y-2, text=f'{level:g} ({price:.3f})',
                                         fill=color, anchor=tk.SW, tags=tag)
-        elif kind == 'ray':
-            x, y = points[0]; self.canvas.create_line(x, y, x_right, y, fill=color, width=width, tags=tag)
+        elif kind in ('ray', 'horizontal', 'vertical'):
+            x, y = points[0]
+            left = self._info.get('price_x', (0, x_right))[0]
+            top, bottom = self._info.get('price_y', (0, self.canvas.winfo_height()))
+            line = (x, top, x, bottom) if kind == 'vertical' else (left if kind == 'horizontal' else x, y, x_right, y)
+            self.canvas.create_line(*line, fill=color, width=width, tags=tag)
         elif kind == 'arrow' and (obj.get('web') or {}).get('arrow_marker_version'):
             polygon = _arrow_marker_points(*points[:2])
             self.canvas.create_polygon(*[n for point in polygon for n in point], fill=color, outline=color, tags=tag)
@@ -1049,9 +1053,14 @@ class ChartWorkspaceDialog:
         doc = deepcopy(self.history.value); events = []
         now = datetime.now(timezone.utc).isoformat()
         from .chart_alerts import load_alert_frame
+        from workbench.chart_workspace import refresh_drawing_alert
         for index, alert in enumerate(doc['alerts']):
             if (alert['code'],alert['source'],alert['adjustment']) != (
                     self.code,self.source,self.adjustment):
+                continue
+            alert = refresh_drawing_alert(alert, doc['drawings'], now)
+            doc['alerts'][index] = alert
+            if not alert.get('enabled', True):
                 continue
             frame = load_alert_frame(self.store, self.identity, alert, now)
             if frame is None or frame.empty:
@@ -1159,7 +1168,12 @@ class ChartWorkspaceDialog:
                 for level in obj.get('levels',[0,.5,1]):
                     y=pts[0][1]+(pts[1][1]-pts[0][1])*float(level)
                     draw.line((min(pts[0][0],pts[1][0]),y,right,y),fill=color,width=width)
-            elif kind=='ray': draw.line((*pts[0],right,pts[0][1]),fill=color,width=width)
+            elif kind in ('ray', 'horizontal', 'vertical'):
+                x, y = pts[0]
+                left = self._info.get('price_x', (0, right))[0]
+                top, bottom = self._info.get('price_y', (0, image.height))
+                line = (x, top, x, bottom) if kind == 'vertical' else (left if kind == 'horizontal' else x, y, right, y)
+                draw.line(line, fill=color, width=width)
             elif kind=='arrow' and (obj.get('web') or {}).get('arrow_marker_version'):
                 draw.polygon(_arrow_marker_points(*pts[:2]), fill=color)
             elif kind in ('trend','arrow'): draw.line((*pts[0],*pts[1]),fill=color,width=width)
@@ -1226,9 +1240,12 @@ class ChartWorkspaceDialog:
 
     def _save(self):
         try:
+            from workbench.chart_workspace import refresh_document_drawing_alerts
             doc=deepcopy(self.history.value); doc['revision']=self.revision
+            refresh_document_drawing_alerts(doc, datetime.now(timezone.utc).isoformat())
             revision=self.store.save_chart_document(self.identity,doc,self.revision)
             self.revision=revision; self.history.value['revision']=revision
+            self.history.value['alerts']=doc['alerts']
             for stack in (self.history.undo_stack,self.history.redo_stack):
                 for item in stack:item['revision']=revision
             return True
