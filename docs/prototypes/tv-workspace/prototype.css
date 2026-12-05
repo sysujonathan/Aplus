@@ -131,6 +131,10 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 #chartBaseCanvas { z-index: 0; pointer-events: none; }
 #chartCanvas { z-index: 1; cursor: crosshair; touch-action: none; }
 #chartForegroundCanvas { z-index: 2; pointer-events: none; }
+#priceMovementView {position:absolute;inset:0;z-index:11;background:#111317}
+#priceMovementView canvas {display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+#priceMovementView button {position:absolute;right:7px;top:6px;padding:3px 6px;background:#232932;color:#d2d8e4;border:1px solid #3b4451;border-radius:4px;font-size:11px}
+.chart-wrap:has(#priceMovementView:not([hidden])) :is(.favorite-tools,.selected-object,.chart-nav-controls) {visibility:hidden}
 #chartCanvas.price-scale { cursor: ns-resize; }
 #chartCanvas.time-scale, #chartCanvas.right-margin-edge { cursor: ew-resize; }
 #chartCanvas.drawing { cursor: crosshair; }
