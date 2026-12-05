@@ -9,7 +9,7 @@ context.window = context;
 for (const name of ['chart-indicators.js','chart-technical-studies.js','technical-study-panes.js']) {
   vm.runInContext(fs.readFileSync(path.join(root,name),'utf8'),context);
 }
-const {normalize,compute} = context.AplusTechnicalStudies;
+const {normalize,compute,project} = context.AplusTechnicalStudies;
 const {layout,primary,at} = context.aplusTechnicalPanes;
 const rows = prices => prices.map(close=>({open:close,high:close+1,low:close-1,close}));
 const study = (kind,source,options) => compute(kind,source,normalize(kind,options));
@@ -53,5 +53,44 @@ assert.equal(primary(replay[0],6),'—');
 assert.ok(layout(settings,all,6,{begin:0,end:7},12,410)[1].high>1000);
 assert.equal(layout({...settings,indicators_visible:false},all,6,visible,12,410).length,0);
 assert.equal(layout(settings,all,5,visible,12,410)[0].plots[0].values[5],replay[0].plots[0].values[5]);
+
+const candle=(date,range,dates={})=>({date,open:10,close:10,low:10,high:10+range,...dates});
+const daily = ['2026-10-30','2026-11-02','2026-11-03','2026-11-05','2026-11-06'].map(date=>candle(date,1));
+const weekly = [candle('2026-10-30',2),candle('2026-11-06',99)];
+const holiday = {weekly:{'2026-11-06':'2026-11-05'}};
+const market = {unit:'daily',series:{weekly},closeDates:holiday,
+  now:Date.parse('2026-11-06T16:00:00+08:00')};
+const weeklyAtr = normalize('atr',{timeframe:'weekly',length:1});
+assert.deepEqual(values(project('atr',daily,weeklyAtr,market),'ATR'),[2,null,null,99,null]);
+assert.deepEqual(values(project('atr',daily,weeklyAtr,{...market,referenceDay:'2026-11-05'}),'ATR'),
+  [2,null,null,null,null]);
+assert.deepEqual(values(project('atr',daily,{...weeklyAtr,waitClose:false},market),'ATR'),[2,2,2,99,99]);
+const replayMarket={...market,replayAt:'2026-11-03'};
+assert.deepEqual(values(project('atr',daily.slice(0,3),weeklyAtr,replayMarket),'ATR'),[2,null,null]);
+assert.deepEqual(values(project('atr',daily.slice(0,3),{...weeklyAtr,waitClose:false},replayMarket),'ATR'),[2,2,2]);
+assert.equal(project('atr',daily,weeklyAtr,{...market,series:{}}).unavailable,true);
+
+const frames = ['10:00','10:05','10:10','10:15'].map(t=>candle('2026-11-05 '+t,1));
+const m15 = [candle('2026-11-05 10:00',3),candle('2026-11-05 10:15',7)];
+const m15Atr=normalize('atr',{timeframe:'m15',length:1});
+const live = {unit:'m5',series:{m15},now:Date.parse('2026-11-05T10:08:00+08:00')};
+assert.deepEqual(values(project('atr',frames.slice(0,3),m15Atr,live),'ATR'),[3,null,null]);
+assert.deepEqual(values(project('atr',frames.slice(0,3),{...m15Atr,waitClose:false},live),'ATR'),[3,3,7]);
+assert.deepEqual(values(project('atr',frames.slice(0,2),{...m15Atr,waitClose:false},
+  {...live,replayAt:'2026-11-05 10:05'}),'ATR'),[3,3]);
+
+const external = (opened,closed,range) => candle(opened,range,{closeDate:closed});
+const closes = [
+  external('2026-11-05T09:30:00+08:00','2026-11-05T09:31:00+08:00',1),
+  external('2026-11-05T09:34:00+08:00','2026-11-05T09:35:00+08:00',5),
+  external('2026-11-05T09:35:00+08:00','2026-11-05T09:36:00+08:00',6),
+];
+const coarse = [
+  external('2026-11-05T09:30:00+08:00','2026-11-05T09:35:00+08:00',1),
+  external('2026-11-05T09:35:00+08:00','2026-11-05T09:40:00+08:00',1),
+  external('2026-11-05T09:40:00+08:00','2026-11-05T09:45:00+08:00',1),
+];
+const lowerAtr=normalize('atr',{timeframe:'m1',length:1});
+assert.deepEqual(values(project('atr',coarse,lowerAtr,{unit:'m5',series:{m1:closes},now:market.now}),'ATR'),[5,6,null]);
 
 console.log(JSON.stringify({ok:true}));

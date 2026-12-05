@@ -938,7 +938,13 @@ function renderWorkspace(mode = 'all') {
     : canvas._view?.comparisonPane;
   const chartBottom = comparisonPane?.top ?? volumePane?.top ?? height - bottom;
   const technicalPanes = renderBase
-    ? globalThis.aplusTechnicalPanes?.layout(indicatorSettings,bars,replayIndex,visible,top,chartBottom) ?? []
+    ? globalThis.aplusTechnicalPanes?.layout(indicatorSettings,bars,replayIndex,visible,top,chartBottom,{
+        unit:activeTimeframeUnit, series:chartBoot.series, history:chartBoot.minuteHistory,
+        closeDates:chartBoot.seriesCloseDates, closeMinute:chartBoot.barClock?.sessions.at(-1)?.[1],
+        referenceDay:chartBoot.dailyReference?.date,
+        replayAt:replayActive ? (replayCutoffDate || bars[replayIndex]?.closeDate || bars[replayIndex]?.date) : null,
+        now:Date.now()
+      }) ?? []
     : canvas._view?.technicalPanes ?? [];
   const plotHeight = Math.max(1, (technicalPanes[0]?.top ?? chartBottom) - top);
   const volumeLegend = document.querySelector('#volumeLegend');

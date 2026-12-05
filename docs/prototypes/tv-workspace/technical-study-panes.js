@@ -1,29 +1,46 @@
 (() => {
-  const {definitions,normalize,compute}=AplusTechnicalStudies;
+  const {definitions,normalize,project}=AplusTechnicalStudies;
   let cache;
   const format=value=>Number.isFinite(value) ? Number(value.toPrecision(5)).toString() : '—';
 
-  function data(settings,rows,latest) {
+  function data(settings,rows,latest,market) {
     if (settings.indicators_visible===false || !settings.technical_studies) return [];
     const inputs=Object.keys(definitions).map(kind=>[kind,normalize(kind,settings.technical_studies[kind] || {})])
       .filter(([,options])=>options.enabled);
     if (!inputs.length) return [];
-    const key=JSON.stringify(inputs);
+    const selected=inputs.map(([,options])=>options.timeframe)
+      .filter(unit=>unit!=='chart' && unit!==market.unit);
+    const key=JSON.stringify([inputs,market.unit,market.referenceDay,
+      selected.length ? market.replayAt || Math.floor(market.now/60000) : null]);
+    const refs=selected.flatMap(unit=>{
+      const source=market.history?.[unit]?.length ? market.history[unit] : market.series?.[unit];
+      return [source,source?.length,source?.[0],source?.at(-1)];
+    });
     const first=rows[0],last=rows[latest];
-    if (cache?.key===key && cache.rows===rows && cache.first===first && cache.last===last && cache.latest===latest) {
+    if (cache?.key===key && cache.rows===rows && cache.first===first && cache.last===last && cache.latest===latest
+        && refs.every((value,index)=>cache.refs[index]===value)) {
       return cache.data;
     }
     const prefix=rows.slice(0,latest+1);
-    const calculated=inputs.map(([id,options])=>({id,label:definitions[id].label,...compute(id,prefix,options)}));
-    cache={key,rows,first,last,latest,data:calculated};
+    const calculated=inputs.map(([id,options])=>({id,label:definitions[id].label,...project(id,prefix,options,market)}));
+    cache={key,rows,first,last,latest,refs,data:calculated};
     return calculated;
+  }
+
+  function plotRange(plot,begin,end,sparse) {
+    if (!sparse || plot.histogram) return [begin,end];
+    let first=begin-1,last=end;
+    while (first>=0 && !Number.isFinite(plot.values[first])) first--;
+    while (last<plot.values.length && !Number.isFinite(plot.values[last])) last++;
+    return [first>=0 ? first : begin,Math.min(plot.values.length,last+1)];
   }
 
   function domain(study,begin,end) {
     if (study.bounds) return study.bounds;
     let low=Infinity,high=-Infinity;
     for (const plot of study.plots) {
-      for (let i=begin;i<end;i++) {
+      const [first,last]=plotRange(plot,begin,end,study.sparse);
+      for (let i=first;i<last;i++) {
         const value=plot.values[i];
         if (!Number.isFinite(value)) continue;
         low=Math.min(low,value);
@@ -36,8 +53,8 @@
     return [Math.max(study.floor ?? -Infinity,low-pad),high+pad];
   }
 
-  function layout(settings,rows,latest,visible,top,bottom) {
-    const studies=data(settings,rows,latest);
+  function layout(settings,rows,latest,visible,top,bottom,market={}) {
+    const studies=data(settings,rows,latest,market);
     if (!studies.length) return [];
     const height=Math.min(96,Math.floor((bottom-top)*.52/studies.length));
     if (height<13) return [];
@@ -72,9 +89,10 @@
         let started=false;
         const zero=pane.y(0),width=Math.max(1,view.candleWidth*.64);
         ctx.beginPath();
-        for (let i=view.begin;i<view.end;i++) {
+        const [begin,end]=plotRange(plot,view.begin,view.end,pane.sparse);
+        for (let i=begin;i<end;i++) {
           const value=plot.values[i];
-          if (!Number.isFinite(value)) {started=false;continue;}
+          if (!Number.isFinite(value)) {if(!pane.sparse)started=false;continue;}
           const x=view.xGlobal(i),y=pane.y(value);
           if (plot.histogram) {
             ctx.fillStyle=value>=0 ? '#4aa79f' : '#c77d86';
@@ -90,7 +108,8 @@
       ctx.fillStyle='#c8d0df';
       const index=view.end-1;
       const values=pane.plots.map(plot=>plot.label+' '+format(plot.values[index])).join('   ');
-      const legend=pane.height>=29 ? pane.label+'    '+values : pane.label;
+      const title=[pane.label,pane.period,pane.unavailable ? '未载入' : ''].filter(Boolean).join(' · ');
+      const legend=pane.height>=29 && !pane.unavailable ? title+'    '+values : title;
       if (pane.height<29) {
         const width=Math.min(view.plotWidth-8,ctx.measureText(legend).width+5);
         ctx.fillStyle='#141924dd';ctx.fillRect(view.left+3,pane.top+1,width,titleSize+2);

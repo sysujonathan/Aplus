@@ -24,10 +24,57 @@ CHOICES = {
     'ema_smoothing': ('none', 'ema', 'rma', 'sma', 'sma_bb', 'wma', 'vwma'),
     'ema_precision': ('default', *(str(i) for i in range(9))),
 }
+STUDY_FIELDS = {
+    'rsi': frozenset(('length', 'source', 'lower', 'upper')),
+    'macd': frozenset(('fast', 'slow', 'signal', 'source', 'method', 'signalMethod', 'signalColor')),
+    'atr': frozenset(('length', 'method')),
+    'stochastic': frozenset(('length', 'smooth', 'signal', 'lower', 'upper', 'signalColor')),
+}
+STUDY_COMMON = frozenset(('enabled', 'color', 'timeframe', 'waitClose'))
+STUDY_PERIODS = frozenset(('chart', 'm1', 'm5', 'm15', 'm30', 'm60', 'm240', 'daily', 'weekly', 'monthly'))
 
 
 def _color(value):
     return isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', value)
+
+
+def _valid_study_field(kind, key, value):
+    if key in ('enabled', 'waitClose'):
+        return type(value) is bool
+    if key in ('color', 'signalColor'):
+        return bool(_color(value))
+    if key in ('lower', 'upper'):
+        return type(value) is int and 0 <= value <= 100
+    if key in ('length', 'fast', 'slow', 'signal', 'smooth'):
+        return type(value) is int and 1 <= value <= 500
+    if not isinstance(value, str):
+        return False
+    if key == 'timeframe':
+        return value in STUDY_PERIODS
+    if key == 'source':
+        return value in EMA_SOURCES and value != 'volume'
+    if key == 'method' and kind == 'atr':
+        return value in ('rma', 'sma', 'ema', 'wma')
+    return key in ('method', 'signalMethod') and value in ('ema', 'sma')
+
+
+def _valid_technical_studies(studies):
+    if studies is None:
+        return True
+    if not isinstance(studies, dict) or studies.keys() - STUDY_FIELDS.keys():
+        return False
+    for kind, options in studies.items():
+        if not isinstance(options, dict) or options.keys() - (STUDY_FIELDS[kind] | STUDY_COMMON):
+            return False
+        if not all(_valid_study_field(kind, key, value) for key, value in options.items()):
+            return False
+        if kind == 'macd' and options.get('fast', 12) >= options.get('slow', 26):
+            return False
+        if kind in ('rsi', 'stochastic'):
+            lower, upper = (30, 70) if kind == 'rsi' else (20, 80)
+            if options.get('lower', lower) >= options.get('upper', upper):
+                return False
+    return True
 
 
 def indicator_template_settings(settings):
@@ -54,6 +101,10 @@ def indicator_template_settings(settings):
             )
             if valid:
                 value = [dict(ema) for ema in value]
+        elif key == 'technical_studies':
+            valid = _valid_technical_studies(value)
+            if valid and value is not None:
+                value = {kind:dict(options) for kind, options in value.items()}
         if not valid:
             raise ValueError(f'指标模板设置无效：{key}')
         checked[key] = value

@@ -6,6 +6,10 @@
   const lengths = [1,500];
   const band = [0,100];
   const types = {ema:'EMA',sma:'SMA'};
+  const timeframes={chart:'跟随图表',m1:'1 分钟',m5:'5 分钟',m15:'15 分钟',m30:'30 分钟',
+    m60:'1 小时',m240:'4 小时',daily:'日线',weekly:'周线',monthly:'月线'};
+  const minutes={m1:1,m5:5,m15:15,m30:30,m60:60,m240:240,daily:1440,weekly:10080,monthly:44640};
+  const minute=60000, day=1440*minute, zone=480*minute;
   const definitions = {
     rsi:{label:'RSI 相对强弱',fields:[
       ['length','周期',14,lengths],['source','价格来源','close',sourceNames],
@@ -25,13 +29,15 @@
       ['upper','上轨',80,band],['lower','下轨',20,band],['color','%K 线色','#72a7fc'],['signalColor','%D 线色','#f4ab62'],
     ]},
   };
+  const fields=kind=>[...definitions[kind].fields,['timeframe','计算周期','chart',timeframes],
+    ['waitClose','等待高周期收盘',true]];
 
   function normalize(kind,settings = {}) {
-    const def=definitions[kind];
     const checked={enabled:settings.enabled===true};
-    for (const [key,,fallback,choices] of def.fields) {
+    for (const [key,,fallback,choices] of fields(kind)) {
       const value=settings[key];
-      const valid = Array.isArray(choices) ? Number.isInteger(value) && value>=choices[0] && value<=choices[1]
+      const valid = typeof fallback==='boolean' ? typeof value==='boolean'
+        : Array.isArray(choices) ? Number.isInteger(value) && value>=choices[0] && value<=choices[1]
         : choices ? typeof value==='string' && Object.hasOwn(choices,value)
           : typeof value==='string' && /^#[\da-f]{6}$/i.test(value);
       checked[key]=valid ? value : fallback;
@@ -110,6 +116,61 @@
       line('MACD',difference,config.color),line('信号',signal,config.signalColor)]};
   }
 
+  function time(label,closeMinute) {
+    const date=String(label || '').replace(' ','T');
+    if (date.length===10) return Date.parse(date+'T00:00:00+08:00')+closeMinute*minute;
+    if (/(?:Z|[+-]\d\d:\d\d)$/.test(date)) return Date.parse(date);
+    return Date.parse(date+'+08:00');
+  }
+
+  function startTime(row,unit,end) {
+    const duration=minutes[unit];
+    if (duration<1440 || (unit==='daily' && row.closeDate)) return end-duration*minute;
+    const date=new Date(Date.parse(row.date.slice(0,10)+'T00:00:00Z'));
+    if(unit==='weekly') date.setUTCDate(date.getUTCDate()-(date.getUTCDay()+6)%7);
+    if(unit==='monthly') date.setUTCDate(1);
+    return date.getTime()-zone;
+  }
+
+  function project(kind,chart,config,market = {}) {
+    const unit=config.timeframe==='chart' ? market.unit : config.timeframe;
+    if (!market.unit || unit===market.unit) return compute(kind,chart,config);
+    const basis=market.history?.[unit]?.length ? market.history[unit] : market.series?.[unit] || [];
+    const closeMinute=market.closeMinute ?? 900;
+    const endTime=(row,period)=>time(row.closeDate || market.closeDates?.[period]?.[row.date] || row.date,closeMinute);
+    const now=market.now ?? Date.now();
+    const cutoff=market.replayAt ? Math.min(now,time(market.replayAt,closeMinute)) : now;
+    const reference=minutes[unit]>=1440 ? time(market.referenceDay,closeMinute) : NaN;
+    const prepared=basis.map(row=>{
+      const end=endTime(row,unit);
+      const start=startTime(row,unit,end);
+      return {row,end,start,forming:row.forming===true || (reference>start && reference<=end)};
+    }).filter(item=>Number.isFinite(item.end));
+    const usable=prepared.filter(item=>!item.forming && item.end<=cutoff);
+    const closed=usable.length-1;
+    const higher=minutes[unit]>minutes[market.unit];
+    const candidate=prepared.at(-1);
+    const lastChart=chart.at(-1);
+    const useForming=higher && !config.waitClose && !market.replayAt && lastChart && candidate &&
+      (candidate.forming || candidate.end>cutoff) && candidate.start<=cutoff &&
+      endTime(lastChart,market.unit)>candidate.start && endTime(lastChart,market.unit)<=candidate.end;
+    if (useForming) usable.push(candidate);
+    let cursor=-1;
+    const projection=chart.map((row,i)=>{
+      const rawEnd=endTime(row,market.unit);
+      if (!Number.isFinite(rawEnd)) return -1;
+      const end=Math.min(rawEnd,cutoff);
+      while (cursor<closed && usable[cursor+1].end<=end) cursor++;
+      if (higher && config.waitClose) return cursor>=0 && usable[cursor].end===rawEnd ? cursor : -1;
+      if (useForming && i===chart.length-1) return closed+1;
+      if (higher) return cursor;
+      return cursor>=0 && usable[cursor].end>startTime(row,market.unit,rawEnd) ? cursor : -1;
+    });
+    const study=compute(kind,usable.map(item=>item.row),config);
+    return {...study,period:timeframes[unit],unavailable:!prepared.length,sparse:higher&&config.waitClose,
+      plots:study.plots.map(plot=>({...plot,values:projection.map(index=>plot.values[index] ?? null)}))};
+  }
+
   const enabledCount=settings=>Object.keys(definitions).filter(kind=>settings.technical_studies?.[kind]?.enabled===true).length;
-  globalThis.AplusTechnicalStudies={definitions,normalize,compute,enabledCount};
+  globalThis.AplusTechnicalStudies={definitions,fields,timeframes,normalize,compute,project,enabledCount};
 })();

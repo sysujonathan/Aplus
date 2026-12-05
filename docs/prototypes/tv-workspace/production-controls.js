@@ -282,7 +282,7 @@ function openTechnicalStudySettings(kind) {
   const body=document.querySelector('#chartControlBody');
   document.querySelector('#chartControlTitle').textContent=definition.label;
   const form=document.createElement('form');
-  for (const [key,title,fallback,choices] of [['enabled','显示指标',true],...definition.fields]) {
+  for (const [key,title,fallback,choices] of [['enabled','显示指标',true],...AplusTechnicalStudies.fields(kind)]) {
     const label=document.createElement('label');
     label.className='chart-style-setting';
     label.textContent=title;
@@ -290,11 +290,14 @@ function openTechnicalStudySettings(kind) {
     const control=document.createElement(select ? 'select' : 'input');
     control.name=key;
     if (select) {
-      for (const [value,name] of Object.entries(choices)) control.add(new Option(name,value));
+      for (const [value,name] of Object.entries(choices)) {
+        const missing=key==='timeframe' && value!=='chart' && !chartBoot.series?.[value]?.length;
+        control.add(new Option(missing ? name+'（未载入）' : name,value));
+      }
       control.value=values[key];
-    } else if (key==='enabled') {
+    } else if (typeof fallback==='boolean') {
       control.type='checkbox';
-      control.checked=values.enabled;
+      control.checked=values[key];
     } else {
       control.type=typeof fallback==='number' ? 'number' : 'color';
       if (choices) {
@@ -384,7 +387,7 @@ document.querySelector('#addExtraEma').onclick = () => {
 
 function displayIndicatorSettings(settings) {
   return Object.fromEntries(Object.entries(settings).filter(([key]) =>
-    key === 'ema' || key.startsWith('ema_') || key === 'volume' || key === 'extra_emas'));
+    key === 'ema' || key.startsWith('ema_') || key === 'volume' || key === 'extra_emas' || key === 'technical_studies'));
 }
 
 let indicatorTemplates = {revision:0,data:{}};

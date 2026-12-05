@@ -129,6 +129,10 @@ def child(session):
                               button.click();
                               const form=document.querySelector('#chartControlBody form');
                               form.elements.namedItem(key).value=value;
+                              if (name.startsWith('RSI')) {
+                                form.elements.namedItem('timeframe').value='weekly';
+                                form.elements.namedItem('waitClose').checked=true;
+                              }
                               form.requestSubmit();
                             }
                             indicatorSettings.volume=true;
@@ -136,7 +140,11 @@ def child(session):
                             let view=canvas._view;
                             if (view.technicalPanes?.map(pane=>pane.id).join(',')!=='rsi,macd,atr,stochastic'
                                 || view.technicalPanes.at(-1).bottom!==view.volumePane.top) return 'pane stack';
-                            const rsi=view.technicalPanes[0], index=view.end-1, x=view.xGlobal(index), y=rsi.top+4;
+                            const rsi=view.technicalPanes[0];
+                            const index=rsi.plots[0].values.findLastIndex(Number.isFinite);
+                            if (rsi.period!=='周线' || !rsi.sparse || index<view.begin || rsi.plots[0].values.at(-1)!==null)
+                              return 'weekly close alignment';
+                            const x=view.xGlobal(index), y=rsi.top+4;
                             updateCrosshair({x,y,index,value:view.priceAtY(y)});
                             if (document.querySelector('#crossPrice').textContent!==aplusTechnicalPanes.primary(rsi,index)
                                 || aplusTechnicalPanes.primary(rsi,index)==='—') return 'study crosshair';
@@ -171,6 +179,26 @@ def child(session):
                           }
                         })()""")
                         assert result is True,result
+                        window.evaluate_js("""window.studyTemplateResult=null;
+                          (async () => {
+                            await openIndicatorTemplates();
+                            document.querySelector('#indicatorTemplateName').value='合成副图组合';
+                            await document.querySelector('#saveIndicatorTemplate').onclick();
+                            indicatorSettings.technical_studies=null;
+                            renderWorkspace();
+                            const row=[...document.querySelectorAll('#indicatorTemplateList button')]
+                              .find(button=>button.textContent==='合成副图组合');
+                            if (!row) return document.querySelector('#indicatorTemplateStatus').textContent;
+                            row.click();
+                            const config=indicatorSettings.technical_studies?.rsi;
+                            return config?.timeframe==='weekly' && config?.waitClose===true &&
+                              config?.length===9 && canvas._view.technicalPanes.length===4;
+                          })().then(value=>window.studyTemplateResult=value,error=>window.studyTemplateResult=String(error));""")
+                        deadline=time.monotonic()+15
+                        while (template := window.evaluate_js('window.studyTemplateResult')) is None:
+                            assert time.monotonic()<deadline,'indicator template save timed out'
+                            time.sleep(.05)
+                        assert template is True,template
                     elif operation=='clear-technical-studies':
                         window.evaluate_js("indicatorSettings.technical_studies=null;renderWorkspace();savePrototypeState();")
                     elif operation=='toggle-grid':
@@ -316,7 +344,7 @@ def run(folder):
                     return saved.get('rsi',{}).get('length')==9 and saved.get('atr',{}).get('method')=='wma'
                 wait(study_settings_saved,'technical indicator parameters saved to chart pane')
                 reopened=workspace_boot(store,{**contexts[0],'workspace':host.workspace,'embedded':True})
-                assert reopened['state']['indicators']['technical_studies']['rsi']['length']==9
+                assert reopened['state']['indicators']['technical_studies']['rsi']['timeframe']=='weekly'
                 ask(host,'clear-technical-studies')
                 ask(host,'relative-price-axis')
                 button=grid.controls.chart_type_more
