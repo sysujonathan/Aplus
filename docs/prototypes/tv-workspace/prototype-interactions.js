@@ -146,7 +146,7 @@ function sizeCanvas(target, width, height, ratio) {
   return true;
 }
 const indicatorDefaults = {ema:true, ema_length:20, ema_source:'close', ema_offset:0, ema_width:1.5, ema_alpha:1,
-  extra_emas:[], volume:false, price_scale:'linear',
+  extra_emas:[], volume:false, technical_studies:null, price_scale:'linear',
   ema_color:'#ff9800', chart_type:'candles', magnet:true, strategy_visible:true, drawings_visible:true,
   horizontal_grid:true, vertical_grid:true, inverted_scale:false, session_breaks:false, cursor_mode:'cross',
   ema_daily:true, ema_weekly:true, ema_monthly:true, indicators_visible:true,
@@ -936,7 +936,11 @@ function renderWorkspace(mode = 'all') {
   const volumePane = volumePaneFor(rows, top, height - bottom);
   const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom, comparisonScales, left, sharedComparison)
     : canvas._view?.comparisonPane;
-  const plotHeight = Math.max(1, (comparisonPane?.top ?? volumePane?.top ?? height - bottom) - top);
+  const chartBottom = comparisonPane?.top ?? volumePane?.top ?? height - bottom;
+  const technicalPanes = renderBase
+    ? globalThis.aplusTechnicalPanes?.layout(indicatorSettings,bars,replayIndex,visible,top,chartBottom) ?? []
+    : canvas._view?.technicalPanes ?? [];
+  const plotHeight = Math.max(1, (technicalPanes[0]?.top ?? chartBottom) - top);
   const volumeLegend = document.querySelector('#volumeLegend');
   if (volumeLegend) volumeLegend.hidden = !volumePane || !rows.length;
   if (volumeLegend && !volumeLegend.hidden) {
@@ -1006,6 +1010,7 @@ function renderWorkspace(mode = 'all') {
   Object.assign(canvas._view, {logarithmic, inverted, toScale, priceAtY:coordinates.priceAtY,
     scaleLow, scaleHigh, sharedComparison, axisPrice});
   canvas._view.comparisonPane = comparisonPane;
+  canvas._view.technicalPanes = technicalPanes;
   canvas._view.comparisonScales = comparisonScales;
   background._view = canvas._view;
   if(foreground)foreground._view = canvas._view;
@@ -1047,6 +1052,7 @@ function renderWorkspace(mode = 'all') {
   });
 
   drawVolumePane(ctx, canvas._view);
+  globalThis.aplusTechnicalPanes?.draw(ctx,canvas._view);
   drawSessionBreaks(ctx, canvas._view);
   window.aplusDrawComparisonPane?.(ctx, canvas._view);
   window.aplusDrawComparisonScales?.(ctx, canvas._view);
@@ -2275,10 +2281,11 @@ function updateCrosshair(point) {
   hoverPoint=inPlot?point:null;
   const inVolume = view.volumePane && point.y >= view.volumePane.top && point.y <= view.volumePane.bottom;
   const inComparison = view.comparisonPane && point.y >= view.comparisonPane.top && point.y <= view.comparisonPane.bottom;
-  const canResizeMargin = inPlot && !inVolume && !inComparison && !activeDrawingTool && cursorMode !== 'eraser';
+  const studyPane=globalThis.aplusTechnicalPanes?.at(view,point.y);
+  const canResizeMargin = inPlot && !inVolume && !inComparison && !studyPane && !activeDrawingTool && cursorMode !== 'eraser';
   canvas.classList.toggle('right-margin-edge', gesture?.mode === 'right-margin' ||
     (canResizeMargin && point.x >= view.width - view.right - 8));
-  canvas.classList.toggle('price-scale', point.x > view.width - view.right && point.y < view.height - 39);
+  canvas.classList.toggle('price-scale', !studyPane && point.x > view.width - view.right && point.y < view.height - 39);
   canvas.classList.toggle('time-scale', point.y > view.height - view.bottom && point.y < view.height - 39 && point.x < view.width - view.right);
   if (!inPlot) { crosshair.classList.remove('show');const indicator=document.querySelector('#cursorIndicator');if(indicator)indicator.hidden=true;return; }
   const index=Math.round(point.index);
@@ -2287,7 +2294,7 @@ function updateCrosshair(point) {
   try{date=chartCoordinates.dateAt(bars,index,activeTimeframeUnit);}catch(_error){date='交易日历未覆盖';}
   crosshair.style.setProperty('--cx', `${view.xGlobal(index)}px`);
   let price = point.value, cursorY = point.y;
-  if (!inVolume && !inComparison && magnetEnabled && row && cursorMode === 'cross' && !activeDrawingTool && !gesture) {
+  if (!inVolume && !inComparison && !studyPane && magnetEnabled && row && cursorMode === 'cross' && !activeDrawingTool && !gesture) {
     let distance = 6; // CSS pixels, independent of the price scale and screen DPI.
     const readout = view.heikinClose === undefined ? row : heikinAshiAt(index) || row;
     for (const field of ['open', 'high', 'low', 'close']) {
@@ -2302,7 +2309,8 @@ function updateCrosshair(point) {
   }
   crosshair.style.setProperty('--cy', `${cursorY}px`);
   const primaryPct = inComparison && view.comparisonPane.lines[0].points.find(point => view.begin+point.index === index)?.pct;
-  document.querySelector('#crossPrice').textContent = inVolume ? formatBarVolume(row?.volume,row?.volumePartial)
+  document.querySelector('#crossPrice').textContent = studyPane ? globalThis.aplusTechnicalPanes.primary(studyPane,index)
+    : inVolume ? formatBarVolume(row?.volume,row?.volumePartial)
     : inComparison ? (Number.isFinite(primaryPct) ? `${primaryPct.toFixed(2)}%` : '—')
     : (view.axisPrice || chartPrice)(price);
   document.querySelector('#crossDate').textContent = date;
@@ -2483,6 +2491,8 @@ canvas.addEventListener('pointerdown', event => {
   const view = canvas._view;
   if(event.button!==0||!view)return;
   const point = eventPoint(event);
+  const studyPane=globalThis.aplusTechnicalPanes?.at(view,point.y);
+  if (studyPane && (activeDrawingTool || cursorMode==='eraser' || point.x>view.width-view.right)) return;
   rulerMeasurement=null;
   canvas.setPointerCapture(event.pointerId);
   if(activeDrawingTool==='ruler'){
@@ -2492,7 +2502,7 @@ canvas.addEventListener('pointerdown', event => {
     const id=hitObject(point.x,point.y);
     if(userObjects.some(item=>item.id===id&&!item.locked)&&!indicatorSettings.lock_drawings){selectedId=id;deleteSelectedDrawing();}
     gesture=null;return;
-  } else if (!activeDrawingTool && point.x >= view.width - view.right - 8 &&
+  } else if (!activeDrawingTool && !studyPane && point.x >= view.width - view.right - 8 &&
       point.x <= view.width - view.right && point.y >= view.top && point.y <= view.height - view.bottom) {
     gesture = {mode:'right-margin', startX:event.clientX, startY:event.clientY, moved:false,
       startMargin:RIGHT_MARGIN_BARS, startOffset:viewOffset, candleWidth:view.candleWidth};
@@ -2522,7 +2532,7 @@ canvas.addEventListener('pointerdown', event => {
     } else {
       gesture = { mode: region ? 'select' : 'pan', objectId: region?.id || null, startX: event.clientX, startY: event.clientY,
         startOffset: viewOffset, startPriceCenterOffset: priceCenterOffset,
-        startPriceSpan: (view.scaleHigh ?? view.high)-(view.scaleLow ?? view.low), plotHeight:view.plotHeight,
+        startPriceSpan: studyPane ? 0 : (view.scaleHigh ?? view.high)-(view.scaleLow ?? view.low), plotHeight:view.plotHeight,
         inverted:view.inverted, moved:false,
         sampleX:event.clientX, sampleTime:event.timeStamp };
     }
@@ -2581,7 +2591,7 @@ canvas.addEventListener('pointerup', event => {
     rulerMeasurement.b=snapDrawingPoint(point);
     if(!gesture.moved||(rulerMeasurement.a.index===rulerMeasurement.b.index&&rulerMeasurement.a.value===rulerMeasurement.b.value))rulerMeasurement=null;
     exitDrawingMode();flushWorkspaceRender('overlay');
-  } else if (gesture.mode === 'draw' && !gesture.moved) placeDrawing(point);
+  } else if (gesture.mode === 'draw' && !gesture.moved && !globalThis.aplusTechnicalPanes?.at(canvas._view,point.y)) placeDrawing(point);
   else if (gesture.mode === 'select' && !gesture.moved) selectObject(gesture.objectId, point.x, point.y);
   else if (['pan', 'right-margin'].includes(gesture.mode) && !gesture.moved) selectObject(hitObject(point.x, point.y), point.x, point.y);
   else if (gesture.mode === 'zoom-box') {
@@ -2684,6 +2694,12 @@ function openPlotMenu(event) {
   const view = canvas._view;
   if (!view) return;
   const point = eventPoint(event);
+  const studyPane=globalThis.aplusTechnicalPanes?.at(view,point.y);
+  if (studyPane) {
+    showPlotMenu(event,[['指标设置',()=>openTechnicalStudySettings(studyPane.id)],
+      ['移除指标',()=>setTechnicalStudy(studyPane.id,{enabled:false})]]);
+    return;
+  }
   if (point.x > view.width - view.right && point.y >= view.top && point.y <= view.top + view.plotHeight) {
     const mode = indicatorSettings.price_scale || 'linear';
     const choices = [
@@ -2791,7 +2807,7 @@ canvas.addEventListener('wheel', event => {
   if (!view) return;
   const rect = canvas.getBoundingClientRect();
   const x=event.clientX-rect.left,y=event.clientY-rect.top;
-  if(x>view.width-view.right&&y<view.height-39){
+  if(x>view.width-view.right&&y<view.height-39&&!globalThis.aplusTechnicalPanes?.at(view,y)){
     zoomPriceAround(Math.exp(event.deltaY*.0016),(y-view.top)/view.plotHeight,true);return;
   }
   if(event.shiftKey){panChart(Math.sign(event.deltaY)*Math.max(1,Math.round(viewCount*.08)),true);return;}
@@ -2839,6 +2855,8 @@ document.querySelector('#navReset').addEventListener('click', resetChartView);
 canvas.addEventListener('dblclick', event => {
   const point = eventPoint(event);
   const view = canvas._view;
+  const studyPane=globalThis.aplusTechnicalPanes?.at(view,point.y);
+  if (studyPane) { openTechnicalStudySettings(studyPane.id);return; }
   if (finishPath(point)) return;
   if (point.x > view.width - view.right) {
     priceZoom = 1; priceCenterOffset = 0; renderWorkspace();saveViewState();showToast('价格轴已恢复自动刻度'); return;
@@ -3352,9 +3370,13 @@ function updateObjectTree() {
   const escaped = value => String(value).replace(/[&<>"']/g, character => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   })[character]);
+  const studyRows=Object.entries(window.AplusTechnicalStudies?.definitions || {}).filter(([kind])=>
+    indicatorSettings.technical_studies?.[kind]).map(([kind,definition])=>
+    `<label data-technical-study="${kind}"><input type="checkbox" ${indicatorSettings.technical_studies[kind].enabled ? 'checked' : ''}><span class="tree-eye">◉</span><b>${escaped(definition.label)}</b><small>指标设置</small></label>`).join('');
   tree.innerHTML = `
     <label data-layer="strategy_visible"><input type="checkbox" ${indicatorSettings.strategy_visible !== false ? 'checked' : ''}><span class="tree-eye">◉</span><b>策略证据</b><small>只读</small></label>
     <label data-layer="ema"><input type="checkbox" ${indicatorSettings.ema ? 'checked' : ''}><span class="tree-eye">◉</span><b>EMA ${indicatorSettings.ema_length}</b><small>指标设置</small></label>
+    ${studyRows}
     ${userObjects.map(item => `<label data-object-id="${escaped(item.id)}" class="${item.id === selectedId ? 'selected' : ''}"><input type="checkbox" ${item.visible === false ? '' : 'checked'}><span class="tree-eye">${item.visible === false ? '○' : '◉'}</span><b>${escaped(item.name || toolNames[item.fibExtension ? 'fibExtension' : item.type] || item.type)}</b><button data-object-lock title="${item.locked ? '解锁图形' : '锁定图形'}" aria-pressed="${Boolean(item.locked)}"><svg><use href="#i-lock"/></svg></button></label>`).join('')}
     ${chartAlerts.map(alert => `<div class="alert-tree-row" data-alert-id="${escaped(alert.id)}"><input type="checkbox" aria-label="启用提醒" ${alert.enabled === false ? '' : 'checked'}><button data-alert-edit title="编辑提醒">${escaped(alert.name)}</button><small>${({daily:'日',weekly:'周',monthly:'月'})[alert.timeframe] || escaped(alert.timeframe)} · ${(alert.events || []).length}次</small><button data-alert-delete title="删除提醒">×</button></div>`).join('')}`;
   tree.querySelectorAll('[data-alert-id]').forEach(row => {
@@ -3379,6 +3401,11 @@ function updateObjectTree() {
       savePrototypeState(); renderWorkspace();
     });
     if (label.dataset.layer === 'ema') label.addEventListener('dblclick', () => window.openEmaSettings?.());
+  });
+  tree.querySelectorAll('[data-technical-study]').forEach(label=>{
+    label.querySelector('input').addEventListener('change',event=>
+      setTechnicalStudy(label.dataset.technicalStudy,{enabled:event.target.checked}));
+    label.addEventListener('dblclick',()=>openTechnicalStudySettings(label.dataset.technicalStudy));
   });
   tree.querySelectorAll('[data-object-id]').forEach(label => {
     label.querySelector('[data-object-lock]').addEventListener('click', event => {
@@ -3753,13 +3780,16 @@ document.querySelector('#openAlert').addEventListener('click', () => openWorkspa
 document.querySelector('#openObject').addEventListener('click', openObjectSettings);
 function refreshRemoveMenu() {
   const options=document.querySelectorAll('#removeModal .remove-option');
-  const count=userObjects.length,indicators=indicatorSettings.ema?1:0;
+  const count=userObjects.length;
+  const indicators=Number(Boolean(indicatorSettings.ema))+Number(Boolean(indicatorSettings.volume))+
+    Number(Boolean(indicatorSettings.auto_vwap?.enabled))+(indicatorSettings.extra_emas?.length || 0)+
+    (globalThis.AplusTechnicalStudies?.enabledCount(indicatorSettings) ?? 0);
   options[0].textContent=`移除${count}个绘图`;
   options[1].textContent=`移除${indicators}个指标`;
   options[2].textContent=`移除${count}个绘图和${indicators}个指标`;
   options[0].disabled=userObjects.length===0;
-  options[1].disabled=!indicatorSettings.ema;
-  options[2].disabled=userObjects.length===0&&!indicatorSettings.ema;
+  options[1].disabled=!indicators;
+  options[2].disabled=userObjects.length===0&&!indicators;
   document.querySelector('#removeLockedDrawings').checked=Boolean(indicatorSettings.remove_locked);
 }
 function positionRemoveMenu() {
@@ -3965,6 +3995,7 @@ function removeChartObjects(scope) {
   if(scope!=='indicators')userObjects=userObjects.filter(object=>!indicatorSettings.remove_locked&&
     (object.locked||indicatorSettings.lock_drawings));
   if(scope!=='drawings'){
+    indicatorSettings.technical_studies=null;
     indicatorSettings.ema=false;indicatorSettings.volume=false;
     indicatorSettings.auto_vwap=null;
     if (indicatorSettings.extra_emas?.length) {

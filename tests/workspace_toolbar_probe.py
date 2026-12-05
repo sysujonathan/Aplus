@@ -114,6 +114,65 @@ def child(session):
                         window.evaluate_js(
                             f"canvas.dispatchEvent(new KeyboardEvent('keydown',{{key:{key},bubbles:true,cancelable:true}}));"
                         )
+                    elif operation=='technical-studies':
+                        result=window.evaluate_js("""(() => {
+                          const originalVolume=indicatorSettings.volume;
+                          try {
+                            for (const [name,key,value] of [
+                              ['RSI 相对强弱','length','9'],['MACD','fast','10'],
+                              ['ATR 平均真实波幅','method','wma'],['随机指标 %K / %D','smooth','2']
+                            ]) {
+                              document.querySelector('[title="技术指标"]').click();
+                              const button=[...document.querySelectorAll('#chartControlBody button')]
+                                .find(item=>item.textContent===name);
+                              if (!button) return 'indicator menu: '+name;
+                              button.click();
+                              const form=document.querySelector('#chartControlBody form');
+                              form.elements.namedItem(key).value=value;
+                              form.requestSubmit();
+                            }
+                            indicatorSettings.volume=true;
+                            renderWorkspace();
+                            let view=canvas._view;
+                            if (view.technicalPanes?.map(pane=>pane.id).join(',')!=='rsi,macd,atr,stochastic'
+                                || view.technicalPanes.at(-1).bottom!==view.volumePane.top) return 'pane stack';
+                            const rsi=view.technicalPanes[0], index=view.end-1, x=view.xGlobal(index), y=rsi.top+4;
+                            updateCrosshair({x,y,index,value:view.priceAtY(y)});
+                            if (document.querySelector('#crossPrice').textContent!==aplusTechnicalPanes.primary(rsi,index)
+                                || aplusTechnicalPanes.primary(rsi,index)==='—') return 'study crosshair';
+                            if (document.querySelector('.object-tree').querySelectorAll('[data-technical-study]').length!==4)
+                              return 'study object tree';
+                            const rect=canvas.getBoundingClientRect();
+                            canvas.dispatchEvent(new MouseEvent('contextmenu',{clientX:rect.left+x,clientY:rect.top+y,
+                              button:2,bubbles:true,cancelable:true}));
+                            const menu=[...document.querySelectorAll('#plotContextMenu.show button')];
+                            const remove=menu.find(button=>button.textContent==='移除指标');
+                            if (!remove || menu.some(button=>button.textContent.includes('价格提醒'))) return 'study context menu';
+                            remove.click();
+                            if (canvas._view.technicalPanes.length!==3) return 'remove';
+                            document.querySelector('#undoAction').click();
+                            if (canvas._view.technicalPanes.length!==4) return 'undo';
+                            if (!switchProductionTimeframe('weekly',false) || canvas._view.technicalPanes.length!==4 ||
+                                !switchProductionTimeframe('daily',false)) return 'timeframe';
+                            enterReplay(35);
+                            view=canvas._view;
+                            if (!replayActive || replayIndex!==35 ||
+                                !view.technicalPanes.every(pane=>pane.plots.every(plot=>plot.values.length===36)))
+                              return 'replay prefix';
+                            if (cleanSnapshotCanvas().width!==canvas.width) return 'snapshot';
+                            return true;
+                          } catch (error) {
+                            return String(error)+' '+error.stack;
+                          } finally {
+                            if (replayActive) leaveReplay(false);
+                            indicatorSettings.volume=originalVolume;
+                            renderWorkspace();
+                            savePrototypeState();
+                          }
+                        })()""")
+                        assert result is True,result
+                    elif operation=='clear-technical-studies':
+                        window.evaluate_js("indicatorSettings.technical_studies=null;renderWorkspace();savePrototypeState();")
                     elif operation=='toggle-grid':
                         assert window.evaluate_js("""(() => {
                           const dialog=document.querySelector('#workspaceChartSettings[open]');
@@ -181,6 +240,7 @@ def run(folder):
     from gui.chart_panel import ChartGrid
     from gui.chart_items import ChartItem
     from gui.chart_embed import atomic_json,read_notification
+    from gui.chart_bridge import workspace_boot
     from gui.workspace_toolbar import FAVORITES
     from workbench.store import Store
     from workbench import process_entry
@@ -248,6 +308,16 @@ def run(folder):
             grid.controls.chart_types['line'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='line','line icon command')
             if count==1:
+                identity=ask(host,'technical-studies')['identity']
+                pane_key=host.workspace['layout']+':'+host.workspace['pane']
+                def study_settings_saved():
+                    saved=(store.chart_document(identity)['settings'].get('pane_states',{})
+                           .get(pane_key,{}).get('indicators',{}).get('technical_studies') or {})
+                    return saved.get('rsi',{}).get('length')==9 and saved.get('atr',{}).get('method')=='wma'
+                wait(study_settings_saved,'technical indicator parameters saved to chart pane')
+                reopened=workspace_boot(store,{**contexts[0],'workspace':host.workspace,'embedded':True})
+                assert reopened['state']['indicators']['technical_studies']['rsi']['length']==9
+                ask(host,'clear-technical-studies')
                 ask(host,'relative-price-axis')
                 button=grid.controls.chart_type_more
                 menu=button.nametowidget(button.cget('menu'))

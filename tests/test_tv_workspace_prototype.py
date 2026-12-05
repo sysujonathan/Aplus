@@ -38,6 +38,17 @@ def test_production_tool_geometry_and_blind_rendering_in_javascript():
     assert run_node('chart_tools_regression.cjs')['ok']
 
 
+def test_technical_study_formula_replay_and_materialized_panes(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
+    html = page.read_text(encoding='utf-8')
+    for script in ('chart-technical-studies.js', 'technical-study-panes.js'):
+        assert html.count(f'src="{script}?build=') == 1
+        assert (target / script).read_bytes() == (PROTOTYPE / script).read_bytes()
+    assert run_node('chart_technical_studies.cjs')['ok']
+
+
 def test_volume_profile_estimation_and_replay_in_javascript(tmp_path):
     from gui.chart_shell import _materialize_page
 

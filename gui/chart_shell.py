@@ -134,6 +134,8 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
                  "drawing-settings.js", "drawing-quickbar.js",
                  "prototype-interactions.js", "production-controls.js", "chart-palette.js", "workspace-controls.js"):
         shutil.copyfile(ASSETS / name, target / name)
+    for name in ("chart-technical-studies.js", "technical-study-panes.js"):
+        shutil.copyfile(ASSETS / name, target / name)
     chart_script = (target / "prototype.js").read_text(encoding="utf-8")
     chart_script = chart_script.replace("const bars = [", "const demoBars = [", 1)
     chart_script = chart_script.replace(

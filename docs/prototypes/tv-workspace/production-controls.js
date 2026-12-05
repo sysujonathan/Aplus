@@ -260,7 +260,73 @@ document.querySelector('[title="技术指标"]').addEventListener('click', () =>
     savePrototypeState();
     renderWorkspace();
   }},
+  ...Object.entries(AplusTechnicalStudies.definitions).map(([kind,study])=>({
+    label:(indicatorSettings.technical_studies?.[kind]?.enabled ? '✓ ' : '')+study.label,
+    action:()=>openTechnicalStudySettings(kind)
+  })),
 ]));
+
+function setTechnicalStudy(kind,changes) {
+  const studies=indicatorSettings.technical_studies || {};
+  rememberObjects();
+  indicatorSettings.technical_studies={...studies,[kind]:AplusTechnicalStudies.normalize(kind,{...studies[kind],...changes})};
+  savePrototypeState();
+  updateObjectTree();
+  renderWorkspace();
+}
+
+function openTechnicalStudySettings(kind) {
+  const definition=AplusTechnicalStudies.definitions[kind];
+  const previous=indicatorSettings.technical_studies?.[kind];
+  const values=AplusTechnicalStudies.normalize(kind,previous || {enabled:true});
+  const body=document.querySelector('#chartControlBody');
+  document.querySelector('#chartControlTitle').textContent=definition.label;
+  const form=document.createElement('form');
+  for (const [key,title,fallback,choices] of [['enabled','显示指标',true],...definition.fields]) {
+    const label=document.createElement('label');
+    label.className='chart-style-setting';
+    label.textContent=title;
+    const select=choices && !Array.isArray(choices);
+    const control=document.createElement(select ? 'select' : 'input');
+    control.name=key;
+    if (select) {
+      for (const [value,name] of Object.entries(choices)) control.add(new Option(name,value));
+      control.value=values[key];
+    } else if (key==='enabled') {
+      control.type='checkbox';
+      control.checked=values.enabled;
+    } else {
+      control.type=typeof fallback==='number' ? 'number' : 'color';
+      if (choices) {
+        [control.min,control.max]=choices;
+        control.required=true;
+      }
+      control.value=values[key];
+    }
+    label.append(control);
+    form.append(label);
+  }
+  const apply=document.createElement('button');
+  apply.type='submit';
+  apply.className='primary';
+  apply.textContent='应用';
+  form.append(apply);
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    const options=Object.fromEntries([...form.elements].filter(control=>control.name).map(control=>[
+      control.name,control.type==='checkbox' ? control.checked :
+        control.type==='number' ? control.valueAsNumber : control.value
+    ]));
+    if (options.fast>=options.slow) {showToast('快线周期须小于慢线周期');return;}
+    if (options.lower>=options.upper) {showToast('下轨须小于上轨');return;}
+    closeWorkspaceModal();
+    setTechnicalStudy(kind,options);
+  });
+  body.replaceChildren(form);
+  openWorkspaceModal('chartControlModal');
+}
+
 function syncExtraEmaLegend(index) {
   const host = document.querySelector('#extraEmaLegend');
   host.hidden = indicatorSettings.indicators_visible === false || !extraEmaSeries.length;
