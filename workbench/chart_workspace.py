@@ -9,6 +9,8 @@ import uuid
 
 import pandas as pd
 
+from .chart_technical_studies import technical_alert_study, technical_alert_values, valid_study_threshold
+
 TOOLS = [('fib', '斐波那契'), ('long', '多头测算'), ('ray', '水平射线'),
          ('horizontal', '水平线'), ('vertical', '垂直线'),
          ('trend', '趋势线'), ('short', '空头测算'), ('rectangle', '矩形'),
@@ -98,8 +100,15 @@ def validate_document(value):
                 'enter_channel', 'exit_channel', 'inside_channel', 'outside_channel',
                 'rise', 'fall', 'rise_pct', 'fall_pct'):
             raise ValueError('提醒条件无效')
-        if alert['target'] not in ('price', 'ema') or alert['frequency'] not in ('once', 'bar_close'):
+        if alert['target'] not in ('price', 'ema', 'technical') or alert['frequency'] not in ('once', 'bar_close'):
             raise ValueError('提醒口径无效')
+        if alert['target'] == 'technical':
+            alert['study'] = technical_alert_study(alert.get('study'))
+            if (alert['condition'] not in LINE_ALERT_CONDITIONS
+                    or not valid_study_threshold(alert['study']['kind'], float(alert['value']))):
+                raise ValueError('指标提醒条件或阈值无效')
+        elif 'study' in alert:
+            raise ValueError('指标参数仅适用于指标提醒')
         geometry = alert.get('drawing_geometry')
         if 'drawing_id' in alert or geometry is not None:
             if (not isinstance(alert.get('drawing_id'), str) or not alert['drawing_id']
@@ -117,7 +126,7 @@ def validate_document(value):
                 raise ValueError('斐波那契提醒的档位无效')
         elif 'drawing_levels' in alert:
             raise ValueError('只有斐波那契提醒可绑定档位')
-        if not math.isfinite(float(alert['value'])) or float(alert['value']) <= 0:
+        if alert['target'] != 'technical' and (not math.isfinite(float(alert['value'])) or float(alert['value']) <= 0):
             raise ValueError('提醒价格无效')
         if alert['condition'] in CHANNEL_ALERT_CONDITIONS and not geometry:
             try:
@@ -235,7 +244,7 @@ def session_counts(frame):
 def create_alert(*, name, code, source, adjustment, timeframe, target, condition,
                  value, frame, ema_length=20, frequency='bar_close', expires=None,
                  active_after=None, upper=None, lower=None, bars=1, drawing_id=None,
-                 drawing_geometry=None, drawing_levels=None):
+                 drawing_geometry=None, drawing_levels=None, study=None):
     """Create a forward-only alert. Existing history is seeded, never backfilled."""
     if frame is None or frame.empty:
         raise ValueError('创建提醒前需要真实行情')
@@ -251,6 +260,8 @@ def create_alert(*, name, code, source, adjustment, timeframe, target, condition
         alert['drawing_geometry'] = drawing_geometry
     if drawing_levels is not None:
         alert['drawing_levels'] = drawing_levels
+    if study is not None:
+        alert['study'] = technical_alert_study(study)
     if condition in CHANNEL_ALERT_CONDITIONS and drawing_geometry is None:
         alert.update(upper=upper, lower=lower)
     if condition in ('rise', 'fall', 'rise_pct', 'fall_pct'):
@@ -702,8 +713,12 @@ def evaluate_alert(alert, frame, *, now, replay=False):
         updated['status'] = '已跳过创建前收盘行情 ' + stamp
         return updated, None
     close = closed.close.astype(float)
-    ema = close.ewm(span=int(alert['ema_length']), adjust=False).mean()
-    series = ema if alert['target'] == 'ema' else close
+    if alert['target'] == 'ema':
+        series = close.ewm(span=int(alert['ema_length']), adjust=False).mean()
+    elif alert['target'] == 'technical':
+        series = technical_alert_values(closed, alert['study'])
+    else:
+        series = close
     condition = alert['condition']
     geometry = alert.get('drawing_geometry')
     previous_bounds = current_bounds = (float(alert['value']), float(alert['value']))
@@ -741,11 +756,15 @@ def evaluate_alert(alert, frame, *, now, replay=False):
                'rise_pct': percent >= amount, 'fall_pct': -percent >= amount}[condition]
     else:
         if alert['target'] == 'ema':
-            previous = float(close.iloc[-2] - ema.iloc[-2])
-            current = float(close.iloc[-1] - ema.iloc[-1])
+            previous = float(close.iloc[-2] - series.iloc[-2])
+            current = float(close.iloc[-1] - series.iloc[-1])
         else:
-            previous = float(close.iloc[-2] - (previous_bounds or current_bounds)[0])
-            current = float(close.iloc[-1] - current_bounds[0])
+            previous = float(series.iloc[-2] - (previous_bounds or current_bounds)[0])
+            current = float(series.iloc[-1] - current_bounds[0])
+        if alert['target'] == 'technical' and (not math.isfinite(current)
+                or (condition.startswith('cross') and not math.isfinite(previous))):
+            updated['status'] = '等待足够的已收盘指标样本'
+            return updated, None
         hit = {'above': current > 0, 'below': current < 0,
                'cross_up': previous <= 0 < current,
                'cross_down': previous >= 0 > current,
@@ -755,6 +774,8 @@ def evaluate_alert(alert, frame, *, now, replay=False):
         return updated, None
     event = dict(time=str(now), bar=stamp, price=float(close.iloc[-1]), alert=alert['id'],
                  text=alert['name'], timeframe=alert['timeframe'])
+    if alert['target'] == 'technical':
+        event['study_value'] = float(series.iloc[-1])
     updated['events'] = [*alert.get('events', []), event][-100:]
     updated['status'] = '已触发 ' + stamp
     if alert['frequency'] == 'once':

@@ -529,10 +529,77 @@ function syncIndicatorLegend() {
 syncIndicatorLegend();
 renderWorkspace();
 let editingAlertDrawingId = null;
+let editingStudyAlert = null;
+const studyAlertPlots = {
+  rsi:{value:'RSI'},macd:{main:'MACD 主线',signal:'信号线',histogram:'柱值'},
+  atr:{value:'ATR'},stochastic:{k:'%K',d:'%D'}
+};
+const studyAlertThreshold = {rsi:70,macd:0,atr:1,stochastic:80};
+const studyAlertConditions = ['cross','cross_up','cross_down','above','below'];
+const supportedStudyAlertUnits = ['m1','m5','m15','m30','m60','daily','weekly','monthly'];
+const studyAlertUnit = settings => settings.timeframe==='chart' ? activeTimeframeUnit : settings.timeframe;
+
+function studyAlertKinds() {
+  if (!chartBoot.production || chartBoot.externalMarket || replayActive || !window.pywebview?.api?.create_study_alert)
+    return [];
+  return Object.keys(studyAlertPlots).filter(kind=>{
+    const config=indicatorSettings.technical_studies?.[kind];
+    if (!config?.enabled) return false;
+    const unit=studyAlertUnit(AplusTechnicalStudies.normalize(kind,config));
+    return supportedStudyAlertUnits.includes(unit) && Boolean(chartBoot.series?.[unit]?.length);
+  });
+}
+
+function selectedStudyAlert() {
+  if (editingStudyAlert) return editingStudyAlert.study;
+  const kind=document.querySelector('#alertStudyKind').value;
+  if (!studyAlertKinds().includes(kind)) return null;
+  return {kind,plot:document.querySelector('#alertStudyPlot').value,
+    settings:AplusTechnicalStudies.normalize(kind,indicatorSettings.technical_studies[kind])};
+}
+
+function syncStudyAlertFields(resetThreshold = false) {
+  const technical=document.querySelector('#alertTarget').value==='technical';
+  const linked=Boolean(editingAlertDrawingId);
+  const kindControl=document.querySelector('#alertStudyKind');
+  const plot=document.querySelector('#alertStudyPlot');
+  const info=document.querySelector('#alertStudySettings');
+  const timeframe=document.querySelector('#alertTimeframe');
+  const studyFields=document.querySelector('#alertStudyFields');
+  if (!technical && !studyFields.hidden && resetThreshold && !editingAlertId)
+    document.querySelector('#alertPrice').value=chartPrice(bars.at(-1)?.close);
+  studyFields.hidden=!technical;
+  info.hidden=!technical;
+  timeframe.disabled=linked || technical;
+  if (!linked) {
+    const condition=document.querySelector('#alertCondition');
+    for(const option of condition.options) option.disabled=technical && !studyAlertConditions.includes(option.value);
+    if (technical && condition.selectedOptions[0]?.disabled) condition.value='cross';
+  }
+  if (!technical) return;
+  const kind=kindControl.value;
+  const oldPlot=editingStudyAlert?.study.plot || plot.value;
+  const options=studyAlertPlots[kind] || {};
+  plot.replaceChildren(...Object.entries(options).map(([value,label])=>new Option(label,value)));
+  plot.value=Object.hasOwn(options,oldPlot) ? oldPlot : Object.keys(options)[0] || '';
+  plot.disabled=kindControl.disabled=Boolean(editingStudyAlert);
+  const study=selectedStudyAlert();
+  if (!study) {info.textContent='当前图表没有可用于本机提醒的指标周期';return;}
+  timeframe.value=editingStudyAlert?.timeframe || storedAlertPeriod(studyAlertUnit(study.settings));
+  const fields=AplusTechnicalStudies.fields(kind).filter(([key])=>Object.hasOwn(study.settings,key)
+    && !['timeframe','waitClose','color','signalColor','lower','upper'].includes(key));
+  const inputs=fields.map(([key,label,,choices])=>label+' '+(choices?.[study.settings[key]] && !Array.isArray(choices)
+    ? choices[study.settings[key]] : study.settings[key])).join(' · ');
+  info.textContent=(editingStudyAlert ? '已保存参数' : '创建时固定参数')+' · '+inputs;
+  if(resetThreshold && !editingStudyAlert) document.querySelector('#alertPrice').value=studyAlertThreshold[kind];
+}
+
 document.querySelector('#alertTarget').addEventListener('change', event => {
   document.querySelector('#alertEmaLength').disabled = event.target.value !== 'ema';
+  syncStudyAlertFields(true);
   syncAlertConditionFields();
 });
+document.querySelector('#alertStudyKind').addEventListener('change',()=>syncStudyAlertFields(true));
 document.querySelector('#alertTarget').dispatchEvent(new Event('change'));
 
 function renderFibAlertLevels(object, selected) {
@@ -575,8 +642,18 @@ const alertRangeLabels = [
   ['enter_channel','进入'], ['exit_channel','离开'],
   ['inside_channel','内部'], ['outside_channel','外部'],
 ];
-window.openAlertEditor = (id, drawingId = null) => {
+window.openAlertEditor = (id, drawingId = null, studyKind = null) => {
   const alert = id ? chartAlerts.find(item => item.id === id) : null;
+  editingStudyAlert=alert?.target==='technical' ? alert : null;
+  const target=document.querySelector('#alertTarget');
+  const technicalOption=target.querySelector('[value="technical"]');
+  const kinds=editingStudyAlert ? [editingStudyAlert.study.kind] : (alert || drawingId ? [] : studyAlertKinds());
+  technicalOption.hidden=technicalOption.disabled=!kinds.length;
+  const studySelect=document.querySelector('#alertStudyKind');
+  studySelect.replaceChildren(...kinds.map(kind=>new Option(AplusTechnicalStudies.definitions[kind].label,kind)));
+  studySelect.value=kinds.includes(studyKind) ? studyKind : kinds[0] || '';
+  if (!alert) target.value=kinds.includes(studyKind) ? 'technical' :
+    (drawingId || target.value==='technical' ? 'price' : target.value);
   editingAlertId = alert?.id || null;
   editingAlertDrawingId = alert?.drawing_id || drawingId;
   const linked = Boolean(editingAlertDrawingId);
@@ -602,14 +679,17 @@ window.openAlertEditor = (id, drawingId = null) => {
   }
   else {
     document.querySelector('#alertTimeframe').value = storedAlertPeriod(activeTimeframeUnit);
-    if (linked) {
+    if (target.value==='technical') {
+      document.querySelector('#alertName').value =
+        `${chartBoot.displaySymbol || chartBoot.symbol} ${AplusTechnicalStudies.definitions[studySelect.value].label} 收盘提醒`;
+    } else if (linked) {
       document.querySelector('#alertCondition').value = channelDrawing ? 'enter_channel' : 'cross';
       document.querySelector('#alertName').value = `${chartBoot.displaySymbol || chartBoot.symbol} ${drawingName}提醒`;
     }
   }
   document.querySelector('#alertTimeframe [value="4h"]').hidden = alert?.timeframe !== '4h';
   document.querySelector('#alertTimeframe').disabled = linked;
-  document.querySelector('#alertTarget').disabled = linked;
+  target.disabled = linked || Boolean(editingStudyAlert);
   const lineConditions = ['cross','cross_up','cross_down','above','below'];
   const rangeConditions = alertRangeLabels.map(([value]) => value);
   const drawingConditions = fibDrawing ? [...lineConditions, ...rangeConditions]
@@ -646,7 +726,8 @@ function renderAlertStatus(alert, object) {
   if(alert.cursor)line(`已检查至：${alert.cursor}`);
   const events=alert.events||[];line(`触发记录（${events.length}）`);
   if(!events.length)line('尚无触发记录');
-  [...events].reverse().forEach(event=>line(`${event.bar} · ${chartPrice(event.price)} · ${event.text||alert.name}`));
+  [...events].reverse().forEach(event=>line(`${event.bar} · ${Number.isFinite(event.study_value)
+    ? '指标值 '+Number(event.study_value.toPrecision(6)) : chartPrice(event.price)} · ${event.text||alert.name}`));
 }
 document.querySelector('#openAlert').addEventListener('click', () => window.openAlertEditor(null));
 window.writeAlertChange = async (method, id, changes) => {

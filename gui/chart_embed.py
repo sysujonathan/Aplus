@@ -195,6 +195,14 @@ class ChartSessionBridge:
             return self.current.create_drawing_alert(
                 drawing_id, timeframe, condition, name, frequency, expires, drawing_levels=drawing_levels)
 
+    def create_study_alert(self, study, timeframe, condition, value, name, frequency, expires,
+                           session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is None:
+                raise ValueError('尚未选择真实行情')
+            return self.current.create_study_alert(study, timeframe, condition, value, name, frequency, expires)
+
     def preview_drawing_price_basis(self, drawing_id, unit, session_token=None):
         with self._lock:
             self._check_token(session_token)

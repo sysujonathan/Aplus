@@ -248,7 +248,9 @@
       <header><b>创建提醒</b><button class="close-modal"><svg><use href="#i-close"/></svg></button></header>
       <div class="modal-body">
         <label>标的<div class="select-row"><span class="badge sz">深</span><b>升达林业 · 002259</b><span>⌄</span></div></label>
-        <label>条件<select id="alertTarget"><option value="price">价格</option><option value="ema">收盘价与 EMA（独立收盘价计算）</option></select></label>
+        <label>条件<select id="alertTarget"><option value="price">价格</option><option value="ema">收盘价与 EMA（独立收盘价计算）</option><option value="technical" hidden>副图指标</option></select></label>
+        <div class="field-row" id="alertStudyFields" hidden><label>指标<select id="alertStudyKind"></select></label><label>曲线<select id="alertStudyPlot"></select></label></div>
+        <small id="alertStudySettings" hidden></small>
         <div class="field-row"><label>触发方式<select id="alertCondition"><option value="cross">穿越</option><option value="cross_up">向上穿越</option><option value="cross_down">向下穿越</option><option value="above">高于</option><option value="below">低于</option><option value="enter_channel">进入通道</option><option value="exit_channel">离开通道</option><option value="inside_channel">通道内部</option><option value="outside_channel">通道外部</option><option value="rise">上涨</option><option value="fall">下跌</option><option value="rise_pct">上涨%</option><option value="fall_pct">下跌%</option></select></label><label id="alertValueField"><span id="alertValueTitle">价格</span><input id="alertPrice" type="number" step="any" value="5.20"></label></div>
         <div class="field-row" id="alertChannelFields" hidden><label>上轨<input id="alertUpper" type="number" step="any" value="5.30"></label><label>下轨<input id="alertLower" type="number" step="any" value="5.10"></label></div>
         <div class="field-row" id="alertMovementFields" hidden><label>回看 K 线<input id="alertBars" type="number" min="1" max="500" step="1" value="1"></label><span class="field-unit">根已收盘 K 线</span></div>

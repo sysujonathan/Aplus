@@ -14,7 +14,9 @@
 3. 进入历史回放，将截止日期推进几根 K 线。核对副图数值与图中已暴露的行情一致，未来 K 线不参与当前回放的计算或刻度。数据不足时显示空值。RSI 的平均涨幅和平均跌幅同时为零时显示 50。
 4. 保持主图为日线，为 RSI 选择周线并勾选「等待高周期收盘」。十字线只在周线收盘位置有该周的读数，节假日休市周以交易日历确定收盘位置。取消勾选后，历史柱沿用此前已确认的数值。实时有数据源提供的未收盘周线时，末柱可显示该值。回放沿用截止时点以前的已确认值。选择低周期时，每根图表 K 线显示所属区间内末个已收盘的指标值。
 5. 从「指标 → 指标模板」保存组合，修改任一指标设置，再应用模板。核对四个副图、计算周期、收盘确认、参数和线色。应用早期只含均线或成交量的模板时，副图随模板恢复为关闭。
+6. 右键任一副图选择「添加指标提醒」。确认系统填入该指标的计算周期，可为 MACD 选择主线、信号线或柱值，为随机指标选择 %K 或 %D。设置高于、低于或穿越阈值，并选择仅触发一次或逐根收盘判断。MACD 阈值允许零及负数。
+7. 创建提醒后修改图上参数或切换模板。重新编辑提醒时应显示创建时的参数，允许修改阈值、条件和频率。回放、未收盘数据和创建前行情均不触发。使用本机已核对的行情，提醒记录显示实际触发的指标值，同一根 K 线只记录一次。
 
-指标使用图表已有的行情周期。尚未载入的周期显示状态提示。模板保存到本机，可在其他图格应用。RSI 背离、专用技术提醒和 TradingView 的预设指标组合仍待覆盖。
+指标使用图表已有的行情周期。尚未载入的周期显示状态提示。模板保存到本机，可在其他图格应用。指标提醒沿用 A 股已有的本机收盘行情源。RSI 背离、行情形成期间的提醒、外部推送和 TradingView 的预设指标组合仍待覆盖。
 
 对标参考 [多周期指标](https://www.tradingview.com/support/solutions/43000591555-leveraging-multi-timeframe-analysis/)、[指标模板](https://www.tradingview.com/support/solutions/43000543048-what-are-indicator-templates/)、[RSI](https://www.tradingview.com/support/solutions/43000502338-relative-strength-index-rsi/)、[MACD](https://www.tradingview.com/support/solutions/43000502344-moving-average-convergence-divergence-macd-indicator/)、[ATR](https://www.tradingview.com/support/solutions/43000501823-average-true-range-atr/) 和 [随机指标](https://www.tradingview.com/support/solutions/43000502332-stochastic-stoch/)。

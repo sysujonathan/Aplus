@@ -2702,8 +2702,11 @@ function openPlotMenu(event) {
   const point = eventPoint(event);
   const studyPane=globalThis.aplusTechnicalPanes?.at(view,point.y);
   if (studyPane) {
-    showPlotMenu(event,[['指标设置',()=>openTechnicalStudySettings(studyPane.id)],
-      ['移除指标',()=>setTechnicalStudy(studyPane.id,{enabled:false})]]);
+    const choices=[['指标设置',()=>openTechnicalStudySettings(studyPane.id)],
+      ['移除指标',()=>setTechnicalStudy(studyPane.id,{enabled:false})]];
+    if (typeof studyAlertKinds==='function' && studyAlertKinds().includes(studyPane.id))
+      choices.splice(1,0,['添加指标提醒',()=>window.openAlertEditor(null,null,studyPane.id)]);
+    showPlotMenu(event,choices);
     return;
   }
   if (point.x > view.width - view.right && point.y >= view.top && point.y <= view.top + view.plotHeight) {
@@ -3873,18 +3876,25 @@ function syncAlertConditionFields() {
   const kind=['enter_channel','exit_channel','inside_channel','outside_channel'].includes(condition)?'channel':
     ['rise','fall','rise_pct','fall_pct'].includes(condition)?'movement':'level';
   const linked=typeof editingAlertDrawingId!=='undefined'&&Boolean(editingAlertDrawingId);
+  const target=document.querySelector('#alertTarget').value;
   document.querySelector('#alertChannelFields').hidden=linked||kind!=='channel';
   document.querySelector('#alertMovementFields').hidden=kind!=='movement';
   document.querySelector('#alertValueField').hidden=linked||kind==='channel';
-  document.querySelector('#alertValueTitle').textContent=condition.endsWith('_pct')?'幅度（%）':kind==='movement'?'幅度':'价格';
-  document.querySelector('#alertPrice').disabled=linked ||
+  document.querySelector('#alertValueTitle').textContent=target==='technical' ? '指标阈值'
+    : condition.endsWith('_pct')?'幅度（%）':kind==='movement'?'幅度':'价格';
+  const input=document.querySelector('#alertPrice');
+  input.step=target==='technical' ? 'any' : chartBoot.priceStep || 'any';
+  input.disabled=linked ||
     (kind==='level'&&document.querySelector('#alertTarget').value==='ema');
   const fibFields = document.querySelector('#alertFibFields');
   if (fibFields && !fibFields.hidden) fibFields.lastElementChild.hidden = kind !== 'channel';
 }
 document.querySelector('#alertCondition').addEventListener('change',syncAlertConditionFields);
 document.querySelector('#createAlert').addEventListener('click', async () => {
-  const value = Number(document.querySelector('#alertPrice').value);
+  const threshold=document.querySelector('#alertPrice').value;
+  const value = Number(threshold);
+  const target=document.querySelector('#alertTarget').value;
+  const technical=target==='technical';
   const name = document.querySelector('#alertName').value.trim();
   const condition=document.querySelector('#alertCondition').value;
   const kind=['enter_channel','exit_channel','inside_channel','outside_channel'].includes(condition)?'channel':
@@ -3903,9 +3913,15 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
     }
     drawingLevels = values.map(Number);
   }
-  if (!drawingId&&kind!=='channel'&&(!Number.isFinite(value)||value<=0)) { showToast('请输入有效提醒数值'); return; }
+  if (!drawingId&&kind!=='channel'&&(!Number.isFinite(value)||!threshold||(value<=0&&!technical))) {
+    showToast('请输入有效提醒数值'); return;
+  }
   if (!drawingId&&kind==='channel'&&(!Number.isFinite(upper)||!Number.isFinite(lower)||lower<=0||upper<=lower)) { showToast('上轨必须高于下轨，且都大于零'); return; }
   if (kind==='movement'&&(!Number.isInteger(lookback)||lookback<1||lookback>500)) { showToast('回看K线数量必须为 1～500'); return; }
+  const study=technical ? selectedStudyAlert() : null;
+  if (technical && (!study || replayActive)) {showToast('请在行情图选择已加载的指标周期');return;}
+  if (technical && ((['rsi','stochastic'].includes(study.kind) && (value<0||value>100)) ||
+      (study.kind==='atr' && value<0))) {showToast('指标阈值超出有效范围');return;}
   try {
     if (typeof editingAlertId !== 'undefined' && editingAlertId) {
       const patch = {
@@ -3925,6 +3941,12 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
       const timeframe = document.querySelector('#alertTimeframe')?.value || storedAlertPeriod(activeTimeframeUnit);
       const pending = bridgeSaveChain.then(() => {
         if (bridgeSaveFailed) throw new Error('请先保存当前图表修改');
+        if (technical) {
+          if (!window.pywebview.api.create_study_alert) throw new Error('当前图表不可创建指标提醒');
+          return window.pywebview.api.create_study_alert(study,timeframe,condition,value,name,
+            document.querySelector('#alertFrequency').value,document.querySelector('#alertExpires').value || null,
+            chartBoot.sessionToken ?? null);
+        }
         if (drawingId) {
           const args = [drawingId, timeframe, condition, name,
             document.querySelector('#alertFrequency').value,

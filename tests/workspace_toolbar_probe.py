@@ -199,6 +199,51 @@ def child(session):
                             assert time.monotonic()<deadline,'indicator template save timed out'
                             time.sleep(.05)
                         assert template is True,template
+                    elif operation=='study-alert':
+                        window.evaluate_js("""window.studyAlertResult=null;
+                          (async () => {
+                            const view=canvas._view;
+                            const pane=view.technicalPanes.find(item=>item.id==='macd');
+                            const rect=canvas.getBoundingClientRect();
+                            canvas.dispatchEvent(new MouseEvent('contextmenu',{
+                              clientX:rect.left+view.xGlobal(view.end-1),clientY:rect.top+pane.top+5,
+                              button:2,bubbles:true,cancelable:true
+                            }));
+                            const item=[...document.querySelectorAll('#plotContextMenu button')]
+                              .find(button=>button.textContent==='添加指标提醒');
+                            if (!item) return 'no study alert action';
+                            item.click();
+                            const target=document.querySelector('#alertTarget');
+                            const plot=document.querySelector('#alertStudyPlot');
+                            const price=document.querySelector('#alertPrice');
+                            if (target.value!=='technical' || document.querySelector('#alertStudyKind').value!=='macd'
+                                || document.querySelector('#alertTimeframe').value!=='daily' || price.value!=='0')
+                              return 'study defaults';
+                            plot.value='histogram';
+                            price.value='-.1';
+                            document.querySelector('#createAlert').click();
+                            await bridgeSaveChain;
+                            const alert=chartAlerts.find(item=>item.target==='technical');
+                            if (!alert || alert.study.plot!=='histogram' || alert.value!==-.1 ||
+                                alert.study.settings.fast!==10 || alert.events.length) return 'study alert save';
+                            setTechnicalStudy('macd',{fast:8});
+                            window.openAlertEditor(alert.id);
+                            if (!plot.disabled || !document.querySelector('#alertTimeframe').disabled ||
+                                !document.querySelector('#alertStudySettings').textContent.includes('快线周期 10'))
+                              return 'snapshot edit form';
+                            price.value='0';
+                            document.querySelector('#createAlert').click();
+                            await bridgeSaveChain;
+                            const edited=chartAlerts.find(item=>item.id===alert.id);
+                            if (edited.value!==0 || edited.study.settings.fast!==10) return 'edit mutated snapshot';
+                            await window.writeAlertChange('delete_alert',alert.id);
+                            return true;
+                          })().then(value=>window.studyAlertResult=value,error=>window.studyAlertResult=String(error));""")
+                        deadline=time.monotonic()+20
+                        while (study_alert := window.evaluate_js('window.studyAlertResult')) is None:
+                            assert time.monotonic()<deadline,'study alert edit timed out'
+                            time.sleep(.05)
+                        assert study_alert is True,study_alert
                     elif operation=='clear-technical-studies':
                         window.evaluate_js("indicatorSettings.technical_studies=null;renderWorkspace();savePrototypeState();")
                     elif operation=='toggle-grid':
@@ -271,6 +316,7 @@ def run(folder):
     from gui.chart_bridge import workspace_boot
     from gui.workspace_toolbar import FAVORITES
     from workbench.store import Store
+    from workbench.market import save_dataset
     from workbench import process_entry
     folder=Path(folder).resolve();folder.mkdir(parents=True,exist_ok=True)
     store=Store(folder/'runtime')
@@ -314,6 +360,8 @@ def run(folder):
                     low=[min(o,c)-.06 for o,c in zip(opening,close)],volume=1000))
                 context=dict(frame=frame,code=code,name=f'合成图格 {index+1}',timeframe='daily',
                     context_kind='watch',record=dict(source='tickflow',adjustment='前复权'))
+                if count==1:
+                    save_dataset(store,code,frame,'tickflow','前复权')
                 contexts.append(context);items.append(ChartItem(code,f'合成图格 {index+1}',None,'tickflow','watch'))
                 slot._code=code;slot._workspace_context=context
                 slot._title_var.set(f'{code} 合成图格 {index+1} · 历史日K')
@@ -345,6 +393,7 @@ def run(folder):
                 wait(study_settings_saved,'technical indicator parameters saved to chart pane')
                 reopened=workspace_boot(store,{**contexts[0],'workspace':host.workspace,'embedded':True})
                 assert reopened['state']['indicators']['technical_studies']['rsi']['timeframe']=='weekly'
+                ask(host,'study-alert')
                 ask(host,'clear-technical-studies')
                 ask(host,'relative-price-axis')
                 button=grid.controls.chart_type_more

@@ -93,4 +93,20 @@ const coarse = [
 const lowerAtr=normalize('atr',{timeframe:'m1',length:1});
 assert.deepEqual(values(project('atr',coarse,lowerAtr,{unit:'m5',series:{m1:closes},now:market.now}),'ATR'),[5,6,null]);
 
-console.log(JSON.stringify({ok:true}));
+const parityRows=rows([10,11,10,12,12,9,10,13,11,10,10,13]).map((row,i)=>({
+  ...row,open:row.close+(i%2 ? .35 : -.2),high:row.high+i*.15
+}));
+const parity = [
+  ['rsi','value','RSI',{length:3,source:'hlc3'}],
+  ['macd','main','MACD',{fast:2,slow:4,signal:3}],
+  ['macd','signal','信号',{fast:2,slow:4,signal:3,signalMethod:'sma'}],
+  ['macd','histogram','柱',{fast:2,slow:4,signal:3,method:'sma'}],
+  ...['rma','ema','sma','wma'].map(method=>['atr','value','ATR',{length:3,method}]),
+  ['stochastic','k','%K',{length:4,smooth:2,signal:2}],
+  ['stochastic','d','%D',{length:4,smooth:2,signal:2}],
+].map(([kind,plot,label,options])=>({
+  study:{kind,plot,settings:normalize(kind,options)},
+  values:values(study(kind,parityRows,options),label)
+}));
+
+console.log(JSON.stringify({ok:true,parityRows,parity}));
