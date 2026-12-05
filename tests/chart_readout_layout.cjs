@@ -98,6 +98,12 @@ vm.runInContext("drawAxisPriceTags(ctx,view,'03:17:31')",context);
 assert.equal(tags.find(tag=>tag.text==='17.40').subtitle,'03:17:31');
 assert.equal(tags.find(tag=>tag.text==='17.32').subtitle,'');
 assert.ok(tags[1].y-tags[0].y>=36,'two-line price tag reserves room beneath it');
+tags = [];
+context.view.axisPrice = value => ((value-17.4)/17.4*100).toFixed(2)+'%';
+vm.runInContext("drawAxisPriceTags(ctx,view,'03:17:31')",context);
+assert.equal(tags.find(tag=>tag.text==='0.00%').subtitle,'03:17:31');
+assert.equal(element('#closeValue').textContent,'17.40','the OHLC readout still uses raw prices');
+delete context.view.axisPrice;
 
 context.chartBoot.priceStep = 0.001;
 context.activeTimeframeUnit = 'm5';

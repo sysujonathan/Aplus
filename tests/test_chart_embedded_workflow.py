@@ -356,7 +356,8 @@ def test_invalid_alert_mutations_do_not_write(tmp_path, changes):
 
 
 @pytest.mark.parametrize('changed_asset', [
-    'chart-indicators.js', 'drawing-quickbar.js', 'prototype.css'])
+    'chart-indicators.js', 'drawing-quickbar.js', 'prototype.css', 'chart-range.js',
+    'chart-volume-profile.js'])
 def test_slot_asset_urls_change_with_content_but_not_symbol(tmp_path, monkeypatch, changed_asset):
     """A reused WebView must not load a mixture of old and current scripts."""
     import re
@@ -371,7 +372,8 @@ def test_slot_asset_urls_change_with_content_but_not_symbol(tmp_path, monkeypatc
         'prototype.css', 'historical-bars-v2.js', 'prototype.js',
         'chart-coordinates.js', 'chart-indicators.js', 'chart-position.js',
         'drawing-settings.js', 'drawing-quickbar.js', 'prototype-interactions.js',
-        'production-controls.js', 'chart-palette.js', 'workspace-controls.js',
+        'production-controls.js', 'chart-palette.js', 'workspace-controls.js', 'chart-range.js',
+        'chart-volume-profile.js',
     }
 
     def asset_urls(page):

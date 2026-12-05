@@ -84,6 +84,19 @@ class WorkspaceControls:
         self.chart_types={}
         for glyph,kind,label in [('candle','candles','蜡烛图'),('chartLine','line','折线图'),('chartArea','area','面积图')]:
             self.chart_types[kind]=self._top_button(glyph,label,lambda k=kind:self.command('chartType',k))
+        self.chart_type_more = self._menu_button(self.left_actions,
+            image=control_icon(self.grid, 'chevron-down', 12, TEXT))
+        ToolTip(self.chart_type_more,text='更多图表类型',delay=650)
+        self._top_actions.append(self.chart_type_more)
+        self._extra_chart_type = tk.StringVar(master=self.top)
+        more_types = self._menu(self.chart_type_more)
+        for kind,label in [('ohlcBars','OHLC 棒形图'),('hlcBars','HLC 棒形图'),('stepLine','阶梯线'),
+                           ('heikinAshi','平均K线'),('hollowCandles','空心蜡烛'),('highLow','高低价图'),
+                           ('markedLine','带标记折线'),('hlcArea','HLC 面积图'),('baseline','基准线图'),
+                           ('columns','价格柱状图'),('volumeCandles','成交量蜡烛')]:
+            more_types.add_radiobutton(label=label,variable=self._extra_chart_type,
+                value=kind,command=lambda k=kind:self.command('chartType',k))
+        self.chart_type_more.configure(menu=more_types)
         self._separator()
         self._top_button('indicators','指标',lambda:self.command('action','indicators'))
         self._separator()
@@ -430,6 +443,9 @@ class WorkspaceControls:
             self.symbol.configure(text=symbol,background='#252525')
             for kind,button in self.chart_types.items():
                 button.configure(background='#33363B' if ready and chart_type==kind else APP_BG)
+            extra = ready and chart_type not in self.chart_types
+            self._extra_chart_type.set(chart_type if extra else '')
+            self.chart_type_more.configure(background='#33363B' if extra else APP_BG)
         slot=self.grid._slots[index] if 0<=index<len(self.grid._slots) else None
         title=slot._title_var.get() if slot else ''
         date=state.get('asof') or ''

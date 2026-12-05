@@ -56,9 +56,14 @@ const crosshairValue={crosshair:{date:frame[0].date,price:11,
   identity:context.chartBoot.identity,basis:'不复权'}};
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:crosshairValue}),true);
 assert.equal(element('#crossPrice').textContent,'11');
-context.canvas._view.axisPrice=price=>((price/10-1)*100).toFixed(2)+'%';
-assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:crosshairValue}),true);
-assert.equal(element('#crossPrice').textContent,'10.00%');
+for (const [axisPrice, expected] of [
+  [price=>((price/10-1)*100).toFixed(2)+'%','10.00%'],
+  [price=>(price/10*100).toFixed(2),'110.00'],
+]) {
+  context.canvas._view.axisPrice=axisPrice;
+  assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:crosshairValue}),true);
+  assert.equal(element('#crossPrice').textContent,expected);
+}
 context.activeTimeframeUnit='m5';
 const picker=element('#selectedObject').children[0];
 picker.value='pane';picker.listeners.change();

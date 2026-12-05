@@ -9,7 +9,7 @@ import threading
 
 import pandas as pd
 
-from workbench.chart_workspace import (create_alert, drawing_alert_level, identity,
+from workbench.chart_workspace import (create_alert, drawing_alert_target, identity,
                                        refresh_document_drawing_alerts, validate_document)
 from workbench.workspace_layouts import DEFAULT_PERIOD_FAVORITES, load_period_favorites, save_period_favorite
 
@@ -58,12 +58,16 @@ def _bars(frame):
     missing = [key for key in required if key not in frame]
     if missing:
         raise ValueError("图表行情缺少字段：" + "、".join(missing))
+    columns = (*required, "volume_partial") if "volume_partial" in frame else required
     rows = []
-    for row in frame.loc[:, required].itertuples(index=False):
-        rows.append({
+    for row in frame.loc[:, columns].itertuples(index=False):
+        candle = {
             "date": str(row.date), "open": float(row.open), "high": float(row.high),
             "low": float(row.low), "close": float(row.close), "volume": float(row.volume),
-        })
+        }
+        if getattr(row, "volume_partial", False):
+            candle["volumePartial"] = True
+        rows.append(candle)
     if not rows:
         raise ValueError("图表没有可显示的真实行情")
     return rows
@@ -84,10 +88,16 @@ def _alert_expiry(value):
 def _resample(frame, rule):
     value = frame.loc[:, ("date", "open", "high", "low", "close", "volume")].copy()
     value.index = pd.to_datetime(value.pop("date"))
-    output = value.resample(rule).agg(
+    value["volume"] = value["volume"].where(value["volume"].ge(0) & value["volume"].lt(float("inf")))
+    grouped = value.resample(rule)
+    output = grouped.agg(
         open=("open", "first"), high=("high", "max"), low=("low", "min"),
-        close=("close", "last"), volume=("volume", "sum"),
-    ).dropna().reset_index()
+        close=("close", "last"),
+    )
+    output["volume"] = grouped.volume.sum(min_count=1)
+    known = grouped.volume.count()
+    output["volume_partial"] = known.gt(0) & known.lt(grouped.size())
+    output = output.dropna(subset=["open", "high", "low", "close"]).reset_index()
     output["date"] = output["date"].dt.strftime("%Y-%m-%d")
     return output
 
@@ -181,8 +191,10 @@ def drawing_to_frontend(obj, dates, timeframe="daily"):
         value["a"] = _front_point(points[0], dates, timeframe)
         if len(points) > 1:
             value["b"] = _front_point(points[1], dates, timeframe)
-        if kind == "channel":
+        if kind == "channel" or (kind == "fib" and len(points) == 3):
             value["c"] = _front_point(points[2], dates, timeframe)
+            if kind == "fib":
+                value["fibExtension"] = True
     if kind == "fib" and "fibLevels" not in value:
         colors = value.get("color", "#4caf50")
         value["fibLevels"] = [
@@ -224,7 +236,11 @@ def drawing_from_frontend(value, rows):
         offset = max(.000001, abs(b[1] - a[1]) * .34)
         third = _store_point(value["c"], rows) if value.get("c") else [a[0], a[1] + offset]
         points = [a, b, third]
-    elif kind in ("ray", "horizontal", "vertical", "up", "down", "text"):
+    elif kind == "fib" and value.get("fibExtension") is True:
+        if not value.get("c"):
+            raise ValueError("趋势型斐波那契扩展需要第三个锚点")
+        points = [a, b, _store_point(value["c"], rows)]
+    elif kind in ("ray", "horizontal", "vertical", "up", "down", "text", "anchoredVwap", "anchoredVolumeProfile"):
         points = [a]
     else:
         points = [a, b]
@@ -354,6 +370,7 @@ def workspace_boot(store, context):
         "symbol": str(context["code"]), "displaySymbol": str(context["code"]).split(".")[-1],
         "name": str(context.get("name") or context["code"]), "source": source,
         "adjustment": adjustment, "timeframe": timeframe, "series": series,
+        "basisDataset": record.get('id') if timeframe == 'daily' and adjustment == '前复权' else None,
         "displayTimeframe": str(context.get('display_timeframe') or timeframe),
         "startTimeframe": start_timeframe, "live": live,
         "snapshotHistory": snapshot_history,
@@ -536,7 +553,7 @@ class ChartBridge:
 
     def create_price_alert(self, value, condition="cross_up", name="", target="price",
                            timeframe=None, ema_length=20, frequency='bar_close', expires=None,
-                           upper=None, lower=None, bars=1, *, drawing_id=None):
+                           upper=None, lower=None, bars=1, *, drawing_id=None, drawing_levels=None):
         timeframe = str(timeframe or self.boot["timeframe"])
         minute = (timeframe in ('1m', '5m', '15m', '30m', '1h')
                   and not self.boot.get('externalMarket')
@@ -561,34 +578,69 @@ class ChartBridge:
         alert = None
         def append(document):
             nonlocal alert
-            threshold = value
+            threshold, geometry = value, None
             if drawing_id:
                 drawings = [drawing for drawing in document['drawings']
                             if drawing_visible(drawing, self.boot.get('workspace'))]
-                threshold = drawing_alert_level(drawings, drawing_id, adjustment,
-                                                default_adjustment=self.boot['adjustment'])
+                threshold, geometry = drawing_alert_target(
+                    drawings, drawing_id, adjustment, default_adjustment=self.boot['adjustment'],
+                    condition=condition, slots=drawing_levels)
+                settings = document['settings']
+                workspace = self.boot.get('workspace')
+                if workspace:
+                    pane_key = workspace['layout'] + ':' + workspace['pane']
+                    view = settings.get('pane_states', {}).get(pane_key, {})
+                else:
+                    view = settings.get('web_state', {})
+                if (geometry and geometry['kind'] in ('trend', 'channel')
+                        and view.get('indicators', {}).get('price_scale') == 'log'):
+                    raise ValueError('趋势线和通道提醒按线性价格计算，请切换至线性价格轴后创建')
             alert = create_alert(
                 name=name, code=self.boot["symbol"], source=source, adjustment=adjustment,
                 timeframe=timeframe, target=target, condition=condition, value=float(threshold), frame=frame,
                 active_after=moment, ema_length=int(ema_length), frequency=frequency,
                 expires=_alert_expiry(expires), upper=upper, lower=lower, bars=bars,
+                drawing_id=drawing_id, drawing_geometry=geometry, drawing_levels=drawing_levels,
             )
-            if drawing_id:
-                alert['drawing_id'] = drawing_id
             document['alerts'].append(alert)
         result = self._commit(append)
         return {**result, "alert": _native(alert)}
 
-    def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires, session_token=None):
+    def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires,
+                             session_token=None, drawing_levels=None):
         if not isinstance(drawing_id, str) or not drawing_id:
-            raise ValueError('请选择需要跟随的水平绘图')
+            raise ValueError('请选择需要跟随的绘图')
         return self.create_price_alert(None, condition, name, timeframe=timeframe,
-                                       frequency=frequency, expires=expires, drawing_id=drawing_id)
+                                       frequency=frequency, expires=expires, drawing_id=drawing_id,
+                                       drawing_levels=drawing_levels)
+
+    def preview_drawing_price_basis(self, drawing_id, unit, session_token=None):
+        from workbench.drawing_price_basis import copy_to_price_basis
+        from workbench.workspace_layouts import drawing_visible
+
+        if self.boot.get('externalMarket') or unit not in (
+                'm1', 'm5', 'm15', 'm30', 'm60', 'daily', 'weekly', 'monthly'):
+            raise ValueError('该图表暂不支持复权换算')
+        values = self.store.chart_document(self.identity)['drawings']
+        drawing = next((obj for obj in values if obj['id'] == drawing_id
+                        and drawing_visible(obj, self.boot.get('workspace'))), None)
+        if drawing is None:
+            raise ValueError('未找到已保存的绘图')
+        intraday = unit.startswith('m') and unit != 'monthly'
+        if intraday and (self.boot.get('live') or {}).get('adjustment') != '不复权':
+            raise ValueError('当前分钟图没有已确认的不复权行情')
+        target = '不复权' if intraday else self.boot['adjustment']
+        rows = self.boot['series'].get(unit) or self.boot['bars']
+        copied = copy_to_price_basis(self.store, drawing, code=self.boot['symbol'],
+            source=self.boot['source'], target=target, adjusted_snapshot=self.boot.get('basisDataset'),
+            created_at=rows[-1]['date'])
+        return drawing_to_frontend(copied, [pd.Timestamp(row['date']) for row in rows], unit)
 
     def update_alert(self, alert_id, changes):
         """Edit without replaying historical closes or losing monitor writes."""
         allowed = {'name', 'condition', 'target', 'value', 'ema_length',
-                   'frequency', 'expires', 'enabled', 'timeframe', 'upper', 'lower', 'bars'}
+                   'frequency', 'expires', 'enabled', 'timeframe', 'upper', 'lower', 'bars',
+                   'drawing_levels'}
         if not isinstance(changes, dict) or set(changes) - allowed:
             raise ValueError('提醒设置包含未知字段')
         patch = deepcopy(changes)
@@ -602,7 +654,7 @@ class ChartBridge:
             if current is None:
                 raise ValueError('提醒已不存在，请重新打开对象树')
             semantic = {'condition', 'target', 'value', 'ema_length', 'timeframe',
-                        'upper', 'lower', 'bars'}
+                        'upper', 'lower', 'bars', 'drawing_levels'}
             reseed = any(key in patch and patch[key] != current.get(key) for key in semantic)
             reseed |= patch.get('enabled') is True and not current.get('enabled', True)
             candidate = {**current, **patch}
@@ -610,9 +662,15 @@ class ChartBridge:
                 if any(candidate[key] != current[key] for key in ('timeframe','target','value')):
                     raise ValueError('请移动绘图调整触发价，或在其他周期创建新提醒')
                 if reseed:
-                    candidate['value'] = drawing_alert_level(
+                    threshold, geometry = drawing_alert_target(
                         document['drawings'], current['drawing_id'], current['adjustment'],
-                        default_adjustment=self.boot['adjustment'])
+                        default_adjustment=self.boot['adjustment'], condition=candidate['condition'],
+                        slots=candidate.get('drawing_levels'))
+                    if (geometry or {}).get('kind') != (current.get('drawing_geometry') or {}).get('kind'):
+                        raise ValueError('关联绘图类型已变更，请重新创建提醒')
+                    candidate['value'] = threshold
+                    if geometry is not None:
+                        candidate['drawing_geometry'] = geometry
             if 'timeframe' in patch and patch['timeframe'] != current['timeframe']:
                 if patch['timeframe'] in ('1m', '5m', '15m', '30m', '1h'):
                     candidate.update(source='腾讯分钟行情', adjustment='不复权')
@@ -621,7 +679,7 @@ class ChartBridge:
             channel = candidate['condition'] in (
                 'enter_channel', 'exit_channel', 'inside_channel', 'outside_channel')
             movement = candidate['condition'] in ('rise', 'fall', 'rise_pct', 'fall_pct')
-            if not channel:
+            if not channel or candidate.get('drawing_geometry'):
                 candidate.pop('upper', None)
                 candidate.pop('lower', None)
             if not movement:
@@ -640,7 +698,9 @@ class ChartBridge:
                     ema_length=int(candidate['ema_length']), frequency=candidate['frequency'],
                     expires=candidate.get('expires'), active_after=moment,
                     upper=candidate.get('upper'), lower=candidate.get('lower'),
-                    bars=candidate.get('bars', 1))
+                    bars=candidate.get('bars', 1), drawing_id=candidate.get('drawing_id'),
+                    drawing_geometry=candidate.get('drawing_geometry'),
+                    drawing_levels=candidate.get('drawing_levels'))
                 for key in ('cursor', 'active_after'):
                     candidate[key] = seeded[key]
             current.clear()

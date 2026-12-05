@@ -333,10 +333,7 @@
       if (activeTimeframeUnit===value) return true;
       return switchProductionTimeframe(value);
     }
-    if (kind==='chartType') {
-      if (!['candles','line','area'].includes(value)) return false;
-      setChartType(value);return true;
-    }
+    if (kind==='chartType') return setChartType(value);
     if (kind==='defaultScope') { if (!['pane','layout','global'].includes(value)) return false; workspace.defaultScope=value; return true; }
     if (kind==='action') {
       if (value==='snapshotSave') {
@@ -350,16 +347,16 @@
         if (document.querySelector('#workspaceChartSettings')) return false;
         const dialog=document.createElement('dialog');dialog.style.cssText='background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:20px';
         dialog.id='workspaceChartSettings';
-        dialog.innerHTML='<h3>活动图设置</h3><p><label><input type="checkbox" data-grid="horizontal_grid"> 横向网格线</label></p><p><label><input type="checkbox" data-grid="vertical_grid"> 纵向网格线</label></p><button data-close>关闭</button>';
-        dialog.querySelectorAll('[data-grid]').forEach(input=>{
-          const key=input.dataset.grid;
-          input.checked=indicatorSettings[key]!==false;
-          input.onchange=()=>{
-            rememberObjects();
-            indicatorSettings[key]=input.checked;
-            savePrototypeState();
-            renderWorkspace();
-          };
+        dialog.innerHTML=`<h3>活动图设置</h3>
+          <p><label><input type="checkbox" data-grid="horizontal_grid"> 横向网格线</label></p>
+          <p><label><input type="checkbox" data-grid="vertical_grid"> 纵向网格线</label></p>
+          <p><label><input type="checkbox" data-display="inverted_scale"> 反转价格轴</label></p>
+          <p><label><input type="checkbox" data-display="session_breaks"> 盘中交易日分隔线</label></p>
+          <button data-close>关闭</button>`;
+        dialog.querySelectorAll('[data-grid], [data-display]').forEach(input=>{
+          const key=input.dataset.grid || input.dataset.display;
+          input.checked=indicatorSettings[key] ?? Boolean(input.dataset.grid);
+          input.onchange=()=>setChartDisplayOption(key,input.checked);
         });
         dialog.querySelector('[data-close]').onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();return true;
       }
@@ -429,6 +426,7 @@
       locked:Boolean(indicatorSettings.lock_drawings),hidden,
       removeLocked:Boolean(indicatorSettings.remove_locked),
       drawingCount:userObjects.length,indicatorCount:Number(Boolean(indicatorSettings.ema))+
+        Number(Boolean(indicatorSettings.auto_vwap?.enabled))+
         Number(Boolean(indicatorSettings.volume))+(indicatorSettings.extra_emas?.length||0),
       available:Object.keys(chartBoot.series||{}),
       comparisonSymbols:[...comparisons.keys()],

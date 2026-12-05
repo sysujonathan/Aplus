@@ -59,8 +59,11 @@ function drawMtrEvidence(ctx, view, data, replayDate) {
     return index<0 ? null : {x:view.xGlobal(index),y:view.y(p.value)};
   };
   const inView=p=>p && p.x>=left && p.x<=right && p.y>=top && p.y<=bottom;
-  const obstacles=(view.rows||[]).map((row,i)=>({left:view.xGlobal(view.begin+i)-view.candleWidth/2-2,
-    right:view.xGlobal(view.begin+i)+view.candleWidth/2+2,top:view.y(row.high)-2,bottom:view.y(row.low)+2}));
+  const obstacles=(view.rows||[]).map((row,i)=>{
+    const high=view.y(row.high),low=view.y(row.low),x=view.xGlobal(view.begin+i);
+    return {left:x-view.candleWidth/2-2,right:x+view.candleWidth/2+2,
+      top:Math.min(high,low)-2,bottom:Math.max(high,low)+2};
+  });
   ctx.save();ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();
   for (const item of data.items||[]) {
     ctx.save();ctx.strokeStyle=item.color;ctx.fillStyle=item.color;ctx.lineWidth=item.selected?1.5:Number(item.width||1);
@@ -217,8 +220,38 @@ window.openEmaSettings = () => {
   syncEmaSmoothingInputs();
   openWorkspaceModal('emaModal');
 };
+const autoVwapFields = {anchor:'autoVwapAnchor',length:'autoVwapLength',source:'autoVwapSource',
+  offset:'autoVwapOffset',bandMode:'autoVwapBandMode',color:'autoVwapColor',width:'autoVwapWidth'};
+const autoVwapBandFields = [...document.querySelectorAll('[data-auto-vwap-band]')];
+const syncAutoVwapFields = () => {
+  document.getElementById('autoVwapLength').disabled =
+    !['highestHigh','lowestLow','highestVolume'].includes(document.getElementById('autoVwapAnchor').value);
+};
+function openAutoVwapSettings() {
+  const options = autoVwapOptions(indicatorSettings.auto_vwap);
+  document.getElementById('autoVwapEnabled').checked = options.enabled;
+  for (const [key,id] of Object.entries(autoVwapFields)) document.getElementById(id).value = options[key];
+  autoVwapBandFields.forEach((field,index)=>{field.value = options.bands[index];});
+  syncAutoVwapFields();
+  openWorkspaceModal('autoVwapModal');
+}
+document.getElementById('autoVwapAnchor').addEventListener('change',syncAutoVwapFields);
+document.getElementById('saveAutoVwap').addEventListener('click',()=>{
+  const modal = document.getElementById('autoVwapModal');
+  for (const field of modal.querySelectorAll('input[type="number"]:not([disabled])')) {
+    if (!field.value || !field.reportValidity()) {showToast('请输入范围内的数值');return;}
+  }
+  const values = Object.fromEntries(Object.entries(autoVwapFields).map(([key,id])=>[key,document.getElementById(id).value]));
+  values.bands = autoVwapBandFields.map(field=>Number(field.value));
+  values.enabled = document.getElementById('autoVwapEnabled').checked;
+  rememberObjects();
+  indicatorSettings.auto_vwap = autoVwapOptions(values);
+  closeWorkspaceModal();
+  savePrototypeState();updateObjectTree();renderWorkspace();
+});
 document.querySelector('[title="技术指标"]').addEventListener('click', () => chartControlMenu('指标', [
   {label:'EMA 设置', action:window.openEmaSettings},
+  {label:'自动锚定 VWAP', action:openAutoVwapSettings},
   {label:'均线叠加', action:openExtraEmaSettings},
   {label:'指标模板', action:openIndicatorTemplates, disabled:!window.pywebview?.api?.read_indicator_templates},
   {label:indicatorSettings.volume ? '隐藏成交量' : '显示成交量', action:() => {
@@ -433,12 +466,59 @@ document.querySelector('#alertTarget').addEventListener('change', event => {
 });
 document.querySelector('#alertTarget').dispatchEvent(new Event('change'));
 
+function renderFibAlertLevels(object, selected) {
+  let fields = document.querySelector('#alertFibFields');
+  if (!fields && !object) return;
+  if (!fields) {
+    fields = document.createElement('div');
+    fields.id = 'alertFibFields';
+    fields.className = 'field-row';
+    document.querySelector('#alertChannelFields').after(fields);
+  }
+  fields.replaceChildren();
+  fields.hidden = !object;
+  if (!object) return;
+  const levels = object.type === 'fib' ? ensureFibSettings(object).fibLevels : [];
+  const options = levels.map((level, index) => ({level, index, price: fibLevelPrice(object, level)}))
+    .filter(({level, price}) => level.enabled && Number.isFinite(price) && price > 0);
+  ['斐波那契档位', '区域另一档'].forEach((title, position) => {
+    const label = document.createElement('label');
+    const select = document.createElement('select');
+    label.textContent = title;
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = options.length ? '选择档位' : '请在绘图设置中启用档位';
+    select.append(placeholder);
+    for (const {level, index, price} of options) {
+      const option = document.createElement('option');
+      option.value = String(index);
+      option.textContent = `${level.value} · ${chartPrice(price)}`;
+      select.append(option);
+    }
+    const slot = selected[position];
+    select.value = options.some(option => option.index === slot) ? String(slot) : '';
+    label.append(select);
+    fields.append(label);
+  });
+}
+
+const alertRangeLabels = [
+  ['enter_channel','进入'], ['exit_channel','离开'],
+  ['inside_channel','内部'], ['outside_channel','外部'],
+];
 window.openAlertEditor = (id, drawingId = null) => {
   const alert = id ? chartAlerts.find(item => item.id === id) : null;
   editingAlertId = alert?.id || null;
   editingAlertDrawingId = alert?.drawing_id || drawingId;
   const linked = Boolean(editingAlertDrawingId);
-  document.querySelector('#alertModal header b').textContent = linked ? '跟随水平绘图的收盘提醒'
+  const object = userObjects.find(object => object.id === editingAlertDrawingId);
+  const drawingKind = alert?.drawing_geometry?.kind || object?.type;
+  const channelDrawing = drawingKind === 'channel' || drawingKind === 'rectangle';
+  const fibDrawing = drawingKind === 'fib';
+  const drawingName = (object?.fibExtension || alert?.drawing_geometry?.fibExtension) ? '斐波那契趋势扩展'
+    : ({channel:'平行通道',trend:'趋势线',ray:'水平射线',
+    rectangle:'矩形',fib:'斐波那契回撤',anchoredVwap:'锚定 VWAP'})[drawingKind] || '水平线';
+  document.querySelector('#alertModal header b').textContent = linked ? `${drawingName}收盘提醒`
     : alert ? '编辑提醒' : '创建提醒';
   document.querySelector('#createAlert').textContent = alert ? '保存' : '创建';
   const fields = {alertName:'name', alertPrice:'value', alertCondition:'condition',
@@ -453,28 +533,47 @@ window.openAlertEditor = (id, drawingId = null) => {
   }
   else {
     document.querySelector('#alertTimeframe').value = storedAlertPeriod(activeTimeframeUnit);
+    if (linked) {
+      document.querySelector('#alertCondition').value = channelDrawing ? 'enter_channel' : 'cross';
+      document.querySelector('#alertName').value = `${chartBoot.displaySymbol || chartBoot.symbol} ${drawingName}提醒`;
+    }
   }
   document.querySelector('#alertTimeframe [value="4h"]').hidden = alert?.timeframe !== '4h';
   document.querySelector('#alertTimeframe').disabled = linked;
   document.querySelector('#alertTarget').disabled = linked;
+  const lineConditions = ['cross','cross_up','cross_down','above','below'];
+  const rangeConditions = alertRangeLabels.map(([value]) => value);
+  const drawingConditions = fibDrawing ? [...lineConditions, ...rangeConditions]
+    : channelDrawing ? rangeConditions : lineConditions;
+  const rangeName = fibDrawing ? '档位区域' : drawingKind === 'rectangle' ? '矩形' : '通道';
+  for (const [value, label] of alertRangeLabels) {
+    document.querySelector(`#alertCondition [value="${value}"]`).textContent =
+      ['enter_channel','exit_channel'].includes(value) ? label + rangeName : rangeName + label;
+  }
   document.querySelectorAll('#alertCondition option').forEach(option => {
-    option.disabled = linked && !['cross','cross_up','cross_down'].includes(option.value);
+    option.disabled = linked && !drawingConditions.includes(option.value);
   });
+  renderFibAlertLevels(fibDrawing ? object || {} : null, alert?.drawing_levels || []);
   const expires = alert?.expires ? new Date(alert.expires) : null;
   document.querySelector('#alertExpires').value = expires ?
     new Date(expires.getTime() + 8 * 3600000).toISOString().slice(0, 16) : '';
   document.querySelector('#alertTarget').dispatchEvent(new Event('change'));
   syncAlertConditionFields();
-  renderAlertStatus(alert);
+  renderAlertStatus(alert, object);
   openWorkspaceModal('alertModal');
 };
-function renderAlertStatus(alert) {
+function renderAlertStatus(alert, object) {
   let host=document.querySelector('#alertStatus');
   if(!host){host=document.createElement('section');host.id='alertStatus';host.className='alert-status';
     document.querySelector('#alertModal .modal-body').append(host);}
-  host.replaceChildren();if(!alert)return;
+  host.replaceChildren();
   const line=text=>{const p=document.createElement('p');p.textContent=text;host.append(p);};
+  if (object?.type === 'fib' && !['right','both'].includes(object.fibExtend)) {
+    line('只检查划定时间内的 K 线。要监测右锚点之后的收盘价，请在绘图设置中向右延伸。');
+  }
+  if (!alert) return;
   line(`${alert.enabled===false?'已暂停':'已启用'} · ${alert.status||'等待创建后的新收盘K线'}`);
+  if (['trend','channel'].includes(alert.drawing_geometry?.kind)) line('关联绘图按线性价格计算');
   if(alert.cursor)line(`已检查至：${alert.cursor}`);
   const events=alert.events||[];line(`触发记录（${events.length}）`);
   if(!events.length)line('尚无触发记录');
@@ -560,9 +659,68 @@ function chartControlMenu(title, choices) {
   }
   openWorkspaceModal('chartControlModal');
 }
+const chartTypeLabels = {
+  candles:'蜡烛图', hollowCandles:'空心蜡烛', heikinAshi:'平均K线', volumeCandles:'成交量蜡烛',
+  ohlcBars:'OHLC 棒形图', hlcBars:'HLC 棒形图', highLow:'高低价图',
+  line:'折线图', stepLine:'阶梯线', markedLine:'带标记折线',
+  area:'面积图', hlcArea:'HLC 面积图', baseline:'基准线图', columns:'价格柱状图'
+};
+function openChartStyleSettings() {
+  const type = indicatorSettings.chart_type;
+  const fields = {
+    baseline:[['baseline_source','价格来源','source','close'],['baseline_level','基准线高度 (%)','number',50]],
+    columns:[['column_source','价格来源','source','close'],['column_previous_close','按前一收盘价着色','checkbox',true]],
+    volumeCandles:[['volume_candle_previous_close','按前一收盘价着色','checkbox',false]]
+  }[type];
+  if (!fields) return;
+  document.querySelector('#chartControlTitle').textContent = chartTypeLabels[type];
+  const body = document.querySelector('#chartControlBody');
+  body.replaceChildren();
+  for (const [key,label,kind,defaultValue] of fields) {
+    const wrapper = document.createElement('label');
+    wrapper.className = 'chart-style-setting';
+    wrapper.textContent = label;
+    const control = document.createElement(kind === 'source' ? 'select' : 'input');
+    if (kind === 'source') {
+      const sources = {close:'收盘价',open:'开盘价',high:'最高价',low:'最低价',
+        hl2:'(H+L)/2',hlc3:'(H+L+C)/3',ohlc4:'(O+H+L+C)/4'};
+      for (const [value,name] of Object.entries(sources)) control.add(new Option(name,value));
+    } else {
+      control.type = kind;
+      if (kind === 'number') {
+        control.min = '0';
+        control.max = '100';
+        control.step = '1';
+      }
+    }
+    const old = indicatorSettings[key] ?? defaultValue;
+    if (kind === 'checkbox') control.checked = Boolean(old);
+    else control.value = old;
+    control.addEventListener('change',()=>{
+      const value = kind === 'checkbox' ? control.checked :
+        kind === 'number' ? control.valueAsNumber : control.value;
+      if (!control.checkValidity() || (kind === 'number' && !Number.isFinite(value))) {
+        control.value = indicatorSettings[key] ?? defaultValue;
+        return;
+      }
+      rememberObjects();
+      indicatorSettings[key] = value;
+      savePrototypeState();
+      renderWorkspace();
+    });
+    wrapper.append(control);
+    body.append(wrapper);
+  }
+  openWorkspaceModal('chartControlModal');
+}
 function setChartType(type) {
+  if (!Object.hasOwn(chartTypeLabels,type)) return false;
+  if (type === indicatorSettings.chart_type) return true;
   rememberObjects();indicatorSettings.chart_type=type;savePrototypeState();renderWorkspace();
   syncChartTypeButtons();
+  const row = bars[Math.min(replayIndex,bars.length-1)];
+  if (row) updateReadout(row);
+  return true;
 }
 function syncChartTypeButtons(){
   document.querySelector('[title="折线"]').classList.toggle('active-box',indicatorSettings.chart_type==='line');
@@ -570,11 +728,11 @@ function syncChartTypeButtons(){
 }
 syncChartTypeButtons();
 document.querySelector('[title="折线"]').addEventListener('click',()=>setChartType('line'));
-document.querySelector('[title="K线类型"]').addEventListener('click',()=>chartControlMenu('图表类型',[
-  {label:`${indicatorSettings.chart_type==='candles'?'✓ ':''}蜡烛图`,action:()=>setChartType('candles')},
-  {label:`${indicatorSettings.chart_type==='line'?'✓ ':''}折线图`,action:()=>setChartType('line')},
-  {label:`${indicatorSettings.chart_type==='area'?'✓ ':''}面积图`,action:()=>setChartType('area')}
-]));
+document.querySelector('[title="K线类型"]').addEventListener('click',()=>chartControlMenu('图表类型',
+  Object.entries(chartTypeLabels).map(([type,label])=>({
+    label:indicatorSettings.chart_type===type ? `✓ ${label}` : label,
+    action:()=>setChartType(type)
+  }))));
 window.openChartIconPicker=()=>chartControlMenu('选择图标',[
   ...['★','●','✓','!','?','↑','↓'].map(text=>({label:text,action:()=>{
     startTool('text',document.querySelector('[data-tool="smile"]'));pendingDrawingText=text;
