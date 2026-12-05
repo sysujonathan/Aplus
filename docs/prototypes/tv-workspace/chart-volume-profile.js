@@ -13,30 +13,44 @@
     return label ? Date.parse(`${label[1]}T${label[2]}:00Z`) / 60000 : NaN;
   }
 
-  function verifiedProfileMinutes(rows, finer, minutes, finerMinutes) {
+  function indexProfileMinutes(rows) {
+    if (!rows?.length) return null;
+    const index = new Map(rows.map(row => [minuteStamp(row.date),row]));
+    return index.size === rows.length && !index.has(NaN) ? index : null;
+  }
+
+  function verifiedProfileMinutes(rows, finer, minutes, finerMinutes, auctionTime = null) {
     const count = minutes / finerMinutes;
-    if (!Number.isInteger(count) || count <= 1 || !finer?.length) return null;
-    const byMinute = new Map(finer.map(row => [minuteStamp(row.date), row]));
-    if (byMinute.size !== finer.length || byMinute.has(NaN)) return null;
+    if (!Number.isInteger(count) || count <= 1) return null;
+    const byMinute = finer instanceof Map ? finer : indexProfileMinutes(finer);
+    if (!byMinute) return null;
     const samples = [];
     const equal = (a,b) => Math.abs(a - b) <= 1e-7 * Math.max(1,Math.abs(a),Math.abs(b));
+    const matches = (row,group) => group.every(part=>part && validProfileBar(part)) &&
+      equal(row.open,group[0].open) && equal(row.close,group.at(-1).close) &&
+      equal(row.high,Math.max(...group.map(item=>item.high))) &&
+      equal(row.low,Math.min(...group.map(item=>item.low))) &&
+      equal(row.volume,group.reduce((sum,item)=>sum+item.volume,0));
     let previousEnd = -Infinity;
     for (const row of rows) {
       const end = minuteStamp(row.date);
       if (!Number.isFinite(end) || end - minutes < previousEnd) return null;
       previousEnd = end;
       const group = Array.from({length:count}, (_, i) => byMinute.get(end - (count - 1 - i) * finerMinutes));
-      if (!validProfileBar(row) || group.some(part => !part || !validProfileBar(part))) return null;
-      if (!equal(row.open,group[0].open) || !equal(row.close,group.at(-1).close)
-          || !equal(row.high,Math.max(...group.map(item => item.high)))
-          || !equal(row.low,Math.min(...group.map(item => item.low)))
-          || !equal(row.volume,group.reduce((sum,item) => sum + item.volume, 0))) return null;
+      if (!validProfileBar(row)) return null;
+      if (!matches(row,group)) {
+        // The first cash-market bar may contain the separate 09:30 print.
+        if (auctionTime === null || finerMinutes !== 1 || end%1440 !== auctionTime+minutes) return null;
+        group.unshift(byMinute.get(end-minutes));
+        if (!matches(row,group)) return null;
+      }
       samples.push(...group);
     }
     return samples;
   }
 
-  function estimateVolumeProfile(rows, requestedBins = 24, valueArea = 70) {
+  function estimateVolumeProfile(rows, requestedBins = 24, valueArea = 70,
+      directionOf = row => row.close >= row.open ? 'up' : 'down') {
     if (!rows.length || !rows.every(validProfileBar)) return null;
     let low = Infinity, high = -Infinity, total = 0;
     for (const row of rows) {
@@ -55,7 +69,7 @@
     const indexAt = price => step > 0 ? Math.min(bins-1,Math.max(0,Math.floor((price-low)/step))) : 0;
     for (const row of rows) {
       if (row.volume === 0) continue;
-      const direction = row.close >= row.open ? 'up' : 'down';
+      const direction = directionOf(row);
       if (row.high === row.low) {
         levels[indexAt(row.close)][direction] += row.volume;
       } else {
@@ -87,5 +101,5 @@
     return {levels,total,covered,first,last,peak,poc:(level.low+level.high)/2,val:levels[first].low,vah:levels[last].high};
   }
 
-  root.AplusVolumeProfile = {verifiedProfileMinutes, estimateVolumeProfile};
+  root.AplusVolumeProfile = {minuteStamp,indexProfileMinutes,verifiedProfileMinutes,estimateVolumeProfile};
 })(globalThis);
