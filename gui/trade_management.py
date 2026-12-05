@@ -81,6 +81,7 @@ class TradeManagementFrame(ttk.Frame):
         self._accounts = []
         self._show_fund_values = False
         self._okx_dialog = None
+        self._okx_swap_dialog = None
         self._quote_poller = QuotePoller()
         self._live_quotes = {}
         self._quote_failed = set()
@@ -105,6 +106,8 @@ class TradeManagementFrame(ttk.Frame):
         self.account_var = tk.StringVar()
         self.asof_var = tk.StringVar(value="尚无持仓行情")
         ttk.Button(header, text='OKX 现货', command=self._open_okx, bootstyle='secondary-outline').pack(side=tk.LEFT)
+        ttk.Button(header, text='OKX 永续', command=self._open_okx_swap,
+                   bootstyle='secondary-outline').pack(side=tk.LEFT, padx=(6, 0))
         self.refresh_button = ttk.Button(
             header, text="刷新", width=7, bootstyle="secondary-outline",
             command=self._manual_quote_refresh,
@@ -124,6 +127,14 @@ class TradeManagementFrame(ttk.Frame):
         ttk.Label(header, textvariable=self.asof_var, foreground=MUTED).pack(
             side=tk.RIGHT, padx=(0, 12)
         )
+
+    def _open_okx_swap(self):
+        from .okx_swap_trade import SwapTradeDialog
+        if self._okx_swap_dialog is None or not self._okx_swap_dialog.winfo_exists():
+            self._okx_swap_dialog = SwapTradeDialog(self)
+        else:
+            self._okx_swap_dialog.deiconify()
+            self._okx_swap_dialog.lift()
 
     def _open_okx(self):
         from .okx_trade import OKXTradeDialog
