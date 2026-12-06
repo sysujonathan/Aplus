@@ -63,10 +63,10 @@
     }
   }
   const priceAxisWidth = 62;
-  window.aplusComparisonScales = (rows, width) => {
+  window.aplusComparisonScales = (rows, width, right = 61) => {
     refreshComparisonIdentity();
     if (replayActive) return [];
-    const limit = Math.max(0, Math.floor((width - 212) / priceAxisWidth));
+    const limit = Math.max(0, Math.floor((width - right - 151) / priceAxisWidth));
     const axes = [];
     for (const item of comparisons.values()) {
       if (axes.length >= limit) break;
@@ -127,7 +127,7 @@
     }
   };
   window.aplusSharedComparison = rows => comparisonReturns(rows, 'shared');
-  window.aplusComparisonPane = (rows, top, bottom, axes = [], left = 8, shared = null) => {
+  window.aplusComparisonPane = (rows, top, bottom, axes = [], left = 8, shared = null, formatShared) => {
     refreshComparisonIdentity();
     comparisonLegend.hidden = !comparisons.size || replayActive;
     if (comparisonLegend.hidden) return null;
@@ -145,9 +145,11 @@
       const available = compatibleComparison(item) && item.series[activeTimeframeUnit]?.size;
       const missing = !available ? '当前周期无同口径行情'
         : item.mode === 'shared' ? '共同K线不足' : '需共同K线或更大图格';
+      const relativeLabel = value == null ? null
+        : item.mode === 'shared' && formatShared ? formatShared(value) : `${value.toFixed(2)}%`;
       const label = item.mode === 'price'
         ? `${item.symbol} · ${last ? comparisonPrice(last.price) : missing}`
-        : value == null ? `${item.symbol} · ${missing}` : `${item.symbol} ${value.toFixed(2)}%`;
+        : relativeLabel == null ? `${item.symbol} · ${missing}` : `${item.symbol} ${relativeLabel}`;
       item.label.textContent = `${label}${live?.unavailable ? ' · 待刷新' : ''}`;
       item.label.title = `共同读数截至 ${last?.date || (line ? group.date : '无')}，比较行情末柱 ${live?.asof || '见本地行情'}`;
     }
@@ -261,7 +263,7 @@
       const picker = old?.picker || document.createElement('select');
       picker.setAttribute('aria-label',`${value.symbol} 的比较显示方式`);
       if (!old) {
-        for (const [name,text] of [['percent','副图百分比'],['shared','主图同一百分比轴'],['price','独立价格轴']]) {
+        for (const [name,text] of [['percent','副图百分比'],['shared','主图共用相对轴'],['price','独立价格轴']]) {
           const option = document.createElement('option');
           option.value = name;
           option.textContent = text;
