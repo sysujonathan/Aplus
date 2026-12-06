@@ -132,7 +132,7 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
     for name in ("prototype.css", "historical-bars-v2.js", "prototype.js",
                  "chart-session-profile.js", "session-profile-view.js",
                  "chart-coordinates.js", "chart-indicators.js", "chart-position.js", "chart-range.js", "chart-volume-profile.js",
-                 "drawing-settings.js", "drawing-quickbar.js",
+                 "drawing-settings.js", "drawing-quickbar.js", "chart-price-movement.js", "price-movement-view.js",
                  "prototype-interactions.js", "production-controls.js", "chart-palette.js", "workspace-controls.js"):
         shutil.copyfile(ASSETS / name, target / name)
     chart_script = (target / "prototype.js").read_text(encoding="utf-8")
