@@ -38,6 +38,17 @@ def test_production_tool_geometry_and_blind_rendering_in_javascript():
     assert run_node('chart_tools_regression.cjs')['ok']
 
 
+def test_technical_study_formula_replay_and_materialized_panes(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
+    html = page.read_text(encoding='utf-8')
+    for script in ('chart-technical-studies.js', 'technical-study-panes.js'):
+        assert html.count(f'src="{script}?build=') == 1
+        assert (target / script).read_bytes() == (PROTOTYPE / script).read_bytes()
+    assert run_node('chart_technical_studies.cjs')['ok']
+
+
 def test_volume_profile_estimation_and_replay_in_javascript(tmp_path):
     from gui.chart_shell import _materialize_page
 
@@ -65,6 +76,15 @@ def test_range_measurement_script_is_available_in_materialized_workspace(tmp_pat
     assert 'src="chart-range.js?build=' in page.read_text(encoding='utf-8')
     assert (target / 'chart-range.js').read_bytes() == (PROTOTYPE / 'chart-range.js').read_bytes()
     assert run_node('chart_range_regression.cjs')['ok']
+
+
+def test_data_window_uses_visible_bars_and_loaded_indicator_values(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
+    assert 'src="chart-data-window.js?build=' in page.read_text(encoding='utf-8')
+    assert (target / 'chart-data-window.js').read_bytes() == (PROTOTYPE / 'chart-data-window.js').read_bytes()
+    assert run_node('chart_data_window.cjs')['ok']
 
 
 def test_future_pan_keeps_rendering_and_view_state_in_javascript():

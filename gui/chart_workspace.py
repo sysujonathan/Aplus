@@ -117,17 +117,19 @@ class ChartWorkspaceDialog:
     def __init__(self, parent, store, *, frame, record, code, name='', timeframe='daily',
                  payload=None, metadata=None, strategy=None, strategy_type='',
                  instrument_type=None, holding_levels=(), replay_events=(), title='', display_timeframe=None,
-                 minute_series=None, hour_series=None):
+                 minute_series=None, hour_series=None, minute_source=None):
         self.store, self.code, self.name = store, str(code), str(name or '')
         self.record = dict(record or {})
         self.source = str(self.record.get('source') or 'unknown')
         self.adjustment = str(self.record.get('adjustment') or 'unknown')
+        self.display_feed = self.source, self.adjustment
         self.identity = identity(self.code, self.source, self.adjustment)
         self.base_frame = frame.reset_index(drop=True).copy()
         self.base_frame.date = self.base_frame.date.astype(str)
         self.frame = self.base_frame
         self.base_timeframe = timeframe
         self.timeframe = timeframe if timeframe in dict(TF_LABELS) else 'daily'
+        self.minute_source = minute_source or '腾讯分钟行情'
         self.minute_series = {}
         if minute_series is not None and len(minute_series):
             from workbench.live_minutes import chart_minute_series
@@ -214,7 +216,7 @@ class ChartWorkspaceDialog:
         tk.Label(periods, text=f'{self.code}  {self.name}', bg=CONTROL_BG, fg=TEXT,
                  font=('Microsoft YaHei UI', 11, 'bold'), padx=12).pack(side=tk.LEFT, fill=tk.Y)
 
-        snap = tk.Menubutton(actions, text='快照', compound=tk.LEFT,
+        snap = tk.Menubutton(actions, text='导出', compound=tk.LEFT,
                              image=control_icon(actions, 'camera', 22), bg=CONTROL_BG, fg=TEXT,
                              activebackground=ACCENT, relief=tk.FLAT, padx=10)
         snap.pack(side=tk.RIGHT, fill=tk.Y)
@@ -222,6 +224,8 @@ class ChartWorkspaceDialog:
         snap['menu'] = snap.menu
         snap.menu.add_command(label='保存干净图表 PNG…', command=self.save_snapshot)
         snap.menu.add_command(label='复制图像到剪贴板', command=self.copy_snapshot)
+        snap.menu.add_separator()
+        snap.menu.add_command(label='导出图表数据…', command=self.export_chart_data)
         alarm = tk.Menubutton(actions, text='闹钟', compound=tk.RIGHT,
                               image=control_icon(actions, 'alert', 22), bg=CONTROL_BG, fg=TEXT,
                               activebackground=ACCENT, relief=tk.FLAT, padx=10)
@@ -849,6 +853,7 @@ class ChartWorkspaceDialog:
         live_rows = self.minute_series.get(MINUTE_UNITS.get(timeframe))
         if live_rows:
             self.frame = pd.DataFrame(live_rows)
+            self.display_feed = self.minute_source, '不复权' if self.minute_source == '腾讯分钟行情' else '口径待确认'
         elif timeframe in ('1m', '15m', '30m'):
             messagebox.showinfo('周期不可用', '当前图表没有该周期的真实分钟行情。', parent=self.top)
             return
@@ -866,6 +871,7 @@ class ChartWorkspaceDialog:
                 if frame is None: return
             try:
                 self.frame = frame if timeframe == '5m' else aggregate_minutes(frame, int(timeframe[:-1])*60)
+                self.display_feed = '手动导入 CSV', '导入原口径'
             except ValueError as exc:
                 messagebox.showerror('周期不可用', str(exc), parent=self.top); return
         else:
@@ -874,6 +880,7 @@ class ChartWorkspaceDialog:
                     '当前入口没有逐日底层，不能从较大周期反推更细 K 线。请从主界面日线图打开工作区。', parent=self.top)
                 return
             self.frame = resample_daily(self.base_frame, timeframe)
+            self.display_feed = self.source, self.adjustment
         self.timeframe = timeframe
         self.view_bars, self.view_offset, self.price_scale = min(120, len(self.frame)), 0, 1.0
         self.replay_index = None; self.show_strategy = timeframe == self.base_timeframe
@@ -889,6 +896,7 @@ class ChartWorkspaceDialog:
             self.status.set(f"真实 5 分钟行情已保存：{record['start']} ～ {record['end']} · {record['rows']} 根")
             if activate:
                 self.timeframe='5m'; self.frame=frame; self.view_bars=min(120,len(frame)); self.view_offset=0
+                self.display_feed = '手动导入 CSV', '导入原口径'
                 self.replay_index=None; self.show_strategy=False; self.schedule_render()
             return frame
         except Exception as exc:
@@ -998,6 +1006,10 @@ class ChartWorkspaceDialog:
     def alert_dialog(self, alert=None):
         if self.replay_index is not None:
             messagebox.showinfo('回放不触发提醒', '请退出回放后创建真实行情提醒。', parent=self.top); return
+        if alert and alert.get('target') == 'technical':
+            messagebox.showinfo('副图指标提醒',
+                f"{alert['name']} · {alert['timeframe']} · {alert['status']}\n请在交互图表中编辑指标提醒。", parent=self.top)
+            return
         win = tk.Toplevel(self.top); win.title('收盘 K 线提醒'); win.transient(self.top); win.grab_set()
         box = ttk.Frame(win,padding=14); box.pack(fill=tk.BOTH,expand=True)
         alert = deepcopy(alert or {})
@@ -1124,7 +1136,7 @@ class ChartWorkspaceDialog:
         if self.replay_index is not None: return
         doc = deepcopy(self.history.value); events = []
         now = datetime.now(timezone.utc).isoformat()
-        from .chart_alerts import load_alert_frame
+        from .chart_alerts import alert_event_text, load_alert_frame
         from workbench.chart_workspace import refresh_drawing_alert
         for index, alert in enumerate(doc['alerts']):
             if (alert['code'],alert['source'],alert['adjustment']) != (
@@ -1147,8 +1159,7 @@ class ChartWorkspaceDialog:
                 return  # Another editor still owns the revision; do not notify uncommitted events.
             self.refresh_tree()
         if events:
-            messagebox.showwarning('A++ 行情提醒', '\n'.join(
-                f"{event['text']} · {event['bar']} · 收盘 {event['price']:.3f}" for event in events), parent=self.top)
+            messagebox.showwarning('A++ 行情提醒', '\n'.join(map(alert_event_text, events)), parent=self.top)
             self.top.bell()
         elif not silent:
             messagebox.showinfo('提醒检查', '已检查当前已载入的最新收盘 K 线，没有新触发。', parent=self.top)
@@ -1288,6 +1299,24 @@ class ChartWorkspaceDialog:
                 draw.text((x1+5,entry[1]-16),risk_readout(obj)[0],fill='white')
             if kind!='text' and obj.get('text'): draw.text((pts[0][0]+4,pts[0][1]+4),obj['text'],fill=color)
         return image
+
+    def export_chart_data(self):
+        from .chart_export import compatible_chart_csv, save_chart_csv
+
+        settings = self.history.value['settings']
+        if self.hide_indicators:
+            settings = {**settings, 'ema': False}
+        try:
+            data = compatible_chart_csv(self._render_frame(), self.code, self.timeframe, *self.display_feed,
+                                        settings, replay=self.replay_index is not None)
+            result = save_chart_csv(data, lambda filename: filedialog.asksaveasfilename(
+                parent=self.top, title='导出图表数据', initialfile=filename,
+                defaultextension='.csv', filetypes=[('CSV 数据', '*.csv')]))
+        except (OSError, ValueError) as error:
+            messagebox.showerror('导出失败', str(error), parent=self.top)
+        else:
+            if result['ok']:
+                self.status.set(f"已导出 {result['rows']} 根 K 线")
 
     def save_snapshot(self):
         path=filedialog.asksaveasfilename(parent=self.top,title='保存干净图表快照',defaultextension='.png',

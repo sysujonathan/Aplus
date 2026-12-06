@@ -135,6 +135,8 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
                  "drawing-settings.js", "drawing-quickbar.js", "chart-price-movement.js", "price-movement-view.js",
                  "prototype-interactions.js", "production-controls.js", "chart-palette.js", "workspace-controls.js"):
         shutil.copyfile(ASSETS / name, target / name)
+    for name in ("chart-technical-studies.js", "technical-study-panes.js"):
+        shutil.copyfile(ASSETS / name, target / name)
     chart_script = (target / "prototype.js").read_text(encoding="utf-8")
     chart_script = chart_script.replace("const bars = [", "const demoBars = [", 1)
     chart_script = chart_script.replace(
@@ -155,6 +157,7 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
     html = html.replace('</body>', '<script src="workspace-controls.js"></script></body>')
     from workbench.branding import application_icon
     shutil.copyfile(application_icon(), target / 'app.ico')
+    shutil.copyfile(ASSETS / 'chart-data-window.js', target / 'chart-data-window.js')
     if boot.get('embedded'):
         html = html.replace('<body>', '<body class="embedded">')
     # The same slot reloads after switching symbols. Give changed assets new
@@ -216,7 +219,15 @@ def run_session(session_path):
             if action == 'link':
                 return copy_snapshot_link(uri, int(window.native.Handle.ToInt64()))
             return {'ok': open_snapshot_in_browser(uri)}
-        window.expose(save_snapshot, local_snapshot)
+        def save_chart_data(data, session_token=None):
+            from .chart_export import save_chart_csv
+
+            if embedded:
+                bridge._check_token(session_token)
+            return save_chart_csv(data, lambda name: window.create_file_dialog(
+                webview.FileDialog.SAVE, save_filename=name, file_types=('CSV 数据 (*.csv)',)))
+
+        window.expose(save_snapshot, local_snapshot, save_chart_data)
         if embedded:
             def cancelled():
                 request_token = close_guard.request_token

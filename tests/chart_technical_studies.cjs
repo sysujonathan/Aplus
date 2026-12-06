@@ -1,0 +1,147 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const root = path.join(__dirname, '../docs/prototypes/tv-workspace');
+const context = vm.createContext({});
+context.window = context;
+for (const name of ['chart-indicators.js','chart-technical-studies.js','technical-study-panes.js']) {
+  vm.runInContext(fs.readFileSync(path.join(root,name),'utf8'),context);
+}
+const {normalize,compute,project} = context.AplusTechnicalStudies;
+const {layout,primary,at} = context.aplusTechnicalPanes;
+const rows = prices => prices.map(close=>({open:close,high:close+1,low:close-1,close}));
+const study = (kind,source,options) => compute(kind,source,normalize(kind,options));
+const values = (data,label) => Array.from(data.plots.find(plot=>plot.label===label).values);
+const rounded = values => values.map(value=>value===null ? null : Number(value.toFixed(6)));
+
+assert.deepEqual(rounded(values(study('rsi',rows([1,2,1,3,2]),{length:2}),'RSI')),
+  [null,null,50,83.333333,50]);
+assert.deepEqual(values(study('rsi',rows([5,5,5]),{length:2}),'RSI'),[null,null,50]);
+assert.deepEqual(values(study('rsi',rows([5,4,3]),{length:2}),'RSI'),[null,null,0]);
+assert.deepEqual(values(study('rsi',rows([5,6,7]),{length:2}),'RSI'),[null,null,100]);
+assert.deepEqual(values(study('rsi',rows([1,null,2,3]),{length:1}),'RSI'),[null,null,null,100]);
+
+const macd = study('macd',rows([1,2,3,4,8]),{fast:2,slow:3,signal:2,method:'sma',signalMethod:'sma'});
+assert.deepEqual(values(macd,'MACD'),[null,null,.5,.5,1]);
+assert.deepEqual(values(macd,'信号'),[null,null,null,.5,.75]);
+assert.deepEqual(values(macd,'柱'),[null,null,null,0,.25]);
+assert.equal(values(study('macd',rows([3,3]),{}),'柱')[1],0);
+assert.equal(normalize('macd',{fast:5,slow:3}).fast,12);
+
+const gaps = [{high:3,low:1,close:2},{high:9,low:8,close:9},{high:9,low:7,close:8}];
+assert.deepEqual(values(study('atr',gaps,{length:2}),'ATR'),[null,4.5,3.25]);
+assert.deepEqual(values(study('atr',gaps,{length:2,method:'sma'}),'ATR'),[null,4.5,4.5]);
+const stochastic = study('stochastic',rows([2,3,4,3]),{length:2,smooth:1,signal:2});
+assert.deepEqual(rounded(values(stochastic,'%K')),[null,66.666667,66.666667,33.333333]);
+assert.deepEqual(rounded(values(stochastic,'%D')),[null,null,66.666667,50]);
+assert.deepEqual(values(study('stochastic',[{high:2,low:2,close:2}],{length:1,smooth:1}),'%K'),[null]);
+
+const all = rows([2,3,2,4,3,4,50000]);
+const settings={technical_studies:{rsi:{length:2,enabled:true},macd:{enabled:true}}};
+assert.equal(context.AplusTechnicalStudies.enabledCount(settings),2);
+const visible={begin:0,end:6};
+const replay=layout(settings,all,5,visible,12,410);
+assert.equal(replay.length,2);
+assert.equal(replay[1].bottom,410);
+assert.equal(replay[1].top,replay[0].bottom);
+assert.ok(replay[1].high<10);
+assert.ok(replay.every(pane=>pane.plots.every(plot=>plot.values.length===6)));
+assert.equal(at({technicalPanes:replay},replay[0].top+1).id,'rsi');
+assert.equal(primary(replay[0],6),'—');
+assert.ok(layout(settings,all,6,{begin:0,end:7},12,410)[1].high>1000);
+assert.equal(layout({...settings,indicators_visible:false},all,6,visible,12,410).length,0);
+assert.equal(layout(settings,all,5,visible,12,410)[0].plots[0].values[5],replay[0].plots[0].values[5]);
+
+const candle=(date,range,dates={})=>({date,open:10,close:10,low:10,high:10+range,...dates});
+const daily = ['2026-10-30','2026-11-02','2026-11-03','2026-11-05','2026-11-06'].map(date=>candle(date,1));
+const weekly = [candle('2026-10-30',2),candle('2026-11-06',99)];
+const holiday = {weekly:{'2026-11-06':'2026-11-05'}};
+const market = {unit:'daily',series:{weekly},closeDates:holiday,
+  now:Date.parse('2026-11-06T16:00:00+08:00')};
+const weeklyAtr = normalize('atr',{timeframe:'weekly',length:1});
+assert.deepEqual(values(project('atr',daily,weeklyAtr,market),'ATR'),[2,null,null,99,null]);
+assert.deepEqual(values(project('atr',daily,weeklyAtr,{...market,referenceDay:'2026-11-05'}),'ATR'),
+  [2,null,null,null,null]);
+assert.deepEqual(values(project('atr',daily,{...weeklyAtr,waitClose:false},market),'ATR'),[2,2,2,99,99]);
+const replayMarket={...market,replayAt:'2026-11-03'};
+assert.deepEqual(values(project('atr',daily.slice(0,3),weeklyAtr,replayMarket),'ATR'),[2,null,null]);
+assert.deepEqual(values(project('atr',daily.slice(0,3),{...weeklyAtr,waitClose:false},replayMarket),'ATR'),[2,2,2]);
+assert.equal(project('atr',daily,weeklyAtr,{...market,series:{}}).unavailable,true);
+
+const frames = ['10:00','10:05','10:10','10:15'].map(t=>candle('2026-11-05 '+t,1));
+const m15 = [candle('2026-11-05 10:00',3),candle('2026-11-05 10:15',7)];
+const m15Atr=normalize('atr',{timeframe:'m15',length:1});
+const live = {unit:'m5',series:{m15},now:Date.parse('2026-11-05T10:08:00+08:00')};
+assert.deepEqual(values(project('atr',frames.slice(0,3),m15Atr,live),'ATR'),[3,null,null]);
+assert.deepEqual(values(project('atr',frames.slice(0,3),{...m15Atr,waitClose:false},live),'ATR'),[3,3,7]);
+assert.deepEqual(values(project('atr',frames.slice(0,2),{...m15Atr,waitClose:false},
+  {...live,replayAt:'2026-11-05 10:05'}),'ATR'),[3,3]);
+
+const external = (opened,closed,range) => candle(opened,range,{closeDate:closed});
+const closes = [
+  external('2026-11-05T09:30:00+08:00','2026-11-05T09:31:00+08:00',1),
+  external('2026-11-05T09:34:00+08:00','2026-11-05T09:35:00+08:00',5),
+  external('2026-11-05T09:35:00+08:00','2026-11-05T09:36:00+08:00',6),
+];
+const coarse = [
+  external('2026-11-05T09:30:00+08:00','2026-11-05T09:35:00+08:00',1),
+  external('2026-11-05T09:35:00+08:00','2026-11-05T09:40:00+08:00',1),
+  external('2026-11-05T09:40:00+08:00','2026-11-05T09:45:00+08:00',1),
+];
+const lowerAtr=normalize('atr',{timeframe:'m1',length:1});
+assert.deepEqual(values(project('atr',coarse,lowerAtr,{unit:'m5',series:{m1:closes},now:market.now}),'ATR'),[5,6,null]);
+
+const parityRows=rows([10,11,10,12,12,9,10,13,11,10,10,13]).map((row,i)=>({
+  ...row,open:row.close+(i%2 ? .35 : -.2),high:row.high+i*.15
+}));
+const parity = [
+  ['rsi','value','RSI',{length:3,source:'hlc3'}],
+  ['macd','main','MACD',{fast:2,slow:4,signal:3}],
+  ['macd','signal','信号',{fast:2,slow:4,signal:3,signalMethod:'sma'}],
+  ['macd','histogram','柱',{fast:2,slow:4,signal:3,method:'sma'}],
+  ...['rma','ema','sma','wma'].map(method=>['atr','value','ATR',{length:3,method}]),
+  ['stochastic','k','%K',{length:4,smooth:2,signal:2}],
+  ['stochastic','d','%D',{length:4,smooth:2,signal:2}],
+].map(([kind,plot,label,options])=>({
+  study:{kind,plot,settings:normalize(kind,options)},
+  values:values(study(kind,parityRows,options),label)
+}));
+
+const divergenceConfig=normalize('rsi',{length:2,divergence:true,pivotLeft:1,pivotRight:1,pivotMin:1,pivotMax:60});
+const minutesLabel=minute=>`${String(9+Math.floor(minute/60)).padStart(2,'0')}:${String(minute%60).padStart(2,'0')}`;
+const divergenceRows=rows([100,102,104,100,103,101,104,102,105]).map((row,i)=>({
+  ...row,date:'2026-11-05 '+minutesLabel(35+5*i),low:i===5 ? 95 : row.low
+}));
+const bullish=compute('rsi',divergenceRows,divergenceConfig).divergences;
+assert.equal(bullish.length,1);
+assert.deepEqual([bullish[0].side,bullish[0].previous,bullish[0].pivot,bullish[0].confirmed],
+  ['bullish',3,5,6]);
+const mirrored=divergenceRows.map(row=>({
+  ...row,open:210-row.open,close:210-row.close,low:210-row.high,high:210-row.low
+}));
+assert.equal(compute('rsi',mirrored,divergenceConfig).divergences[0].side,'bearish');
+assert.equal(compute('rsi',divergenceRows.slice(0,6),divergenceConfig).divergences.length,0);
+assert.equal(compute('rsi',divergenceRows,{...divergenceConfig,pivotMin:3}).divergences.length,0);
+assert.equal(project('rsi',divergenceRows,divergenceConfig,{unit:'m5',
+  now:Date.parse('2026-11-05T10:04:59+08:00')}).divergences.length,0);
+const fineChart=Array.from({length:45},(_,i)=>candle('2026-11-05 '+minutesLabel(31+i),1));
+const higherDivergence=project('rsi',fineChart,{...divergenceConfig,timeframe:'m5'},
+  {unit:'m1',series:{m5:divergenceRows},now:market.now});
+assert.deepEqual([higherDivergence.divergences[0].pivot,higherDivergence.divergences[0].confirmed],[29,34]);
+assert.equal(project('rsi',fineChart.slice(0,34),{...divergenceConfig,timeframe:'m5'},
+  {unit:'m1',series:{m5:divergenceRows},now:market.now,replayAt:'2026-11-05 10:04'}).divergences.length,0);
+
+const pane=layout({technical_studies:{rsi:{...divergenceConfig,enabled:true}}},
+  divergenceRows,divergenceRows.length-1,{begin:0,end:divergenceRows.length},0,400,
+  {unit:'m5',now:market.now})[0];
+const labels=[];
+const paint=new Proxy({fillText:(label)=>labels.push(label)},{
+  get:(target,key)=>target[key] || (()=>{})
+});
+context.aplusTechnicalPanes.draw(paint,{width:800,right:70,left:8,plotWidth:722,
+  candleWidth:60,begin:0,end:divergenceRows.length,xGlobal:i=>i*60+20,technicalPanes:[pane]});
+assert.ok(labels.includes('底背离'));
+
+console.log(JSON.stringify({ok:true,parityRows,parity,divergenceRows,divergenceConfig,bullish}));
