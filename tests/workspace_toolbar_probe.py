@@ -105,6 +105,8 @@ def child(session):
                         while not window.evaluate_js('window.toolbarSaved'):
                             assert time.monotonic()<deadline,'drawing save timed out'
                             time.sleep(.05)
+                    elif operation=='export-studies':
+                        window.evaluate_js("setTechnicalStudy('atr',{enabled:true,length:2})")
                     elif operation=='export-replay':
                         window.evaluate_js('enterReplay(2)')
                     elif operation=='leave-export-replay':
@@ -168,7 +170,20 @@ def child(session):
                               button:2,bubbles:true,cancelable:true}));
                             const menu=[...document.querySelectorAll('#plotContextMenu.show button')];
                             const remove=menu.find(button=>button.textContent==='移除指标');
-                            if (!remove || menu.some(button=>button.textContent.includes('价格提醒'))) return 'study context menu';
+                            const dataWindow=menu.find(button=>button.textContent==='打开数据窗口');
+                            if (!remove || !dataWindow || menu.some(button=>button.textContent.includes('价格提醒')))
+                              return 'study context menu';
+                            dataWindow.click();
+                            const readouts=aplusTechnicalPanes.readouts();
+                            const rows=Object.fromEntries([...document.querySelectorAll('#chartDataValues>div')]
+                              .map(row=>[row.firstElementChild.textContent,row.lastElementChild.textContent]));
+                            const exported=collectChartData();
+                            if (readouts.length!==7 || readouts.some(({label,values})=>
+                              rows[label] !== (Number.isFinite(values[index]) ? String(values[index]) : '—')
+                              || exported.indicators.indexOf(label)<0
+                              || exported.rows[index][10+exported.indicators.indexOf(label)] !== (values[index] ?? null)))
+                              return 'indicator readout and CSV diverged';
+                            document.querySelector('#closeChartDataWindow').click();
                             remove.click();
                             if (canvas._view.technicalPanes.length!==3) return 'remove';
                             document.querySelector('#undoAction').click();
@@ -180,6 +195,9 @@ def child(session):
                             if (!replayActive || replayIndex!==35 ||
                                 !view.technicalPanes.every(pane=>pane.plots.every(plot=>plot.values.length===36)))
                               return 'replay prefix';
+                            const replayCsv=collectChartData();
+                            if (replayCsv.rows.length!==36 || !aplusTechnicalPanes.readouts().every(plot=>plot.values.length===36))
+                              return 'CSV replay prefix';
                             if (cleanSnapshotCanvas().width!==canvas.width) return 'snapshot';
                             return true;
                           } catch (error) {
@@ -490,6 +508,7 @@ def run(folder):
                 grid._refresh_active_styles()
                 export_host=grid._slots[1]._embedded
                 file=export_host.session.with_suffix('.export.csv')
+                ask(export_host,'export-studies')
                 menu=grid.controls._saved_layout_menu
                 item=next(i for i in range(menu.index('end')+1) if menu.type(i)=='command'
                           and menu.entrycget(i,'label')=='导出图表数据…')
@@ -499,6 +518,8 @@ def run(folder):
                     exported=list(csv.DictReader(stream))
                 assert len(exported)==len(dates) and exported[0]['标的']==items[1].code
                 assert exported[-1]['时间']==dates[-1] and exported[0]['行情来源']=='tickflow'
+                atr = next(column for column in exported[0] if column.startswith('ATR 平均真实波幅'))
+                assert exported[0][atr] == '' and float(exported[-1][atr]) > 0
                 file.unlink()
                 ask(export_host,'export-replay')
                 menu.invoke(item)
@@ -507,6 +528,7 @@ def run(folder):
                     replay_export=list(csv.DictReader(stream))
                 assert [row['时间'] for row in replay_export]==list(dates[:3])
                 assert all(row['K线状态']=='回放' and row['标的']==items[1].code for row in replay_export)
+                assert [row[atr] for row in replay_export] == [row[atr] for row in exported[:3]]
                 assert not grid._slots[0]._embedded.session.with_suffix('.export.csv').exists()
                 ask(export_host,'leave-export-replay')
                 grid._active_slot=0

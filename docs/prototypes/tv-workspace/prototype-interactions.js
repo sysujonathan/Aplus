@@ -958,13 +958,8 @@ function renderWorkspace(mode = 'all') {
     : canvas._view?.comparisonPane;
   const chartBottom = comparisonPane?.top ?? volumePane?.top ?? height - bottom;
   const technicalPanes = renderBase
-    ? globalThis.aplusTechnicalPanes?.layout(indicatorSettings,bars,replayIndex,visible,top,chartBottom,{
-        unit:activeTimeframeUnit, series:chartBoot.series, history:chartBoot.minuteHistory,
-        closeDates:chartBoot.seriesCloseDates, closeMinute:chartBoot.barClock?.sessions.at(-1)?.[1],
-        referenceDay:chartBoot.dailyReference?.date,
-        replayAt:replayActive ? (replayCutoffDate || bars[replayIndex]?.closeDate || bars[replayIndex]?.date) : null,
-        now:Date.now()
-      }) ?? []
+    ? globalThis.aplusTechnicalPanes?.layout(indicatorSettings,bars,replayIndex,visible,top,chartBottom,
+        globalThis.aplusTechnicalPanes.marketContext()) ?? []
     : canvas._view?.technicalPanes ?? [];
   const plotHeight = Math.max(1, (technicalPanes[0]?.top ?? chartBottom) - top);
   const volumeLegend = document.querySelector('#volumeLegend');
@@ -2729,11 +2724,13 @@ function openPlotMenu(event) {
   if (!view) return;
   const point = eventPoint(event);
   const studyPane=globalThis.aplusTechnicalPanes?.at(view,point.y);
+  const dataWindow = ['打开数据窗口', () => window.aplusChartDataWindow.open(Math.round(point.index))];
   if (studyPane) {
     const choices=[['指标设置',()=>openTechnicalStudySettings(studyPane.id)],
       ['移除指标',()=>setTechnicalStudy(studyPane.id,{enabled:false})]];
     if (typeof studyAlertKinds==='function' && studyAlertKinds().includes(studyPane.id))
       choices.splice(1,0,['添加指标提醒',()=>window.openAlertEditor(null,null,studyPane.id)]);
+    if (window.aplusChartDataWindow) choices.push(dataWindow);
     showPlotMenu(event,choices);
     return;
   }
@@ -2795,9 +2792,7 @@ function openPlotMenu(event) {
   if (['baseline','columns','volumeCandles'].includes(indicatorSettings.chart_type)) {
     choices.push(['图表样式设置', openChartStyleSettings]);
   }
-  if (window.aplusChartDataWindow) {
-    choices.push(['打开数据窗口', () => window.aplusChartDataWindow.open(Math.round(point.index))]);
-  }
+  if (window.aplusChartDataWindow) choices.push(dataWindow);
   choices.push(['重置视图', resetChartView]);
   showPlotMenu(event, choices);
 }

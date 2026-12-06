@@ -162,6 +162,27 @@
     return format(pane.plots.find(plot=>!plot.histogram)?.values[index]);
   }
 
+  function marketContext() {
+    return {
+      unit:activeTimeframeUnit, series:chartBoot.series, history:chartBoot.minuteHistory,
+      closeDates:chartBoot.seriesCloseDates, closeMinute:chartBoot.barClock?.sessions.at(-1)?.[1],
+      referenceDay:chartBoot.dailyReference?.date,
+      replayAt: linkedReplayCutoff || (replayActive
+        ? replayCutoffDate || bars[replayIndex]?.closeDate || bars[replayIndex]?.date : null),
+      now:Date.now()
+    };
+  }
+
+  function readouts() {
+    const last = Math.min(replayIndex, bars.length - 1);
+    if (last < 0) return [];
+    return data(indicatorSettings, bars, last, marketContext()).flatMap(study =>
+      study.plots.map(plot => ({
+        label: `${study.label} · ${plot.label}（${study.period}）`,
+        values: plot.values,
+      })));
+  }
+
   const at=(view,y)=>view.technicalPanes?.find(pane=>y>=pane.top && y<pane.bottom);
-  window.aplusTechnicalPanes={layout,draw,primary,at};
+  window.aplusTechnicalPanes={layout,draw,primary,at,marketContext,readouts};
 })();

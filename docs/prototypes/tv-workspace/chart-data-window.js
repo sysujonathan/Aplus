@@ -38,6 +38,10 @@
         `${change > 0 ? '+' : ''}${price(change)} (${(change / earlier * 100).toFixed(2)}%)`;
       fields.push(['涨跌', changeLabel], ['成交量', formatBarVolume(row.volume, row.volumePartial)]);
       appendIndicators(fields, index, last);
+      for (const {label, values: series} of window.aplusTechnicalPanes?.readouts() ?? []) {
+        const value = series[index];
+        fields.push([label, Number.isFinite(value) ? String(value) : '—']);
+      }
       for (const [symbol, value] of window.aplusComparisonCloses?.(row.date) ?? []) {
         const formatted = Number.isFinite(value)
           ? value.toLocaleString('en-US', {useGrouping:false, maximumFractionDigits:8}) : '—';

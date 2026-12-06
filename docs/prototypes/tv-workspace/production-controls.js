@@ -500,6 +500,9 @@ function collectChartData() {
       band(`VWAP 下轨 ${multiplier}`, -multiplier);
     }
   }
+  for (const {label, values} of globalThis.aplusTechnicalPanes?.readouts() ?? []) {
+    add(label, values);
+  }
   const now = Date.now();
   const heikinAshi = end > 0 && settings.chart_type === 'heikinAshi';
   const haColumns = heikinAshi ? ['平均 K 开盘', '平均 K 最高', '平均 K 最低', '平均 K 收盘'] : [];
