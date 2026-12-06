@@ -649,6 +649,15 @@ body.workspace-multi .exchange-dot {width:16px;height:16px;font-size:9px}
 body.workspace-multi .currency {padding:1px 4px}
 body.workspace-multi .ohlc {font-size:10px;line-height:13px}
 body.workspace-multi .selected-object {overflow-y:hidden;scrollbar-width:thin}
+@media (max-width:360px) {
+  /* The data window already shows OHLC. Keep a narrow chart's plot reachable. */
+  body.chart-production .workspace:has(#chartDataWindow:not([hidden])) .ohlc {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 @media(max-width:680px) {
   body.chart-production .reference-quote {display:none}
   body.chart-production .indicator-legend {top:8px}

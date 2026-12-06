@@ -25,6 +25,7 @@ INSPECT="""(() => ({tool:activeDrawingTool||'cross',count:userObjects.length,
    document.querySelector('#chartControlModal').classList.contains('show') &&
    document.querySelector('#chartControlTitle').textContent==='选择图标',
  settingsOpen:Boolean(document.querySelector('#workspaceChartSettings[open]')),
+ chartWidth:canvas._view.width,
  horizontalGrid:indicatorSettings.horizontal_grid,
  state:window.aplusWorkspaceState()}))()"""
 
@@ -305,36 +306,62 @@ def child(session):
                           return indicatorSettings.horizontal_grid===false;
                         })()""")
                     elif operation=='data-window':
-                        assert window.evaluate_js("""(() => {
-                          const view = canvas._view, rect = canvas.getBoundingClientRect();
+                        result = window.evaluate_js("""(() => {
+                          function pointerSample(EventType, type, fraction, options = {}) {
+                            const view = canvas._view, rect = canvas.getBoundingClientRect();
+                            const first = view.xGlobal(view.begin), last = view.xGlobal(view.end - 1);
+                            const event = new EventType(type, {
+                              clientX:Math.round(rect.left + first + fraction * (last - first)),
+                              clientY:Math.round(rect.top + view.top + view.plotHeight / 2),
+                              bubbles:true, ...options
+                            });
+                            // Compact panes can draw several candles in one CSS pixel.
+                            // The expected candle is the nearest painted center to the
+                            // event's actual coordinate, not a chosen fractional center.
+                            const distance = index => Math.abs(event.clientX - rect.left - view.xGlobal(index));
+                            let index = view.begin;
+                            for (let current = view.begin + 1; current < view.end; current++) {
+                              if (distance(current) <= distance(index)) index = current;
+                            }
+                            return {event,index};
+                          }
+
                           const saveQueue = bridgeSaveChain;
-                          const index = replayIndex - 5;
-                          const pointer = {clientX:rect.left + view.xGlobal(index),
-                            clientY:rect.top + view.top + view.plotHeight / 2, bubbles:true};
-                          canvas.dispatchEvent(new MouseEvent('contextmenu', {...pointer,button:2,cancelable:true}));
+                          const view = canvas._view;
+                          const opening = pointerSample(MouseEvent, 'contextmenu', .3, {button:2,cancelable:true});
+                          const index = opening.index;
+                          canvas.dispatchEvent(opening.event);
                           const option = [...document.querySelectorAll('#plotContextMenu.show button')]
                             .find(button => button.textContent === '打开数据窗口');
-                          if (!option) return false;
+                          if (!option) return {step:'context menu', width:view.width,
+                            x:opening.event.clientX, y:opening.event.clientY};
                           option.click();
                           const panel = document.querySelector('#chartDataWindow');
                           const stamp = document.querySelector('#chartDataSelection');
                           const fields = () => Object.fromEntries([...panel.querySelectorAll('dl>div')]
                             .map(line => [line.firstElementChild.textContent, line.lastElementChild.textContent]));
-                          if (!panel.offsetWidth || !stamp.textContent.includes(bars[index].date) ||
-                              fields().收盘 !== chartPrice(bars[index].close) || fields().成交量 !== '1,000') return false;
-                          const next = replayIndex - 4;
+                          const matches = index => stamp.textContent.includes(bars[index].date) &&
+                            fields().收盘 === chartPrice(bars[index].close) && fields().成交量 === '1,000';
+                          if (!panel.offsetWidth || !matches(index))
+                            return {step:'opening readout', candleWidth:view.candleWidth, chartWidth:view.width,
+                              expected:bars[index].date, stamp:stamp.textContent, fields:fields()};
                           renderWorkspace();
                           const resized = canvas._view;
-                          canvas.dispatchEvent(new PointerEvent('pointermove', {
-                            ...pointer, clientX:rect.left + resized.xGlobal(next),
-                            clientY:rect.top + resized.top + resized.plotHeight / 2,
-                          }));
-                          if (!stamp.textContent.includes(bars[next].date)) return false;
+                          const hover = pointerSample(PointerEvent, 'pointermove', .65);
+                          canvas.dispatchEvent(hover.event);
+                          if (hover.index === index || !matches(hover.index))
+                            return {step:'hover readout', candleWidth:resized.candleWidth, chartWidth:resized.width,
+                              expected:bars[hover.index].date, stamp:stamp.textContent, fields:fields(),
+                              point:eventPoint(hover.event), view:{left:resized.left,right:resized.right,
+                                height:resized.height,top:resized.top,bottom:resized.bottom,plotHeight:resized.plotHeight}};
                           canvas.dispatchEvent(new MouseEvent('mouseleave'));
-                          if (!stamp.textContent.includes(bars[replayIndex].date)) return false;
+                          if (!stamp.textContent.includes(bars[replayIndex].date))
+                            return {step:'leave readout', expected:bars[replayIndex].date, stamp:stamp.textContent};
                           document.querySelector('#closeChartDataWindow').click();
-                          return panel.hidden && bridgeSaveChain === saveQueue;
+                          return panel.hidden && bridgeSaveChain === saveQueue
+                            ? true : {step:'closing panel', hidden:panel.hidden, queued:bridgeSaveChain !== saveQueue};
                         })()""")
+                        assert result is True,result
                     elif operation=='relative-price-axis':
                         assert window.evaluate_js("""(() => {
                           function selectMode(label) {
@@ -634,8 +661,18 @@ def run(folder):
             wait(lambda:host.ready() and (host._last_workspace_state or {}).get('token')==host.token,'saved context reopened')
             data=ask(host)
             assert data['count']==11 and all(c=='#cc33aa' for c in data['colors']),data
-            if count in (1, 6):
+            if count == 1:
                 ask(host, 'data-window')
+            if count == 6:
+                full_geometry = root.geometry()
+                root.geometry('960x740+30+30')
+                try:
+                    wait(lambda: ask(host)['chartWidth'] <= 360, 'compact six-pane window')
+                    ask(host, 'data-window')
+                finally:
+                    root.geometry(full_geometry)
+                    root.update()
+                wait(lambda: ask(host)['chartWidth'] >= data['chartWidth'] - 2, 'restore six-pane window')
             assert ask(host,'select')['selected']!='none'
             if count>1:
                 grid._activate_slot(count-1)
