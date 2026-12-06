@@ -1,4 +1,4 @@
-# TradingView 自选表分组与 TXT 迁移验收
+# TradingView 自选表管理与 TXT 迁移验收
 
 右侧自选表名称菜单提供「新建分组」「导入 TradingView 自选表」和「导出 TradingView TXT」。原有 CSV 入口仍在三点菜单。
 
@@ -10,5 +10,8 @@
 
 6. 使用名称菜单创建空组，右键组标题重命名并上移或下移。拖动标的到另一组标题或其中一行，核对成员与顺序。点表头排序时，分组顺序保持固定。
 7. 移除有成员的分组，确认标的移至未分组，仍在自选表中。导出含空组的列表并重新导入，检查空组及组顺序。
+
+8. 搜索筛选当前表后复制。检查副本仍包含完整标的列表、手动顺序和空分组。编辑副本后切回原表，检查原表分组。
+9. 给副本加星、取消星标并重开程序核对。带星列表在名称菜单靠前显示。删除带星副本后确认原自选表和关注记录仍在。
 
 TXT 交换包括沪深交易所标的、币安 BTC/USDT 现货及 CME ES 主连。其余交易所的标的需有明确映射和对应行情入口后才能加入。TradingView 的 `BSE` 指孟买交易所，北交所的本地代码可继续使用 CSV。TXT 携带标的和分组。参考 [TradingView 自选表导入导出](https://www.tradingview.com/support/solutions/43000487233-how-to-import-or-export-a-watchlist/)、[分组导出说明](https://www.tradingview.com/support/solutions/43000771546-watchlist-advanced-view-mode/) 和 [分组分隔符示例](https://playthetrade.com/tradingview/tradingview-divide-a-watchlist-into-sections/)。

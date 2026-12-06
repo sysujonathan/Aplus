@@ -434,11 +434,20 @@ class WatchPanel(ttk.Frame):
 
     def _rebuild_list_menu(self):
         menu = tk.Menu(self.list_button, tearoff=False)
-        values = [('all', '全部关注')] + [(item['id'], item['name']) for item in self.views.data['lists']]
+        favorites = set(self.views.data['favorite_lists'])
+        entries = sorted(self.views.data['lists'], key=lambda item: item['id'] not in favorites)
+        values = [('all', '全部关注')] + [(item['id'], item['name']) for item in entries]
         for identity, name in values:
-            menu.add_command(label=name, command=lambda i=identity: self._choose_list(i))
+            label = '★  ' + name if identity in favorites else name
+            menu.add_command(label=label, command=lambda i=identity: self._choose_list(i))
         menu.add_separator()
         menu.add_command(label='新建自选表', command=self._new_list)
+        menu.add_command(label='复制当前自选表…', command=self._copy_list,
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
+        active = self.views.data['active']
+        menu.add_command(label='取消自选表星标' if active in favorites else '星标当前自选表',
+                         command=lambda: self._view_action(self.views.toggle_favorite),
+                         state=tk.NORMAL if self.store is not None and active != 'all' else tk.DISABLED)
         menu.add_command(label='管理自选表…', command=self._manage_lists)
         menu.add_command(label='新建分组…', command=self._create_section,
                          state=tk.NORMAL if self.store is not None else tk.DISABLED)
@@ -473,6 +482,19 @@ class WatchPanel(ttk.Frame):
         name = simpledialog.askstring('新建自选表', '名称：', parent=self)
         if name:
             self._view_action(lambda: self.views.create(name))
+
+    def _copy_list(self):
+        default = self.list_name.get()[:37] + ' 副本'
+        name = simpledialog.askstring('复制自选表', '请输入副本名称。', initialvalue=default, parent=self)
+        if name is None:
+            return
+
+        def copy_list():
+            self.views.copy_current(name, self._section_codes())
+            self._sort = (None, False)
+            self.query.set('')
+
+        self._view_action(copy_list)
 
     def _view_action(self, action):
         try:

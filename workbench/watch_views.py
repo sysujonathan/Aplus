@@ -28,7 +28,7 @@ class WatchViews:
             saved = {'revision': 0, 'data': {}}
         self.revision = saved['revision']
         self.data = {'lists': [], 'active': 'all', 'flags': {}, 'order': {}, 'sections': {}, 'section_order': {},
-                     'columns': list(DEFAULT_COLUMNS), **deepcopy(saved['data'])}
+                     'favorite_lists': [], 'columns': list(DEFAULT_COLUMNS), **deepcopy(saved['data'])}
         if self.data['active'] not in {'all', *[item['id'] for item in self.data['lists']]}:
             self.data['active'] = 'all'
 
@@ -58,6 +58,11 @@ class WatchViews:
                 raise ValueError('自选表代码无效')
         if not isinstance(data.get('active', 'all'), str):
             raise ValueError('当前自选表无效')
+        favorites = data.get('favorite_lists', [])
+        if (not isinstance(favorites, list)
+                or any(not isinstance(item, str) or item not in identities for item in favorites)
+                or len(set(favorites)) != len(favorites)):
+            raise ValueError('常用自选表设置无效')
         columns = data.get('columns', list(DEFAULT_COLUMNS))
         if not isinstance(columns, list) or any(c not in COLUMNS for c in columns):
             raise ValueError('自选表列设置无效')
@@ -122,6 +127,39 @@ class WatchViews:
         self.data, self.revision = result['data'], result['revision']
         return identity
 
+    def copy_current(self, name, visible_codes):
+        if isinstance(name, str) and name.strip() == '全部关注':
+            raise ValueError('全部关注为固定入口，请输入其他名称')
+        duplicate = self._new_list(name)
+        source = self.collection()
+        visible_codes = list(visible_codes)
+        duplicate['codes'] = list(source['codes']) if source else visible_codes
+        source_order = self.data['order'].get(self.data['active'], ())
+        allowed = set(duplicate['codes'])
+        ordered = dict.fromkeys((*source_order, *visible_codes, *duplicate['codes']))
+        identity = duplicate['id']
+        data = deepcopy(self.data)
+        data['lists'].append(duplicate)
+        data['active'] = identity
+        data['order'][identity] = [code for code in ordered if code in allowed]
+        data['sections'][identity] = {code: group for code, group in self.sections().items() if code in allowed}
+        data['section_order'][identity] = self.section_names(visible_codes)
+        self._save_preferences(data)
+        return identity
+
+    def toggle_favorite(self):
+        source = self.collection()
+        if source is None:
+            raise ValueError('请先选择一个自选表')
+        data = deepcopy(self.data)
+        favorites = data['favorite_lists']
+        identity = source['id']
+        if identity in favorites:
+            favorites.remove(identity)
+        else:
+            favorites.append(identity)
+        self._save_preferences(data)
+
     @staticmethod
     def _name(name):
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 40 or any(ord(c) < 32 for c in name):
@@ -144,6 +182,7 @@ class WatchViews:
     def delete(self):
         identity = self.data['active']
         self.data['lists'] = [item for item in self.data['lists'] if item['id'] != identity]
+        self.data['favorite_lists'] = [item for item in self.data['favorite_lists'] if item != identity]
         self.data['active'] = 'all'
         self.save()  # Deleting a view never ends a watch or deletes a drawing.
 
@@ -195,12 +234,16 @@ class WatchViews:
 
     def _save_sections(self, names, members, codes=None):
         identity = self.data['active']
-        previous = self.data
-        self.data = deepcopy(previous)
-        self.data['sections'][identity] = dict(members)
-        self.data['section_order'][identity] = list(names)
+        data = deepcopy(self.data)
+        data['sections'][identity] = dict(members)
+        data['section_order'][identity] = list(names)
         if codes is not None:
-            self.data['order'][identity] = list(codes)
+            data['order'][identity] = list(codes)
+        self._save_preferences(data)
+
+    def _save_preferences(self, data):
+        previous = self.data
+        self.data = data
         try:
             self.save()
         except Exception:

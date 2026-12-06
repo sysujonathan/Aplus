@@ -151,6 +151,47 @@ def test_conflicting_section_edit_preserves_saved_and_local_preferences(tmp_path
     assert WatchViews(store).section_names() == ['先保存']
 
 
+def test_copy_preserves_order_and_empty_sections_and_favorites_are_per_list(tmp_path):
+    store = Store(tmp_path)
+    original = parse_watchlist('###预备,###波段,SSE:600000,SZSE:000001')
+    views = WatchViews(store)
+    source = views.import_list('原自选表', original.codes, original.sections, original.section_names)
+    views.toggle_favorite()
+    inactive = 'sz.000001'
+    store.update_watch(inactive, '保留备注', active=False)
+    before = store.rows('SELECT * FROM watchlist ORDER BY code')
+    copied = views.copy_current('自选表副本', ['sh.600000'])
+
+    reopened = WatchViews(store)
+    assert reopened.data['active'] == copied
+    assert reopened.collection()['codes'] == original.codes
+    assert reopened.data['order'][copied] == original.codes
+    assert reopened.section_names() == ['预备', '波段']
+    assert reopened.data['favorite_lists'] == [source]
+    reopened.rename_section('波段', '副本分组')
+    reopened.toggle_favorite()
+    assert reopened.data['sections'][source][inactive] == '波段'
+    assert reopened.sections()[inactive] == '副本分组'
+    assert WatchViews(store).data['favorite_lists'] == [source, copied]
+
+    reopened.delete()
+    assert reopened.data['favorite_lists'] == [source]
+    assert store.rows('SELECT * FROM watchlist ORDER BY code') == before
+
+
+def test_copy_all_uses_active_members_and_does_not_create_watches(tmp_path):
+    store = Store(tmp_path)
+    active = store.add_manual_watch('sh.600000')
+    store.add_manual_watch('sz.000001')
+    views = WatchViews(store)
+    views.create_section('空分组')
+    before = store.rows('SELECT * FROM watchlist ORDER BY code')
+    identity = views.copy_current('全部关注副本', [active])
+    assert views.collection(identity)['codes'] == [active]
+    assert views.section_names() == ['空分组']
+    assert store.rows('SELECT * FROM watchlist ORDER BY code') == before
+
+
 @pytest.mark.native_process
 @pytest.mark.skipif(os.name != 'nt', reason='Windows Tk display required')
 def test_desktop_menu_import_preview_and_full_list_export(tmp_path, monkeypatch):
@@ -229,7 +270,7 @@ def test_desktop_creates_and_reorders_sections_and_drags_between_them(tmp_path, 
     views = WatchViews(store)
     views.import_list('分组', loaded.codes, loaded.sections, loaded.section_names)
     monkeypatch.setattr(WatchPanel, '_request_quotes', lambda self: None)
-    names = iter(['盘中空组', '研究'])
+    names = iter(['盘中空组', '研究', '分组副本'])
     monkeypatch.setattr('gui.watch_panel.simpledialog.askstring', lambda *a, **kw: next(names))
     monkeypatch.setattr('gui.watch_panel.messagebox.askyesno', lambda *a, **kw: True)
 
@@ -270,6 +311,22 @@ def test_desktop_creates_and_reorders_sections_and_drags_between_them(tmp_path, 
         assert 'sh.600010' not in panel.views.sections()
         assert len(store.rows('SELECT code FROM watchlist WHERE active=1')) == 3
         assert [row['code'] for row in panel.rows()][0] == 'sh.600010'
+
+        def list_menu():
+            return panel.list_button.nametowidget(panel.list_button.cget('menu'))
+
+        source_id = panel.views.data['active']
+        panel.query.set('600000')
+        invoke(list_menu(), '复制当前自选表…')
+        assert panel.list_name.get() == '分组副本' and not panel.query.get()
+        assert len(panel.rows()) == 3
+        assert list(tree._sections.values()) == ['研究', '候补']
+        invoke(list_menu(), '星标当前自选表')
+        assert list_menu().entrycget(1, 'label') == '★  分组副本'
+        assert WatchViews(store).data['favorite_lists'] == [panel.views.data['active']]
+        invoke(list_menu(), '取消自选表星标')
+        assert list_menu().entrycget(1, 'label') == '分组'
+        assert panel.views.collection(source_id)['name'] == '分组'
         assert not errors
     finally:
         root.destroy()
