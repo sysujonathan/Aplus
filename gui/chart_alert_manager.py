@@ -1,0 +1,315 @@
+"""Manage local alerts across charts using the existing Store and monitor."""
+
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timezone
+import math
+from sqlite3 import Error as DatabaseError
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+import pandas as pd
+import ttkbootstrap as ttk
+
+from workbench.chart_workspace import bar_completed, refresh_drawing_alert, validate_document
+from .chart_alerts import load_alert_frame
+
+
+PERIODS = {'1m': '1分钟', '5m': '5分钟', '15m': '15分钟', '30m': '30分钟',
+           '1h': '1小时', '4h': '4小时', 'daily': '日线', 'weekly': '周线', 'monthly': '月线'}
+STATUSES = ('全部', '已启用', '已暂停', '已触发', '已到期')
+
+
+def _stamp(value):
+    try:
+        stamp = pd.Timestamp(value)
+        if pd.isna(stamp):
+            return None
+        return (stamp.tz_localize('Asia/Shanghai') if stamp.tzinfo is None
+                else stamp.tz_convert('Asia/Shanghai'))
+    except (TypeError, ValueError):
+        return None
+
+
+def local_time(value):
+    stamp = _stamp(value)
+    return stamp.strftime('%Y-%m-%d %H:%M:%S') if stamp is not None else ''
+
+
+def alert_status(alert, now):
+    expires, current = _stamp(alert.get('expires')), _stamp(now)
+    if expires is not None and current is not None and expires <= current:
+        return '已到期'
+    if alert.get('enabled', True):
+        return '已启用'
+    if alert.get('frequency') == 'once' and str(alert.get('status', '')).startswith('已触发'):
+        return '已触发'
+    return '已暂停'
+
+
+def manage_alert(store, identity, alert_id, action, now):
+    """Apply one edit to a fresh document, retaining concurrent monitor writes."""
+    if action not in ('pause', 'resume', 'delete'):
+        raise ValueError('提醒操作无效')
+    for attempt in range(3):
+        doc = store.chart_document(identity)
+        index = next((i for i, item in enumerate(doc['alerts']) if item['id'] == alert_id), None)
+        if index is None:
+            raise ValueError('提醒已删除，请刷新列表')
+        alert = doc['alerts'][index]
+        if action == 'delete':
+            del doc['alerts'][index]
+        elif action == 'pause':
+            if not alert.get('enabled', True):
+                return
+            alert.update(enabled=False, status='手动暂停')
+        else:
+            status = alert_status(alert, now)
+            if status == '已到期':
+                raise ValueError('请在原图表修改到期时间后再恢复')
+            if status == '已启用':
+                return
+            current = refresh_drawing_alert({**alert, 'enabled': True}, doc['drawings'], now)
+            if not current.get('enabled', True):
+                raise ValueError(current['status'])
+            frame = load_alert_frame(store, identity, current, now)
+            cursor = (next((stamp for stamp in reversed(frame.date.tolist())
+                            if bar_completed(stamp, current['timeframe'], now, current['source'])), None)
+                      if frame is not None else None)
+            if cursor is None:
+                raise ValueError('缺少同源、同复权的已收盘行情，暂不能恢复')
+            current.update(cursor=str(cursor), active_after=str(now), status='等待下一根已收盘 K 线')
+            doc['alerts'][index] = current
+        checked = validate_document(doc)
+        try:
+            store.save_chart_document(identity, checked, doc['revision'])
+        except ValueError:
+            if attempt == 2:
+                raise
+        else:
+            return
+
+
+def _number(value):
+    return value if type(value) in (int, float) and math.isfinite(value) else ''
+
+
+def _csv_text(value):
+    text = str(value or '')
+    return "'" + text if text.lstrip().startswith(('=', '+', '-', '@')) or text[:1] in ('\t', '\r', '\n') else text
+
+
+def export_alert_events(path, events):
+    """Write the displayed log with China time and spreadsheet-safe text cells."""
+    with open(path, 'w', encoding='utf-8-sig', newline='') as output:
+        writer = csv.writer(output)
+        writer.writerow(('触发时间（上海）', '标的', '提醒', '周期', 'K线', '收盘', '指标值', '摆点'))
+        for alert, event in events:
+            writer.writerow((local_time(event.get('time')), _csv_text(alert.get('code')),
+                             _csv_text(event.get('text') or alert.get('name')),
+                             _csv_text(_event_period(alert, event)),
+                             _csv_text(event.get('bar')), _number(event.get('price')),
+                             _number(event.get('study_value')), _csv_text(event.get('pivot_bar'))))
+
+
+def _event_period(alert, event):
+    timeframe = event.get('timeframe') or alert.get('timeframe')
+    return PERIODS.get(timeframe, timeframe)
+
+
+class ChartAlertManager(tk.Toplevel):
+    def __init__(self, root, store):
+        super().__init__(root)
+        self.title('提醒管理')
+        self.geometry('1040x620')
+        self.minsize(760, 420)
+        self.store = store
+        self.search = tk.StringVar(self)
+        self.status = tk.StringVar(self, '全部')
+        self.summary = tk.StringVar(self)
+        self.now = datetime.now(timezone.utc).isoformat()
+        self.alerts = None
+        self.refresh_failed = False
+        self.visible_alerts = {}
+        self.visible_events = []
+        self.sort_alerts = (4, True)
+        self.sort_log = (0, True)
+        self.after_id = None
+
+        header = ttk.Frame(self, padding=(14, 12))
+        header.pack(fill=tk.X)
+        ttk.Label(header, text='搜索标的或提醒').pack(side=tk.LEFT)
+        ttk.Entry(header, textvariable=self.search, width=24).pack(side=tk.LEFT, padx=(8, 12))
+        self.status_picker = ttk.Combobox(header, values=STATUSES, textvariable=self.status,
+                                         state='readonly', width=9)
+        self.status_picker.pack(side=tk.LEFT)
+        ttk.Button(header, text='刷新', command=self.refresh, bootstyle='secondary').pack(side=tk.RIGHT)
+
+        self.tabs = ttk.Notebook(self)
+        self.tabs.pack(fill=tk.BOTH, expand=True, padx=14)
+        self.alert_table = self._table('提醒', ('标的', '名称', '周期', '状态', '最近触发'), (95, 280, 70, 90, 170))
+        self.log_table = self._table('触发记录', ('触发时间（上海）', '标的', '名称', '周期', 'K线', '收盘', '指标值'),
+                                     (160, 80, 160, 60, 135, 65, 65), log=True)
+
+        footer = ttk.Frame(self, padding=14)
+        footer.pack(fill=tk.X)
+        self.pause = ttk.Button(footer, text='暂停', command=lambda: self._manage('pause'), bootstyle='secondary')
+        self.resume = ttk.Button(footer, text='恢复', command=lambda: self._manage('resume'), bootstyle='secondary')
+        self.remove = ttk.Button(footer, text='删除', command=lambda: self._manage('delete'), bootstyle='danger-outline')
+        self.export = ttk.Button(footer, text='导出 CSV', command=self._export, bootstyle='secondary')
+        for button in (self.pause, self.resume, self.remove, self.export):
+            button.pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(self, textvariable=self.summary, padding=(14, 0, 14, 12)).pack(fill=tk.X)
+
+        self.alert_table.bind('<<TreeviewSelect>>', lambda _: self._buttons())
+        self.tabs.bind('<<NotebookTabChanged>>', lambda _: self._buttons())
+        self.search.trace_add('write', lambda *_: self._render())
+        self.status_picker.bind('<<ComboboxSelected>>', lambda _: self._render())
+        self.bind('<Destroy>', self._on_destroy, add='+')
+        self._buttons()
+        self._tick()
+
+    def _table(self, title, columns, widths, log=False):
+        page = ttk.Frame(self.tabs)
+        self.tabs.add(page, text=title)
+        keys = tuple(str(i) for i in range(len(columns)))
+        table = ttk.Treeview(page, columns=keys, show='headings', selectmode='browse')
+        for i, (name, width) in enumerate(zip(columns, widths)):
+            table.heading(keys[i], text=name, command=lambda column=i: self._sort(column, log))
+            table.column(keys[i], width=width, minwidth=55, stretch=i == (2 if log else 1))
+        scrollbar = ttk.Scrollbar(page, orient=tk.VERTICAL, command=table.yview)
+        table.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        table.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        return table
+
+    def _sort(self, column, log):
+        current = self.sort_log if log else self.sort_alerts
+        order = (column, not current[1] if current[0] == column else False)
+        if log:
+            self.sort_log = order
+        else:
+            self.sort_alerts = order
+        self._render()
+
+    def refresh(self):
+        try:
+            alerts = self.store.chart_alerts()
+        except (OSError, DatabaseError, ValueError, TypeError) as error:
+            self.refresh_failed = True
+            self.summary.set(f'读取提醒失败 · {error}')
+            return
+        recovered, self.refresh_failed = self.refresh_failed, False
+        previous, self.now = self.now, datetime.now(timezone.utc).isoformat()
+        if alerts != self.alerts or any(alert.get('expires') and alert_status(alert, previous) != alert_status(alert, self.now)
+                                       for _, alert in alerts):
+            self.alerts = alerts
+            self._render()
+        elif recovered:
+            self._buttons()
+
+    def _tick(self):
+        self.after_id = None
+        self.refresh()
+        self.after_id = self.after(5000, self._tick)
+
+    def _on_destroy(self, event):
+        if event.widget is self and self.after_id is not None:
+            self.after_cancel(self.after_id)
+            self.after_id = None
+
+    def _selected(self):
+        selected = self.alert_table.selection()
+        return self.visible_alerts.get(selected[0]) if selected else None
+
+    def _matches(self, alert, name=''):
+        query = self.search.get().strip().casefold()
+        return any(query in str(value).casefold() for value in (alert.get('code'), alert.get('name'), name))
+
+    def _render(self):
+        selected = self._selected()
+        selected_key = (selected[0], selected[1]['id']) if selected else None
+        entries, events = [], []
+        for identity, alert in self.alerts or []:
+            if self._matches(alert):
+                status = alert_status(alert, self.now)
+                if self.status.get() in ('全部', status):
+                    log = alert.get('events', [])
+                    values = (alert['code'], alert['name'], PERIODS.get(alert['timeframe'], alert['timeframe']),
+                              status, local_time(log[-1].get('time')) if log else '')
+                    entries.append((values, identity, alert))
+            for event in alert.get('events', []):
+                if self._matches(alert, event.get('text', '')):
+                    values = (local_time(event.get('time')), alert['code'], event.get('text') or alert['name'],
+                              _event_period(alert, event), event.get('bar', ''), _number(event.get('price')),
+                              _number(event.get('study_value')))
+                    events.append((values, alert, event))
+
+        alert_position, log_position = self.alert_table.yview()[0], self.log_table.yview()[0]
+        self.alert_table.delete(*self.alert_table.get_children())
+        self.log_table.delete(*self.log_table.get_children())
+        self.visible_alerts = {}
+        self.visible_events = []
+        column, reverse = self.sort_alerts
+        for values, identity, alert in sorted(entries, key=lambda item: str(item[0][column]).casefold(), reverse=reverse):
+            iid = self.alert_table.insert('', tk.END, values=values)
+            self.visible_alerts[iid] = (identity, alert)
+            if (identity, alert['id']) == selected_key:
+                self.alert_table.selection_set(iid)
+        column, reverse = self.sort_log
+        for values, alert, event in sorted(events, key=lambda item: self._log_key(item[0][column]), reverse=reverse):
+            self.log_table.insert('', tk.END, values=values)
+            self.visible_events.append((alert, event))
+        self.alert_table.yview_moveto(alert_position)
+        self.log_table.yview_moveto(log_position)
+        self._buttons()
+
+    @staticmethod
+    def _log_key(value):
+        return (1, value) if type(value) in (int, float) else (0, str(value).casefold())
+
+    def _buttons(self):
+        showing_log = self.tabs.index('current') == 1
+        selected = None if showing_log else self._selected()
+        alert = selected[1] if selected else None
+        status = alert_status(alert, self.now) if alert else ''
+        self.pause.configure(state='normal' if status == '已启用' else 'disabled')
+        self.resume.configure(state='normal' if status in ('已暂停', '已触发') else 'disabled')
+        self.remove.configure(state='normal' if alert else 'disabled')
+        self.export.configure(state='normal' if showing_log and self.visible_events else 'disabled')
+        self.status_picker.configure(state='disabled' if showing_log else 'readonly')
+        if alert:
+            self.summary.set(f"{alert['source']} · {alert['adjustment']} · {alert.get('status', '')}")
+        elif showing_log:
+            self.summary.set(f'{len(self.visible_events)} 条触发记录')
+        else:
+            self.summary.set(f'{len(self.visible_alerts)} 条提醒')
+
+    def _manage(self, action):
+        selected = self._selected()
+        if not selected:
+            return
+        identity, alert = selected
+        if action == 'delete' and not messagebox.askyesno(
+                '删除提醒', f"删除「{alert['name']}」和它的本机触发记录？", parent=self):
+            return
+        try:
+            manage_alert(self.store, identity, alert['id'], action, datetime.now(timezone.utc).isoformat())
+        except (OSError, DatabaseError, ValueError, TypeError) as error:
+            messagebox.showerror('提醒操作未完成', str(error), parent=self)
+        self.refresh()
+
+    def _export(self):
+        if not self.visible_events:
+            return
+        path = filedialog.asksaveasfilename(parent=self, title='保存触发记录',
+                                            defaultextension='.csv', filetypes=[('CSV', '*.csv')])
+        if not path:
+            return
+        try:
+            export_alert_events(path, self.visible_events)
+        except OSError as error:
+            messagebox.showerror('导出未完成', str(error), parent=self)
+        else:
+            self.summary.set(f'已导出 {len(self.visible_events)} 条触发记录')

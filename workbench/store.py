@@ -368,6 +368,12 @@ class Store:
         rows = self.rows('SELECT value FROM meta WHERE key=?', ('chart_workspace:'+identity,))
         return validate_document(json.loads(rows[0]['value'])) if rows else document()
 
+    def chart_alerts(self):
+        """Snapshot the alerts from all chart documents for the local manager."""
+        return [(row['key'].split(':', 1)[1], alert)
+                for row in self.rows("SELECT key,value FROM meta WHERE key GLOB 'chart_workspace:*'")
+                for alert in json.loads(row['value']).get('alerts', [])]
+
     def chart_strategy_visibility(self, scope):
         rows = self.rows('SELECT value FROM meta WHERE key=?', ('chart_strategy_visibility:' + scope,))
         return json.loads(rows[0]['value']) if rows else None
