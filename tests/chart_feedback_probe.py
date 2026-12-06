@@ -3,8 +3,34 @@ import json
 from pathlib import Path
 import sys
 import time
+from threading import Event
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def save_and_read_document(window, store, identity, edit_script=''):
+    previous_revision = store.chart_document(identity)['revision']
+    acknowledged = Event()
+    response = {}
+
+    def accept(result):
+        response['page'] = result
+        acknowledged.set()
+
+    # Wait for the final save in the current page before loading another page
+    # with its own save queue. An earlier edit can acknowledge the same data.
+    window.evaluate_js(f"""(async () => {{
+      {edit_script}
+      await savePrototypeState();
+      return {{revision:bridgeRevision, failed:bridgeSaveFailed,
+        status:document.querySelector('.save-state')?.textContent}};
+    }})()""", callback=accept)
+    assert acknowledged.wait(10), window.evaluate_js("document.querySelector('.save-state')?.textContent")
+    page = response['page']
+    saved = store.chart_document(identity)
+    assert isinstance(page, dict) and not page['failed'], page
+    assert saved['revision'] == page['revision'] > previous_revision, (page, saved['revision'])
+    return saved
 
 
 def verify_zone_alerts(window, store, boot, market, clock):
@@ -63,7 +89,7 @@ def verify_zone_alerts(window, store, boot, market, clock):
 
     load_through(1)
     clock[0] = date[1] + 'T19:00:10+08:00'
-    window.evaluate_js("""(() => {
+    saved = save_and_read_document(window, store, boot['identity'], """
       const view=canvas._view, start=bars.length-8;
       const point=(index,value)=>({index,value,x:view.xGlobal(index),y:view.y(value)});
       magnetEnabled=false;
@@ -73,10 +99,11 @@ def verify_zone_alerts(window, store, boot, market, clock):
       const fib=userObjects.at(-1);
       fib.fibExtend='right';
       fib.fibLevels=[0,.5,1].map(value=>({value,enabled:true,color:'#2962ff'}));
-      window.zoneProbe={box:box.id,fib:fib.id,saved:false};
-      savePrototypeState().then(()=>{zoneProbe.saved=!bridgeSaveFailed;});
-    })()""")
-    wait_page("window.zoneProbe?.saved===true")
+      window.zoneProbe={box:box.id,fib:fib.id};
+    """)
+    assert set(window.evaluate_js('Object.values(zoneProbe)')) <= {
+        drawing['id'] for drawing in saved['drawings']
+    }
 
     def quick_alert(tool):
         window.evaluate_js(f"""(() => {{
@@ -307,12 +334,8 @@ def run(folder):
               return {channelStages:3,channelHandles:6,rejectSameBar:true,textHintBoundary:true,rightCancelPhases:3,temporaryRuler:true,
                 cursorModes:5,endpointLayout:true,modalBounds:true,objects:userObjects.length};
             })()""")
-            window.evaluate_js('window.feedbackSaved=false;savePrototypeState().then(()=>{window.feedbackSaved=!bridgeSaveFailed;});')
-            deadline = time.monotonic() + 10
-            while not window.evaluate_js('window.feedbackSaved'):
-                assert time.monotonic() < deadline, window.evaluate_js("document.querySelector('.save-state').textContent")
-                time.sleep(.05)
-            saved = store.chart_document(boot['identity'])
+            identity = boot['identity']
+            saved = save_and_read_document(window, store, identity)
             assert len(saved['drawings']) == 2
             assert all(d['kind'] != 'ruler' for d in saved['drawings'])
             reopened = workspace_boot(store, context)
@@ -323,11 +346,9 @@ def run(folder):
             # Save through the real bridge, then rebuild and reload the production
             # page. Eraser must not leak into the boot whitelist or startup mode.
             for mode in ('cross', 'dot', 'arrow', 'highlight'):
-                window.evaluate_js(f"setChartCursor('{mode}');setChartCursor('eraser');window.cursorSaved=false;savePrototypeState().then(()=>{{window.cursorSaved=!bridgeSaveFailed;}});")
-                deadline = time.monotonic() + 10
-                while not window.evaluate_js('window.cursorSaved'):
-                    assert time.monotonic() < deadline, 'cursor save did not complete'
-                    time.sleep(.05)
+                saved = save_and_read_document(window, store, identity,
+                    f"setChartCursor('{mode}');setChartCursor('eraser');")
+                assert saved['settings']['web_state']['indicators']['cursor_mode'] == mode
                 reopened = workspace_boot(store, context)
                 assert reopened['state']['indicators']['cursor_mode'] == mode
                 fresh, _ = _materialize_page(folder / f'reload-{mode}' / 'chart.json', reopened)
@@ -336,7 +357,11 @@ def run(folder):
                 fresh.write_text(html, encoding='utf-8')
                 window.load_url(fresh.as_uri())
                 deadline = time.monotonic() + 10
-                while not window.evaluate_js(f"document.body?.dataset.feedbackReload==='{mode}'&&typeof canvas!=='undefined'&&!!canvas._view&&canvas.dataset.cursor==='{mode}'"):
+                while not window.evaluate_js(
+                    f"document.body?.dataset.feedbackReload==='{mode}'&&typeof canvas!=='undefined'"
+                    f"&&!!canvas._view&&canvas.dataset.cursor==='{mode}'"
+                    "&&typeof window.pywebview?.api?.save_state==='function'"
+                ):
                     assert time.monotonic() < deadline, f'{mode} startup did not restore'
                     time.sleep(.05)
                 assert window.evaluate_js('feedbackErrors') == []

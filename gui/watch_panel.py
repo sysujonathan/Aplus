@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 import time
 from pathlib import Path
@@ -119,6 +120,7 @@ class WatchPanel(ttk.Frame):
         self.tree.tag_configure("row_odd", background=APP_BG)
         self.tree._obs = {}    # iid -> observation_id
         self.tree._codes = {}  # iid -> code
+        self.tree._sections = {}
         for color, value in FLAGS.items():
             self.tree.tag_configure('flag:' + color, foreground=value)
         self.hint = tk.StringVar(value='自选表设置无法读取，原设置已保留；暂用全部关注' if self.views.error else '拖动排序 · 拖出列表放入图格')
@@ -255,47 +257,52 @@ class WatchPanel(ttk.Frame):
         children = self.tree.get_children()
         if children:
             self.tree.delete(*children)
-        self.tree._obs, self.tree._codes = {}, {}
-        rows = self.views.visible(getattr(self, '_all_rows', []), self.query.get())
+        self.tree._obs, self.tree._codes, self.tree._sections = {}, {}, {}
+        manual_rows = self.views.visible(getattr(self, '_all_rows', []))
+        sections = self.views.sections()
+        group_order = self.views.section_names(row['code'] for row in manual_rows)
+        query = self.query.get().strip()
+        rows = self.views.visible(manual_rows, query) if query else manual_rows
         column, reverse = self._sort
         if column:
             rows.sort(key=lambda row: self._sort_key(row, column), reverse=reverse)
-        self._display_rows = rows
-        groups = self.views.data['sections'].get(self.views.data['active'], {})
-        order = list(dict.fromkeys(groups.get(row['code'], '') for row in rows))
-        rows = [row for group in order for row in rows if groups.get(row['code'], '') == group]
-        self._display_rows = rows
-        shown_group = None
-        for number, row in enumerate(rows, 1):
-            code = row['code']
-            group = groups.get(code, '')
-            if group and group != shown_group:
-                heading = {c:'' for c in COLUMNS}
-                heading['name'] = '── ' + group
-                self.tree.insert('',tk.END,values=[heading[c] for c in COLUMNS],tags=('row_even',))
-            shown_group = group
-            quote = self._quotes.get(code, {})
-            price, previous = quote.get('price'), quote.get('previous_close')
-            delta = price - previous if price is not None and previous else None
-            from .trade_management import _price
-            values = dict(row, number=number, code=numeric_stock_code(code),
-                flag='●' if self.views.data['flags'].get(code) else '·',
-                price=_price(price, code), change=_price(delta, code),
-                percent=f'{delta / previous * 100:+.2f}%' if delta is not None else '—',
-                asof=(str(quote.get('quote_time') or quote.get('date', '—')) +
-                      (' · 复权收盘' if quote.get('adjusted') else ' · 收盘' if quote.get('source')=='history' else
-                       ' · 腾讯' if quote.get('source')=='tencent' else ' · 新浪' if quote.get('source')=='sina' else '')),
-                notes='✎' if row['notes'] else '',
-                strategy=row['strategy'] or '手动关注')
-            tags = ['row_even' if number % 2 == 0 else 'row_odd']
-            flag = self.views.data['flags'].get(code)
-            if flag:
-                tags.append('flag:' + flag)
-            iid = self.tree.insert('', tk.END, values=[values.get(c, '') for c in COLUMNS], tags=tags)
-            self.tree._obs[iid], self.tree._codes[iid] = row['observation_id'], code
+        buckets = {name: [] for name in ('', *group_order)}
+        for row in rows:
+            buckets[sections.get(row['code'], '')].append(row)
+        self._display_rows = []
+        for group, members in buckets.items():
+            if group and (members or not query):
+                heading = ['── ' + group if col == 'name' else '' for col in COLUMNS]
+                iid = self.tree.insert('', tk.END, values=heading, tags=('row_even',))
+                self.tree._sections[iid] = group
+            for row in members:
+                self._display_rows.append(row)
+                self._insert_watch_row(row, len(self._display_rows))
         if selected:
             self.select_code(selected)
         self._fit_columns()
+
+    def _insert_watch_row(self, row, number):
+        code = row['code']
+        quote = self._quotes.get(code, {})
+        price, previous = quote.get('price'), quote.get('previous_close')
+        delta = price - previous if price is not None and previous else None
+        from .trade_management import _price
+        values = dict(row, number=number, code=numeric_stock_code(code),
+            flag='●' if self.views.data['flags'].get(code) else '·',
+            price=_price(price, code), change=_price(delta, code),
+            percent=f'{delta / previous * 100:+.2f}%' if delta is not None else '—',
+            asof=(str(quote.get('quote_time') or quote.get('date', '—')) +
+                  (' · 复权收盘' if quote.get('adjusted') else ' · 收盘' if quote.get('source')=='history' else
+                   ' · 腾讯' if quote.get('source')=='tencent' else ' · 新浪' if quote.get('source')=='sina' else '')),
+            notes='✎' if row['notes'] else '',
+            strategy=row['strategy'] or '手动关注')
+        tags = ['row_even' if number % 2 == 0 else 'row_odd']
+        flag = self.views.data['flags'].get(code)
+        if flag:
+            tags.append('flag:' + flag)
+        iid = self.tree.insert('', tk.END, values=[values.get(c, '') for c in COLUMNS], tags=tags)
+        self.tree._obs[iid], self.tree._codes[iid] = row['observation_id'], code
 
     def _fit_columns(self, _event=None):
         """Reserve readable compact fields; give the name all remaining space."""
@@ -427,12 +434,28 @@ class WatchPanel(ttk.Frame):
 
     def _rebuild_list_menu(self):
         menu = tk.Menu(self.list_button, tearoff=False)
-        values = [('all', '全部关注')] + [(item['id'], item['name']) for item in self.views.data['lists']]
+        favorites = set(self.views.data['favorite_lists'])
+        entries = sorted(self.views.data['lists'], key=lambda item: item['id'] not in favorites)
+        values = [('all', '全部关注')] + [(item['id'], item['name']) for item in entries]
         for identity, name in values:
-            menu.add_command(label=name, command=lambda i=identity: self._choose_list(i))
+            label = '★  ' + name if identity in favorites else name
+            menu.add_command(label=label, command=lambda i=identity: self._choose_list(i))
         menu.add_separator()
         menu.add_command(label='新建自选表', command=self._new_list)
+        menu.add_command(label='复制当前自选表…', command=self._copy_list,
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
+        active = self.views.data['active']
+        menu.add_command(label='取消自选表星标' if active in favorites else '星标当前自选表',
+                         command=lambda: self._view_action(self.views.toggle_favorite),
+                         state=tk.NORMAL if self.store is not None and active != 'all' else tk.DISABLED)
         menu.add_command(label='管理自选表…', command=self._manage_lists)
+        menu.add_command(label='新建分组…', command=self._create_section,
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
+        menu.add_separator()
+        menu.add_command(label='导入 TradingView 自选表…', command=self._import_tv_watchlist,
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
+        menu.add_command(label='导出 TradingView TXT…', command=self._export_tv_watchlist,
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
         self.list_button.configure(menu=menu)
         self.list_name.set(dict(values).get(self.views.data['active'], '全部关注'))
 
@@ -459,6 +482,19 @@ class WatchPanel(ttk.Frame):
         name = simpledialog.askstring('新建自选表', '名称：', parent=self)
         if name:
             self._view_action(lambda: self.views.create(name))
+
+    def _copy_list(self):
+        default = self.list_name.get()[:37] + ' 副本'
+        name = simpledialog.askstring('复制自选表', '请输入副本名称。', initialvalue=default, parent=self)
+        if name is None:
+            return
+
+        def copy_list():
+            self.views.copy_current(name, self._section_codes())
+            self._sort = (None, False)
+            self.query.set('')
+
+        self._view_action(copy_list)
 
     def _view_action(self, action):
         try:
@@ -517,7 +553,7 @@ class WatchPanel(ttk.Frame):
         menu.add_command(label='恢复手动排序', command=lambda: (setattr(self, '_sort', (None, False)), self._render_rows()))
         menu.add_command(label='刷新本地行情列', command=self._request_quotes)
         menu.add_command(label='导入代码 CSV…', command=self._import_csv)
-        menu.add_command(label='导出当前自选表…', command=self._export_csv)
+        menu.add_command(label='导出当前自选表 CSV…', command=self._export_csv)
         menu.add_command(label='市值 / PE / 财务：尚无可信数据源', state=tk.DISABLED)
         menu.tk_popup(self.settings_button.winfo_rootx(), self.settings_button.winfo_rooty() + self.settings_button.winfo_height())
 
@@ -541,6 +577,79 @@ class WatchPanel(ttk.Frame):
         except Exception as exc:
             self.hint.set(str(exc))
         return 'break'
+
+    @staticmethod
+    def _tv_skipped_summary(skipped):
+        sample = '\n'.join(code[:50] for code in skipped[:8])
+        suffix = '\n…' if len(skipped) > 8 else ''
+        return f'{len(skipped)} 个无法转换\n{sample}{suffix}'
+
+    def _import_tv_watchlist(self):
+        from workbench.tv_watchlist import read_watchlist
+
+        path = filedialog.askopenfilename(parent=self, title='导入 TradingView 自选表',
+                                          filetypes=[('TradingView TXT', '*.txt')])
+        if not path:
+            return
+        try:
+            preview = read_watchlist(path)
+            if not preview.codes and (preview.unsupported or not preview.section_names):
+                details = self._tv_skipped_summary(preview.unsupported) if preview.unsupported else ''
+                raise ValueError('文件中没有可识别的标的' + ('\n' + details if details else ''))
+            counts = f'{len(preview.codes)} 个标的 · {len(preview.section_names)} 个分组'
+            if preview.duplicates:
+                counts += f' · 合并 {preview.duplicates} 项重复代码'
+            if preview.unsupported:
+                counts += '\n' + self._tv_skipped_summary(preview.unsupported)
+                counts += '\n确认后仅导入可识别的标的。'
+            default = Path(path).stem.strip()[:40]
+            names = {'全部关注', *(item['name'] for item in self.views.data['lists'])}
+            name, number = default, 2
+            while name in names:
+                suffix = f' ({number})'
+                name = default[:40-len(suffix)].rstrip() + suffix
+                number += 1
+            name = simpledialog.askstring('导入 TradingView 自选表',
+                counts + '\n\n请输入新自选表名称。', initialvalue=name, parent=self)
+            if name is None:
+                return
+            try:
+                self.views.import_list(name, preview.codes, preview.sections, preview.section_names)
+            except Exception:
+                self.views.reload()
+                self._rebuild_list_menu()
+                self._render_rows()
+                raise
+        except Exception as exc:
+            messagebox.showerror('导入未完成', str(exc), parent=self)
+            return
+        self._sort = (None, False)
+        self.query.set('')
+        self._rebuild_list_menu()
+        self.reload()
+
+    def _export_tv_watchlist(self):
+        from workbench.tv_watchlist import format_watchlist, write_watchlist
+
+        try:
+            if self._loading or self._read_error:
+                raise ValueError('请先完成自选表加载再导出')
+            codes = self._section_codes()
+            text, unsupported = format_watchlist(codes, self.views.sections(), self.views.section_names(codes))
+            if not text:
+                details = self._tv_skipped_summary(unsupported) if unsupported else ''
+                raise ValueError('当前自选表没有可导出的 TradingView 标的或分组' + ('\n' + details if details else ''))
+            if unsupported and not messagebox.askyesno('导出 TradingView TXT',
+                    self._tv_skipped_summary(unsupported) + '\n继续导出其余标的？', parent=self):
+                return
+            name = re.sub(r'[<>:"/\\|?*]', '-', self.list_name.get()).strip(' .')
+            path = filedialog.asksaveasfilename(parent=self, title='导出 TradingView TXT',
+                    initialfile=f'Aplus-{name or "自选表"}.txt', defaultextension='.txt',
+                    filetypes=[('TradingView TXT', '*.txt')])
+            if path:
+                write_watchlist(path, text)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror('导出未完成', str(exc), parent=self)
 
     def _import_csv(self):
         path = filedialog.askopenfilename(parent=self, filetypes=[('CSV', '*.csv')])
@@ -692,16 +801,15 @@ class WatchPanel(ttk.Frame):
             inside = (self.tree.winfo_rootx() <= event.x_root < self.tree.winfo_rootx() + self.tree.winfo_width()
                       and self.tree.winfo_rooty() <= event.y_root < self.tree.winfo_rooty() + self.tree.winfo_height())
             if self._dragging and self._drag_item and inside:
-                target = self.tree._codes.get(self.tree.identify_row(event.y))
-                codes = [r['code'] for r in self._display_rows]
+                iid = self.tree.identify_row(event.y)
+                target = self.tree._codes.get(iid)
+                group = self.tree._sections.get(iid)
                 code = self._drag_item[0]
-                if target and target != code:
-                    codes.remove(code)
-                    codes.insert(codes.index(target), code)
-                    # Keep filtered-out members' relative order too.
-                    codes += [r['code'] for r in self.views.visible(self._all_rows) if r['code'] not in codes]
+                if group is not None or (target and target != code):
+                    if group is None:
+                        group = self.views.sections().get(target, '')
                     self._sort = (None, False)
-                    self._view_action(lambda: self.views.reorder(codes))
+                    self._move_to_section(code, group, target)
             elif self._dragging and self._drag_item and self.on_drop:
                 code, observation_id = self._drag_item
                 self.on_drop(code, observation_id, event.x_root, event.y_root)
@@ -719,6 +827,10 @@ class WatchPanel(ttk.Frame):
     # ---- 右键菜单 ----
     def _context_menu(self, event):
         iid = self.tree.identify_row(event.y)
+        group = self.tree._sections.get(iid)
+        if group is not None:
+            self._section_menu(group).tk_popup(event.x_root, event.y_root)
+            return
         if iid not in self.tree._codes:
             return
         self.tree.selection_set(iid)
@@ -738,7 +850,13 @@ class WatchPanel(ttk.Frame):
         lists.add_command(label='新建自选表…', command=self._new_list)
         menu.add_cascade(label='添加到自选表', menu=lists)
         menu.add_command(label="修改备注", command=lambda: self._edit_notes(code))
-        menu.add_command(label='分组标签…', command=lambda:self._set_section(code))
+        sections = tk.Menu(menu, tearoff=False)
+        for group in ('', *self.views.section_names(self._section_codes())):
+            sections.add_command(label=group or '移出当前分组',
+                                 command=lambda target=group: self._move_to_section(code, target))
+        sections.add_separator()
+        sections.add_command(label='新建分组并移入…', command=lambda: self._create_section(code))
+        menu.add_cascade(label='分组', menu=sections)
         from workbench.external_quotes import EXTERNAL_WATCH_NAMES
         if code not in EXTERNAL_WATCH_NAMES:
             menu.add_command(label='添加到当前图比较', command=lambda: self.on_compare(code) if self.on_compare else None,
@@ -768,16 +886,39 @@ class WatchPanel(ttk.Frame):
             self._save_view()
             self._render_rows()
 
-    def _set_section(self, code):
-        groups = self.views.data['sections'].setdefault(self.views.data['active'], {})
-        text = simpledialog.askstring('分组标签', '输入分组名（留空取消分组；不自动推断行业）：', initialvalue=groups.get(code,''), parent=self)
-        if text is None:
-            return
-        if len(text)>40:
-            messagebox.showerror('名称过长','分组名最多 40 字。',parent=self); return
-        if text.strip():groups[code]=text.strip()
-        else:groups.pop(code,None)
-        self._save_view();self._render_rows()
+    def _section_codes(self):
+        return [row['code'] for row in self.views.visible(getattr(self, '_all_rows', []))]
+
+    def _create_section(self, code=None):
+        name = simpledialog.askstring('新建分组', '请输入分组名称。', parent=self)
+        if name is not None:
+            self._view_action(lambda: self.views.create_section(name, self._section_codes(), code=code))
+
+    def _move_to_section(self, code, group, before=None):
+        self._view_action(lambda: self.views.move_symbol(code, group, self._section_codes(), before))
+
+    def _section_menu(self, name):
+        codes = self._section_codes()
+        names = self.views.section_names(codes)
+        index = names.index(name)
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label='重命名分组…', command=lambda: self._rename_section(name))
+        menu.add_command(label='上移分组', state=tk.NORMAL if index > 0 else tk.DISABLED,
+                         command=lambda: self._view_action(lambda: self.views.reorder_section(name, -1, codes)))
+        menu.add_command(label='下移分组', state=tk.NORMAL if index < len(names) - 1 else tk.DISABLED,
+                         command=lambda: self._view_action(lambda: self.views.reorder_section(name, 1, codes)))
+        menu.add_separator()
+        menu.add_command(label='移除分组…', command=lambda: self._remove_section(name))
+        return menu
+
+    def _rename_section(self, old):
+        name = simpledialog.askstring('重命名分组', '请输入新的分组名称。', initialvalue=old, parent=self)
+        if name is not None:
+            self._view_action(lambda: self.views.rename_section(old, name, self._section_codes()))
+
+    def _remove_section(self, name):
+        if messagebox.askyesno('移除分组', f'移除「{name}」并将组内标的移至未分组？', parent=self):
+            self._view_action(lambda: self.views.remove_section(name, self._section_codes()))
 
     # ---- 写：修改备注（update_watch）----
     def _edit_notes(self, code):

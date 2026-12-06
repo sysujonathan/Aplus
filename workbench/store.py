@@ -818,8 +818,8 @@ class Store:
             self.event(None, '手动加入关注', code=code)
         return code
 
-    def import_manual_watches(self, codes, view_data, expected_revision):
-        """CSV codes and view membership commit together; preserve existing notes/plans."""
+    def import_manual_watches(self, codes, view_data, expected_revision, *, preserve_active=False):
+        """Imported codes and view membership commit together; preserve existing notes/plans."""
         from .external_quotes import watch_code
         from .watch_views import WatchViews
         codes = list(dict.fromkeys(watch_code(code) for code in codes))
@@ -832,8 +832,10 @@ class Store:
             if current['revision'] != expected_revision:
                 raise ValueError('自选表已在另一窗口更改，未导入任何代码')
             for code in codes:
+                stamp = now()
                 self.execute('INSERT INTO watchlist VALUES(?,?,?,1,?,?) ON CONFLICT(code) DO UPDATE SET '
-                             'active=1,updated=excluded.updated', (code, '', '', now(), now()))
+                             'active=1,updated=excluded.updated WHERE ?=0 OR watchlist.active=0',
+                             (code, '', '', stamp, stamp, int(preserve_active)))
             saved = {'revision': expected_revision+1, 'data': view_data}
             self.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                          ('ui:watch_views', dumps(saved)))
