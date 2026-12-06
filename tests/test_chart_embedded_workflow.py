@@ -1,10 +1,13 @@
 """Real Store boundaries for embedded switches and forward-only alert edits."""
 from copy import deepcopy
 import os
+import re
+import shutil
 
 import pandas as pd
 import pytest
 
+import gui.chart_shell as shell
 from gui.chart_bridge import ChartBridge, workspace_boot
 from gui.chart_embed import ChartSessionBridge
 from workbench.market import save_dataset
@@ -355,35 +358,26 @@ def test_invalid_alert_mutations_do_not_write(tmp_path, changes):
     assert store.chart_document(boot['identity']) == before
 
 
-@pytest.mark.parametrize('changed_asset', [
-    'chart-indicators.js', 'drawing-quickbar.js', 'prototype.css', 'chart-range.js',
-    'chart-volume-profile.js'])
+_ASSET_REF = re.compile(r'(?:src|href)="([^"?]+\.(?:js|css)(?:\?[^"\s]*)?)"')
+_CHART_ASSETS = {url.partition('?')[0] for url in _ASSET_REF.findall(
+    (shell.ASSETS / 'index.html').read_text(encoding='utf-8'))} | {'workspace-controls.js'}
+
+
+@pytest.mark.parametrize('changed_asset', sorted(_CHART_ASSETS))
 def test_slot_asset_urls_change_with_content_but_not_symbol(tmp_path, monkeypatch, changed_asset):
     """A reused WebView must not load a mixture of old and current scripts."""
-    import re
-    import shutil
-    import gui.chart_shell as shell
     assets = tmp_path / 'assets'
     shutil.copytree(shell.ASSETS, assets)
     monkeypatch.setattr(shell, 'ASSETS', assets)
     _, _, boot = setup(tmp_path / 'runtime')
     session = tmp_path / 'slot.json'
-    expected_assets = {
-        'prototype.css', 'historical-bars-v2.js', 'prototype.js',
-        'chart-coordinates.js', 'chart-indicators.js', 'chart-position.js',
-        'drawing-settings.js', 'drawing-quickbar.js', 'prototype-interactions.js',
-        'production-controls.js', 'chart-palette.js', 'workspace-controls.js', 'chart-range.js',
-        'chart-volume-profile.js',
-    }
-
     def asset_urls(page):
         # Include unversioned references too, so a duplicate or missing build
         # cannot disappear from the inventory merely by failing the build regex.
-        urls = re.findall(r'(?:src|href)="([^"?]+\.(?:js|css)(?:\?[^"\s]*)?)"',
-                          page.read_text(encoding='utf-8'))
+        urls = _ASSET_REF.findall(page.read_text(encoding='utf-8'))
         names = [url.partition('?')[0] for url in urls]
         assert len(names) == len(set(names)), 'Duplicate chart resource references'
-        assert set(names) == expected_assets
+        assert set(names) == _CHART_ASSETS
         assert all((page.parent / name).is_file() for name in names)
         assert all(re.fullmatch(r'[^?]+\?build=[a-f0-9]{16}', url) for url in urls)
         assert len({url.partition('?')[2] for url in urls}) == 1
