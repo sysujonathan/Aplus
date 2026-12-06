@@ -1,0 +1,178 @@
+(() => {
+  const model=AplusSessionProfile, volume=AplusVolumeProfile;
+  const colors={up:'#2dafa4',down:'#e17479',poc:'#e7b562',area:'#8797c1'};
+
+  function line(ctx,x1,y1,x2,y2,color) {
+    ctx.strokeStyle=color;
+    ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+  }
+
+  function levelRect(view,level) {
+    const a=view.y(level.low), b=view.y(level.high);
+    return [a===b ? a-2 : Math.min(a,b),Math.max(1,Math.abs(a-b)||4)];
+  }
+
+  function levelsGuide(ctx,view,profile,left,right) {
+    ctx.save();
+    ctx.setLineDash([2,3]);
+    line(ctx,left,view.y(profile.vah),right,view.y(profile.vah),colors.area);
+    line(ctx,left,view.y(profile.val),right,view.y(profile.val),colors.area);
+    ctx.setLineDash([]);
+    line(ctx,left,view.y(profile.poc),right,view.y(profile.poc),colors.poc);
+    ctx.restore();
+  }
+
+  function drawSessionVolume(ctx,view,profile,left,right,mode) {
+    const value = row => mode==='delta' ? Math.abs(row.up-row.down) : row.total;
+    const max = Math.max(...profile.levels.map(value));
+    if (!max) {levelsGuide(ctx,view,profile,left,right);return;}
+    profile.levels.forEach((level,index)=>{
+      const [top,height]=levelRect(view,level);
+      const width=value(level)/max*(right-left);
+      ctx.globalAlpha = index>=profile.first && index<=profile.last ? .65 : .32;
+      ctx.fillStyle=mode==='delta' && level.down>level.up ? colors.down : colors.up;
+      if (mode==='split') {
+        const down=level.down/max*(right-left);
+        ctx.fillRect(right-width,top,width-down,height);
+        ctx.fillStyle=colors.down;
+        ctx.fillRect(right-down,top,down,height);
+      } else ctx.fillRect(right-width,top,width,height);
+    });
+    ctx.globalAlpha=1;
+    levelsGuide(ctx,view,profile,left,right);
+  }
+
+  function drawTpo(ctx,view,profile,left,right) {
+    const count=Math.max(...profile.levels.map(row=>row.blocks.size));
+    const cell=Math.min(12,(right-left-5)/count);
+    if (!(cell>0)) return;
+    ctx.font='10px Consolas, monospace';
+    ctx.textAlign='center';
+    profile.levels.forEach((level,index)=>{
+      const [top,height]=levelRect(view,level);
+      const active=index>=profile.first && index<=profile.last;
+      let x=left+4;
+      for (const block of level.blocks) {
+        ctx.fillStyle=active ? '#6173ad88' : '#4f587c66';
+        ctx.fillRect(x,top,Math.max(1,cell-1),Math.max(1,height-1));
+        if (cell>=8 && height>=11) {
+          ctx.fillStyle='#e1e7f8';
+          ctx.fillText(model.letters[block%model.letters.length],x+cell/2,top+height/2+3);
+        }
+        x+=cell;
+      }
+    });
+    levelsGuide(ctx,view,profile,left,right);
+    if (Number.isFinite(profile.firstLow)) {
+      line(ctx,left+1,view.y(profile.firstLow),left+1,view.y(profile.firstHigh),'#a9b5df');
+    }
+  }
+
+  function drawFootprint(ctx,view,profile,center,digits,sourceSize) {
+    const half=view.candleWidth*.42;
+    const peak=profile.levels[profile.peak].total;
+    ctx.font='10px Consolas, monospace';
+    profile.levels.forEach((level,index)=>{
+      if (!level.total) return;
+      const [top,height]=levelRect(view,level);
+      const inArea=index>=profile.first && index<=profile.last;
+      const downWidth=level.down/peak*half, upWidth=level.up/peak*half;
+      ctx.globalAlpha=inArea ? .67 : .38;
+      ctx.fillStyle=colors.down;
+      ctx.fillRect(center-downWidth,top,downWidth,height);
+      ctx.fillStyle=colors.up;
+      ctx.fillRect(center,top,upWidth,height);
+      ctx.globalAlpha=1;
+      if (height>=11 && half>=18) {
+        ctx.fillStyle='#e1e7f8';
+        ctx.textAlign='right';
+        if (level.down)ctx.fillText(digits(level.down),center-3,top+height/2+3,half-3);
+        ctx.textAlign='left';
+        if (level.up)ctx.fillText(digits(level.up),center+3,top+height/2+3,half-3);
+      }
+      if (level.upImbalance)line(ctx,center+half,top,center+half,top+height,colors.up);
+      if (level.downImbalance)line(ctx,center-half,top,center-half,top+height,colors.down);
+      if (index===profile.peak)line(ctx,center-half,top+height/2,center+half,top+height/2,colors.poc);
+    });
+    if (half>=18) {
+      ctx.textAlign='center';
+      ctx.fillStyle=colors.area;
+      ctx.fillText('Δ '+digits(profile.delta)+' · '+sourceSize+'分',center,view.y(profile.levels.at(-1).high)-5,half*2);
+    }
+  }
+
+  window.aplusDrawSessionStudies = (ctx,view,options) => {
+    const {settings,rows,unit,latest,clock,series,history,replayAt,source}=options;
+    const config=settings.session_profile || {};
+    const showVolume=settings.indicators_visible!==false && config.volume;
+    const showTpo=settings.indicators_visible!==false && config.tpo;
+    const showFootprint=settings.chart_type==='footprint';
+    if (!showVolume && !showTpo && !showFootprint) return;
+    const names=[showVolume && '会话量分布',showTpo && 'TPO',showFootprint && '成交量足迹'].filter(Boolean).join(' / ');
+    const size=Number(/^m(1|5|15|30|60)$/.exec(unit)?.[1]);
+    const sessions=clock?.sessions;
+    const notice=text=>{
+      ctx.save();ctx.fillStyle='#b3bdcd';ctx.font='11px Segoe UI';ctx.textAlign='left';
+      ctx.fillText(names+' · '+text,view.left+4,view.height-view.bottom+13,Math.max(1,view.plotWidth-8));
+      ctx.restore();
+    };
+    if (!sessions?.length || !/^腾讯/.test(source || '')) {
+      notice('需要 A 股腾讯分钟行情');
+      return;
+    }
+    if (!size) {notice('请选择分钟周期');return;}
+    const cutoff=model.cutoffMinute(Date.now(),replayAt,sessions);
+    const candidates=model.sources(series,history);
+    const bins=Number(config.bins)||24, area=Number(config.area)||70;
+    const finest=new Set();
+    let gaps=false, forming=false, missingTpo=false, footprintCount=0;
+    const plotRight=view.width-view.right;
+    ctx.save();
+    ctx.beginPath();ctx.rect(view.left,view.top,view.plotWidth,view.plotHeight);ctx.clip();
+    if (showVolume || showTpo) {
+      const groups=model.sessionGroups(rows,view.begin,view.end,latest,size,sessions,cutoff,config.split);
+      for (const group of groups) {
+        gaps ||= group.gaps;
+        forming ||= group.forming;
+        if (group.ambiguous) continue;
+        const sample=model.bestFiner(group.rows,size,candidates,sessions[0][0]) || {rows:group.rows,size};
+        const left=Math.max(view.left,view.xGlobal(group.first)-view.candleWidth/2);
+        const right=Math.min(plotRight,view.xGlobal(group.last)+view.candleWidth/2);
+        if (right-left<9) continue;
+        finest.add(sample.size);
+        if (showVolume) {
+          const profile=sample.rows.some(row=>row.volumePartial) ? null
+            : volume.estimateVolumeProfile(sample.rows,bins,area);
+          if (profile)drawSessionVolume(ctx,view,profile,right-Math.min(170,(right-left)*.42),right,config.mode);
+          else gaps=true;
+        }
+        if (showTpo) {
+          const profile=model.tpo(sample.rows,sample.size,group.sessions,Number(config.block)||30,bins,area);
+          if (profile)drawTpo(ctx,view,profile,left,left+Math.min(215,(right-left)*(showVolume ? .52 : .85)));
+          else missingTpo=true;
+        }
+      }
+    }
+    const compact=view.candleWidth<18;
+    if (showFootprint) {
+      const digits=new Intl.NumberFormat('zh-CN',{notation:'compact',maximumFractionDigits:1}).format;
+      view.rows.forEach((row,i)=>{
+        const stamp=volume.minuteStamp(row.date);
+        if (!(stamp<=cutoff) || model.sessionIndex(stamp,size,sessions)<0) return;
+        const sample=model.bestFiner([row],size,candidates,sessions[0][0]);
+        if (!sample) {gaps=true;return;}
+        const profile=model.footprint(sample.rows,bins,area,(Number(config.imbalance)||300)/100);
+        if (!profile) {gaps=true;return;}
+        footprintCount++;
+        finest.add(sample.size);
+        if(!compact)drawFootprint(ctx,view,profile,view.xGlobal(view.begin+i),digits,sample.size);
+      });
+    }
+    ctx.restore();
+    const details=[...finest].sort((a,b)=>a-b).map(value=>value+'分').join('/');
+    notice([details && details+'行情估算', gaps && '部分数据缺失', forming && '会话进行中',
+      missingTpo && 'TPO 需要等于或短于区块的分钟行情',
+      showFootprint && (!footprintCount ? '足迹缺少可核对的低周期数据' : compact ? '放大查看足迹' : '左跌量 / 右涨量')
+    ].filter(Boolean).join(' · ') || '当前视图暂无已收盘样本');
+  };
+})();

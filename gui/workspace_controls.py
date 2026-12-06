@@ -97,6 +97,8 @@ class WorkspaceControls:
                            ('lineBreak','新价线'),('kagi','卡吉图'),('pointFigure','点数图')]:
             more_types.add_radiobutton(label=label,variable=self._extra_chart_type,
                 value=kind,command=lambda k=kind:self.command('chartType',k))
+        more_types.add_radiobutton(label='成交量足迹',variable=self._extra_chart_type,value='footprint',
+            command=lambda:self.command('chartType','footprint'))
         self.chart_type_more.configure(menu=more_types)
         self._separator()
         self._top_button('indicators','指标',lambda:self.command('action','indicators'))
