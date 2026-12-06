@@ -933,6 +933,12 @@ function renderWorkspace(mode = 'all') {
   foregroundContext?.setTransform(ratio, 0, 0, ratio, 0, 0);
   const width = rect.width;
   const height = rect.height;
+  window.aplusRenderPriceMovement?.({
+    type:indicatorSettings.chart_type, settings:indicatorSettings, unit:activeTimeframeUnit,
+    period:periodLabel(activeTimeframeUnit), identity:chartBoot.identity, tick:chartBoot.priceStep,
+    rows:bars, lastIndex:replayIndex, replayAt:replayActive ? replayCutoffDate : null,
+    closeDates:chartBoot.seriesCloseDates?.[activeTimeframeUnit],dailyEnd:chartBoot.barClock?.sessions.at(-1)?.[1]
+  });
   const priceMode = indicatorSettings.price_scale || 'linear';
   const relativeMode = priceMode === 'percent' || priceMode === 'index100';
   const unavailable = document.querySelector('#relativePriceUnavailable');
@@ -2012,6 +2018,10 @@ function selectObject(id, x, y, refreshTree = true) {
 function objectAtSelection() { return userObjects.find(item => item.id === selectedId); }
 
 function startTool(type, button) {
+  if (window.aplusPriceMovementCanvas?.()) {
+    showToast('价格驱动图按价格事件定位。画线请切回普通 K 线。');
+    return false;
+  }
   rulerMeasurement=null;
   for(const id of ['drawingTextHint','drawingTextTooltip']){const hint=document.querySelector(`#${id}`);if(hint)hint.hidden=true;}
   if(type?.startsWith('cursor-')&&['dot','arrow','highlight','eraser'].includes(type.slice(7))){
@@ -4343,10 +4353,11 @@ function cleanSnapshotCanvas() {
     result.width=canvas.width;result.height=canvas.height+Math.round(header*ratio);
     const ctx=result.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);
     ctx.fillStyle=css('--bg');ctx.fillRect(0,0,result.width/ratio,result.height/ratio);
-    const background=typeof baseCanvas==='undefined'||!baseCanvas?canvas:baseCanvas;
+    const movementCanvas=window.aplusPriceMovementCanvas?.();
+    const background=movementCanvas || (typeof baseCanvas==='undefined'||!baseCanvas?canvas:baseCanvas);
     ctx.drawImage(background,0,header,canvas.width/ratio,canvas.height/ratio);
-    if(background!==canvas)ctx.drawImage(canvas,0,header,canvas.width/ratio,canvas.height/ratio);
-    if(typeof foregroundCanvas!=='undefined'&&foregroundCanvas)ctx.drawImage(foregroundCanvas,0,header,canvas.width/ratio,canvas.height/ratio);
+    if(!movementCanvas&&background!==canvas)ctx.drawImage(canvas,0,header,canvas.width/ratio,canvas.height/ratio);
+    if(!movementCanvas&&typeof foregroundCanvas!=='undefined'&&foregroundCanvas)ctx.drawImage(foregroundCanvas,0,header,canvas.width/ratio,canvas.height/ratio);
     ctx.fillStyle='#d1d4dc';ctx.font='12px "Microsoft YaHei",sans-serif';ctx.textAlign='left';
     ctx.fillText(document.querySelector('.instrument-title b').textContent,10,20);
     ctx.font='11px "Microsoft YaHei",sans-serif';
@@ -4354,7 +4365,7 @@ function cleanSnapshotCanvas() {
     const asof=replayActive?`回放截至 ${replayCutoffDate || bars[replayIndex].date}`:`行情截至 ${bars.at(-1).date}`;
     const provenance=[asof,chartBoot.source,chartBoot.adjustment].filter(Boolean).join(' · ');
     ctx.fillStyle='#9a9ca3';ctx.fillText(provenance,10,narrow?56:38);
-    if(indicatorSettings.ema&&indicatorSettings.indicators_visible!==false&&indicatorSettings['ema_'+activeTimeframeUnit]!==false){const rect=document.querySelector('.indicator-legend').getBoundingClientRect(),plot=wrap.getBoundingClientRect();
+    if(!movementCanvas&&indicatorSettings.ema&&indicatorSettings.indicators_visible!==false&&indicatorSettings['ema_'+activeTimeframeUnit]!==false){const rect=document.querySelector('.indicator-legend').getBoundingClientRect(),plot=wrap.getBoundingClientRect();
       const name=indicatorSettings.ema_inputs===false?'EMA':`EMA ${indicatorSettings.ema_length} ${indicatorSettings.ema_source}`;
       const value=indicatorSettings.ema_values===false?'':document.querySelector('.ema-value').textContent;
       ctx.fillStyle=indicatorSettings.ema_color;ctx.fillText(`${name}  ${value}`,rect.left-plot.left,rect.top-plot.top+header+14);}

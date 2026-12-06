@@ -131,7 +131,7 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
         return page, target
     for name in ("prototype.css", "historical-bars-v2.js", "prototype.js",
                  "chart-coordinates.js", "chart-indicators.js", "chart-position.js", "chart-range.js", "chart-volume-profile.js",
-                 "drawing-settings.js", "drawing-quickbar.js",
+                 "drawing-settings.js", "drawing-quickbar.js", "chart-price-movement.js", "price-movement-view.js",
                  "prototype-interactions.js", "production-controls.js", "chart-palette.js", "workspace-controls.js"):
         shutil.copyfile(ASSETS / name, target / name)
     for name in ("chart-technical-studies.js", "technical-study-panes.js"):

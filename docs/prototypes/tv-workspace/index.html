@@ -170,6 +170,10 @@
           <div id="drawingTextTooltip" role="tooltip" hidden></div>
           <div id="cursorIndicator" hidden></div>
           <div class="replay-watermark" id="replayWatermark">回放</div>
+          <section id="priceMovementView" aria-label="价格驱动图表" hidden>
+            <canvas aria-label="收盘价格事件图"></canvas>
+            <button type="button">图表设置</button>
+          </section>
           <div id="linkedReplayCurtain" hidden role="status"></div>
           <div class="chart-nav-controls" id="chartNavControls" aria-label="图表视图控制">
             <button id="navZoomOut" title="缩小时间范围" aria-label="缩小时间范围"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
@@ -426,6 +430,8 @@
   <script src="chart-volume-profile.js"></script>
   <script src="chart-indicators.js"></script>
   <script src="chart-position.js"></script>
+  <script src="chart-price-movement.js"></script>
+  <script src="price-movement-view.js"></script>
   <script src="drawing-settings.js?v=20261019-1"></script>
   <script src="drawing-quickbar.js"></script>
   <script src="chart-technical-studies.js"></script>

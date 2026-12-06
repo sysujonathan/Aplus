@@ -80,6 +80,17 @@ def test_future_pan_keeps_rendering_and_view_state_in_javascript():
     assert run_node('chart_future_pan_regression.cjs')['ok']
 
 
+def test_price_movement_close_boundaries_and_materialized_scripts(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
+    html = page.read_text(encoding='utf-8')
+    for name in ('chart-price-movement.js', 'price-movement-view.js'):
+        assert html.count(f'src="{name}?build=') == 1
+        assert (target / name).read_bytes() == (PROTOTYPE / name).read_bytes()
+    assert run_node('chart_price_movement.cjs')['ok']
+
+
 def test_mtr_selected_evidence_and_layout_in_production_javascript():
     assert run_node('chart_mtr_regression.cjs')['ok']
 
