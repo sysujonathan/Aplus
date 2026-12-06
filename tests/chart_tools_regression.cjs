@@ -536,7 +536,8 @@ Object.assign(context.indicatorSettings,{ema:true,ema_daily:true,ema_width:1.5,e
 context.indicatorSettings.extra_emas=[{length:60,color:'#bda0ff'}];
 context.extraEmaSeries=[];
 vm.runInContext(['sizeCanvas','drawHoldingLevels','volumePaneFor','formatBarVolume','storedAlertPeriod','drawVolumePane',
-  'drawCloseSeries','logPriceBounds','priceScaleCoordinates','relativePriceAxis','drawSessionBreaks','renderWorkspace'].map(extract).join('\n'),context);paths=[];
+  'drawCloseSeries','logPriceBounds','priceScaleCoordinates','relativePriceAxis','sharedComparisonScaleMode',
+  'drawSessionBreaks','renderWorkspace'].map(extract).join('\n'),context);paths=[];
 vm.runInContext('calculateEma();renderWorkspace()',context);
 assert.equal(context.extraEmaSeries[0].values.length,2,'extra EMA uses only the replay-visible prefix');
 assert.equal(paths.find(path=>path.color==='#bda0ff').points.length,2);
@@ -750,8 +751,14 @@ assert.equal(relativeView.axisPrice(relativeView.rows[0].close),'100.00');
 assert.equal(relativeView.axisPrice(relativeView.rows[0].close*1.1),'110.00');
 context.window.aplusSharedComparison = () => ({base:35, low:-5, high:25, lines:[]});
 vm.runInContext('renderWorkspace()',context);
+assert.equal(context.canvas._view.axisPrice(35),'100.00','shared comparison starts from the current relative mode');
+const indexY = context.canvas._view.y(40);
+context.indicatorSettings.comparison_scale = 'percent';
+vm.runInContext('renderWorkspace()',context);
 assert.equal(context.canvas._view.axisPrice(35),'0.00%','shared comparison uses the first common close');
+assert.equal(context.canvas._view.y(40),indexY,'switching display modes preserves the price mapping');
 assert.equal(context.indicatorSettings.price_scale,'index100','shared comparison keeps the saved main axis mode');
+delete context.indicatorSettings.comparison_scale;
 delete context.window.aplusSharedComparison;
 vm.runInContext('renderWorkspace()',context);
 relativeView = context.canvas._view;
