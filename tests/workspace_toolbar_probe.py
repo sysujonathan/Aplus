@@ -121,6 +121,37 @@ def child(session):
                           dialog.close();
                           return indicatorSettings.horizontal_grid===false;
                         })()""")
+                    elif operation=='data-window':
+                        assert window.evaluate_js("""(() => {
+                          const view = canvas._view, rect = canvas.getBoundingClientRect();
+                          const saveQueue = bridgeSaveChain;
+                          const index = replayIndex - 5;
+                          const pointer = {clientX:rect.left + view.xGlobal(index),
+                            clientY:rect.top + view.top + view.plotHeight / 2, bubbles:true};
+                          canvas.dispatchEvent(new MouseEvent('contextmenu', {...pointer,button:2,cancelable:true}));
+                          const option = [...document.querySelectorAll('#plotContextMenu.show button')]
+                            .find(button => button.textContent === '打开数据窗口');
+                          if (!option) return false;
+                          option.click();
+                          const panel = document.querySelector('#chartDataWindow');
+                          const stamp = document.querySelector('#chartDataSelection');
+                          const fields = () => Object.fromEntries([...panel.querySelectorAll('dl>div')]
+                            .map(line => [line.firstElementChild.textContent, line.lastElementChild.textContent]));
+                          if (!panel.offsetWidth || !stamp.textContent.includes(bars[index].date) ||
+                              fields().收盘 !== chartPrice(bars[index].close) || fields().成交量 !== '1,000') return false;
+                          const next = replayIndex - 4;
+                          renderWorkspace();
+                          const resized = canvas._view;
+                          canvas.dispatchEvent(new PointerEvent('pointermove', {
+                            ...pointer, clientX:rect.left + resized.xGlobal(next),
+                            clientY:rect.top + resized.top + resized.plotHeight / 2,
+                          }));
+                          if (!stamp.textContent.includes(bars[next].date)) return false;
+                          canvas.dispatchEvent(new MouseEvent('mouseleave'));
+                          if (!stamp.textContent.includes(bars[replayIndex].date)) return false;
+                          document.querySelector('#closeChartDataWindow').click();
+                          return panel.hidden && bridgeSaveChain === saveQueue;
+                        })()""")
                     elif operation=='relative-price-axis':
                         assert window.evaluate_js("""(() => {
                           function selectMode(label) {
@@ -346,6 +377,8 @@ def run(folder):
             wait(lambda:host.ready() and (host._last_workspace_state or {}).get('token')==host.token,'saved context reopened')
             data=ask(host)
             assert data['count']==11 and all(c=='#cc33aa' for c in data['colors']),data
+            if count in (1, 6):
+                ask(host, 'data-window')
             assert ask(host,'select')['selected']!='none'
             if count>1:
                 grid._activate_slot(count-1)

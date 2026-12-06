@@ -199,6 +199,14 @@
         </div>
       </section>
 
+      <aside class="chart-data-window" id="chartDataWindow" aria-labelledby="chartDataTitle" hidden>
+        <header>
+          <h2 id="chartDataTitle">数据窗口</h2>
+          <button id="closeChartDataWindow" type="button" class="icon-button" aria-label="关闭数据窗口"><svg><use href="#i-close"/></svg></button>
+        </header>
+        <p id="chartDataSelection"></p>
+        <dl id="chartDataValues"></dl>
+      </aside>
       <aside class="right-panel" id="rightPanel">
         <div class="panel-tabs">
           <button class="active" data-panel="strategy">策略匹配</button>
@@ -408,6 +416,7 @@
   <div class="chart-context-menu" id="templateMenu"><button id="quickNamedTemplate" class="quick-template-unimplemented" aria-disabled="true" title="功能暂未实现" hidden>保存模板为…<small aria-hidden="true">#</small></button><button data-template-action="apply">应用本机默认模板</button><button data-template-action="save">保存当前设置为本机默认模板</button></div>
   <div id="periodPicker" class="period-picker" aria-label="图表周期" hidden></div>
   <script>window.tvPrototypeV2 = true;</script>
+  <script src="chart-data-window.js"></script>
   <script src="historical-bars-v2.js"></script>
   <script src="prototype.js?v=20261021-1"></script>
   <script src="chart-coordinates.js"></script>

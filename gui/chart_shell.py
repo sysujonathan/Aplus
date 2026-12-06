@@ -154,6 +154,7 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
     html = html.replace('</body>', '<script src="workspace-controls.js"></script></body>')
     from workbench.branding import application_icon
     shutil.copyfile(application_icon(), target / 'app.ico')
+    shutil.copyfile(ASSETS / 'chart-data-window.js', target / 'chart-data-window.js')
     if boot.get('embedded'):
         html = html.replace('<body>', '<body class="embedded">')
     # The same slot reloads after switching symbols. Give changed assets new

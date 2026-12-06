@@ -56,6 +56,15 @@ def test_range_measurement_script_is_available_in_materialized_workspace(tmp_pat
     assert run_node('chart_range_regression.cjs')['ok']
 
 
+def test_data_window_uses_visible_bars_and_loaded_indicator_values(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
+    assert 'src="chart-data-window.js?build=' in page.read_text(encoding='utf-8')
+    assert (target / 'chart-data-window.js').read_bytes() == (PROTOTYPE / 'chart-data-window.js').read_bytes()
+    assert run_node('chart_data_window.cjs')['ok']
+
+
 def test_future_pan_keeps_rendering_and_view_state_in_javascript():
     assert run_node('chart_future_pan_regression.cjs')['ok']
 

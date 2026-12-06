@@ -1227,6 +1227,7 @@ function renderWorkspace(mode = 'all') {
   }
   if(rulerMeasurement)drawRulerMeasurement(overlay,canvas._view,rulerMeasurement.a,rulerMeasurement.b);
   overlay.restore();
+  if (renderBase) window.aplusChartDataWindow?.refresh();
 }
 
 function calculateEma() {
@@ -1493,10 +1494,14 @@ function drawAutoVwap(ctx, view) {
   const settings = indicatorSettings.indicators_visible !== false ? indicatorSettings.auto_vwap : null;
   const options = settings ? autoVwapOptions(settings) : null;
   if (legend) legend.hidden = !options?.enabled;
-  if (!options?.enabled) return;
+  if (!options?.enabled) {
+    window.aplusChartDataWindow?.setAutoVwap(null, []);
+    return;
+  }
   const cutoff = Math.min(replayIndex,bars.length-1);
   const anchor = autoVwapAnchor(bars,cutoff,options,activeTimeframeUnit,Boolean(chartBoot.externalMarket));
   const points = anchoredVwapPoints(bars,anchor,cutoff+1,options.source);
+  window.aplusChartDataWindow?.setAutoVwap(options, points);
   const latest = points.at(-1);
   if (legend) {
     legend.textContent = latest && latest.index === cutoff
@@ -2296,7 +2301,13 @@ function updateCrosshair(point) {
     (canResizeMargin && point.x >= view.width - view.right - 8));
   canvas.classList.toggle('price-scale', point.x > view.width - view.right && point.y < view.height - 39);
   canvas.classList.toggle('time-scale', point.y > view.height - view.bottom && point.y < view.height - 39 && point.x < view.width - view.right);
-  if (!inPlot) { crosshair.classList.remove('show');const indicator=document.querySelector('#cursorIndicator');if(indicator)indicator.hidden=true;return; }
+  if (!inPlot) {
+    crosshair.classList.remove('show');
+    const indicator = document.querySelector('#cursorIndicator');
+    if (indicator) indicator.hidden = true;
+    window.aplusChartDataWindow?.point(null);
+    return;
+  }
   const index=Math.round(point.index);
   const row=index>=0&&index<=replayIndex?bars[index]:null;
   let date;
@@ -2328,6 +2339,7 @@ function updateCrosshair(point) {
     indicator.style.left=`${point.x}px`;indicator.style.top=`${point.y}px`;indicator.dataset.mode=cursorMode;}
   updateReadout(row||view.rows.at(-1));
   if (typeof syncExtraEmaLegend === 'function') syncExtraEmaLegend(row ? index : replayIndex);
+  window.aplusChartDataWindow?.point(row ? index : null);
 }
 
 function preferredChartCursor(value=indicatorSettings.cursor_mode) {
@@ -2758,6 +2770,9 @@ function openPlotMenu(event) {
   if (['baseline','columns','volumeCandles'].includes(indicatorSettings.chart_type)) {
     choices.push(['图表样式设置', openChartStyleSettings]);
   }
+  if (window.aplusChartDataWindow) {
+    choices.push(['打开数据窗口', () => window.aplusChartDataWindow.open(Math.round(point.index))]);
+  }
   choices.push(['重置视图', resetChartView]);
   showPlotMenu(event, choices);
 }
@@ -2805,6 +2820,7 @@ canvas.addEventListener('mouseleave', event => {
   for(const id of ['cursorIndicator','drawingTextHint','drawingTextTooltip']){const item=document.querySelector(`#${id}`);if(item&&!(item===hint&&hint.contains(event.relatedTarget)))item.hidden=true;}
   updateReadout(bars[Math.min(replayIndex, bars.length - 1)]);
   if (typeof syncExtraEmaLegend === 'function') syncExtraEmaLegend(replayIndex);
+  window.aplusChartDataWindow?.point(null);
 });
 canvas.addEventListener('wheel', event => {
   event.preventDefault();

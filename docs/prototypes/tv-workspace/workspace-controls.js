@@ -62,6 +62,12 @@
       comparisonIdentity = chartBoot.identity;
     }
   }
+  window.aplusComparisonCloses = date => {
+    refreshComparisonIdentity();
+    if (replayActive) return [];
+    return [...comparisons.values()].filter(compatibleComparison)
+      .map(item => [item.symbol, item.series[activeTimeframeUnit]?.get(date)]);
+  };
   const priceAxisWidth = 62;
   window.aplusComparisonScales = (rows, width, right = 61) => {
     refreshComparisonIdentity();
