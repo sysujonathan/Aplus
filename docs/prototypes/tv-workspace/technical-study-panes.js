@@ -10,8 +10,9 @@
     if (!inputs.length) return [];
     const selected=inputs.map(([,options])=>options.timeframe)
       .filter(unit=>unit!=='chart' && unit!==market.unit);
+    const observesClose=selected.length || inputs.some(([kind,options])=>kind==='rsi' && options.divergence);
     const key=JSON.stringify([inputs,market.unit,market.referenceDay,
-      selected.length ? market.replayAt || Math.floor(market.now/60000) : null]);
+      observesClose ? market.replayAt || Math.floor(market.now/60000) : null]);
     const refs=selected.flatMap(unit=>{
       const source=market.history?.[unit]?.length ? market.history[unit] : market.series?.[unit];
       return [source,source?.length,source?.[0],source?.at(-1)];
@@ -67,6 +68,29 @@
     });
   }
 
+  function drawDivergences(ctx,view,pane) {
+    if (!pane.divergences?.length) return;
+    ctx.save();
+    ctx.font='10px Segoe UI';
+    ctx.textAlign='center';
+    ctx.lineWidth=1.6;
+    for (const event of pane.divergences) {
+      if (event.pivot>=view.end || event.confirmed<view.begin) continue;
+      const x=view.xGlobal(event.pivot),y=pane.y(event.value);
+      const bullish=event.side==='bullish';
+      ctx.strokeStyle=ctx.fillStyle=bullish ? '#5fc6a2' : '#f58b98';
+      if (event.previous>=0) {
+        ctx.beginPath();ctx.moveTo(view.xGlobal(event.previous),pane.y(event.previousValue));ctx.lineTo(x,y);ctx.stroke();
+      }
+      ctx.beginPath();ctx.arc(x,y,2.5,0,Math.PI*2);ctx.fill();
+      if (pane.height>=38 && event.pivot>=view.begin) {
+        const labelY=Math.max(pane.top+23,Math.min(pane.bottom-3,y+(bullish ? 12 : -6)));
+        ctx.fillText(bullish ? '底背离' : '顶背离',x,labelY);
+      }
+    }
+    ctx.restore();
+  }
+
   function draw(ctx,view) {
     const right=view.width-view.right;
     for (const pane of view.technicalPanes || []) {
@@ -104,11 +128,14 @@
         }
         if(!plot.histogram){ctx.strokeStyle=plot.color;ctx.lineWidth=1.3;ctx.stroke();}
       }
+      drawDivergences(ctx,view,pane);
       ctx.restore();
       ctx.fillStyle='#c8d0df';
       const index=view.end-1;
       const values=pane.plots.map(plot=>plot.label+' '+format(plot.values[index])).join('   ');
-      const title=[pane.label,pane.period,pane.unavailable ? '未载入' : ''].filter(Boolean).join(' · ');
+      const latest=pane.divergences?.findLast(event=>event.confirmed===index);
+      const confirmation=latest ? (latest.side==='bullish' ? '底背离确认' : '顶背离确认') : '';
+      const title=[pane.label,pane.period,confirmation,pane.unavailable ? '未载入' : ''].filter(Boolean).join(' · ');
       const legend=pane.height>=29 && !pane.unavailable ? title+'    '+values : title;
       if (pane.height<29) {
         const width=Math.min(view.plotWidth-8,ctx.measureText(legend).width+5);

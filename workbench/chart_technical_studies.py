@@ -9,7 +9,7 @@ from .chart_indicators import EMA_SOURCES, price_source
 
 
 STUDY_INPUTS = {
-    'rsi': dict(length=14, source='close'),
+    'rsi': dict(length=14, source='close', divergence=False, pivotLeft=5, pivotRight=5, pivotMin=5, pivotMax=60),
     'macd': dict(fast=12, slow=26, signal=9, source='close', method='ema', signalMethod='ema'),
     'atr': dict(length=14, method='rma'),
     'stochastic': dict(length=14, smooth=3, signal=3),
@@ -23,21 +23,24 @@ STUDY_STYLE = {
 STUDY_COMMON = frozenset(('enabled', 'color', 'timeframe', 'waitClose'))
 STUDY_PERIODS = frozenset(('chart', 'm1', 'm5', 'm15', 'm30', 'm60', 'm240', 'daily', 'weekly', 'monthly'))
 STUDY_PLOTS = {
-    'rsi': ('value',),
+    'rsi': ('value', 'divergence'),
     'macd': ('main', 'signal', 'histogram'),
     'atr': ('value',),
     'stochastic': ('k', 'd'),
 }
+RSI_DIVERGENCE_CONDITIONS = {'rsi_bullish_divergence': 'bullish', 'rsi_bearish_divergence': 'bearish'}
 
 
 def _valid_field(kind, key, value):
-    if key in ('enabled', 'waitClose'):
+    if key in ('enabled', 'waitClose', 'divergence'):
         return type(value) is bool
     if key in ('color', 'signalColor'):
         return isinstance(value, str) and bool(re.fullmatch(r'#[0-9a-fA-F]{6}', value))
     if key in ('lower', 'upper'):
         return type(value) is int and 0 <= value <= 100
-    if key in ('length', 'fast', 'slow', 'signal', 'smooth'):
+    if key in ('pivotLeft', 'pivotRight'):
+        return type(value) is int and 1 <= value <= 50
+    if key in ('length', 'fast', 'slow', 'signal', 'smooth', 'pivotMin', 'pivotMax'):
         return type(value) is int and 1 <= value <= 500
     if not isinstance(value, str):
         return False
@@ -67,6 +70,8 @@ def valid_technical_studies(studies):
             lower, upper = (30, 70) if kind == 'rsi' else (20, 80)
             if options.get('lower', lower) >= options.get('upper', upper):
                 return False
+        if kind == 'rsi' and options.get('pivotMin', 5) > options.get('pivotMax', 60):
+            return False
     return True
 
 
@@ -77,6 +82,8 @@ def technical_alert_study(study):
     if (not isinstance(kind, str) or plot not in STUDY_PLOTS.get(kind, ())
             or not valid_technical_studies({kind: settings})):
         raise ValueError('指标提醒的指标、曲线或参数无效')
+    if plot == 'divergence' and settings.get('divergence') is not True:
+        raise ValueError('请先启用 RSI 背离计算')
     return dict(kind=kind, plot=plot,
                 settings={key: settings.get(key, default) for key, default in STUDY_INPUTS[kind].items()})
 
@@ -141,3 +148,40 @@ def technical_alert_values(frame, study):
         return difference
     signal = _moving(difference, settings['signal'], settings['signalMethod'])
     return signal if plot == 'signal' else difference-signal
+
+
+def rsi_divergences(frame, values, settings):
+    """Return confirmed pivots and their detection bars on the supplied prefix."""
+    values = values.to_numpy()
+    lows, highs = frame.low.to_numpy(), frame.high.to_numpy()
+    left, right = settings['pivotLeft'], settings['pivotRight']
+    distance_min, distance_max = settings['pivotMin'], settings['pivotMax']
+    previous = {}
+    found = []
+    for pivot in range(left, len(values)-right):
+        value = values[pivot]
+        if not math.isfinite(value):
+            continue
+        neighbors = [values[index] for index in range(pivot-left, pivot+right+1) if index != pivot]
+        if not all(math.isfinite(neighbor) for neighbor in neighbors):
+            continue
+        low = all(value < neighbor for neighbor in neighbors)
+        high = all(value > neighbor for neighbor in neighbors)
+        if not low and not high:
+            continue
+        side, price = ('bullish', lows[pivot]) if low else ('bearish', highs[pivot])
+        if not math.isfinite(price):
+            continue
+        prior = previous.get(side)
+        previous[side] = (pivot, value, price)
+        if prior is None:
+            continue
+        previous_pivot, previous_value, previous_price = prior
+        if not distance_min <= pivot-previous_pivot <= distance_max:
+            continue
+        disagrees = (price < previous_price and value > previous_value if low
+                     else price > previous_price and value < previous_value)
+        if disagrees:
+            found.append(dict(side=side, pivot=pivot, value=float(value), previous=previous_pivot,
+                              previousValue=float(previous_value), confirmed=pivot+right))
+    return found

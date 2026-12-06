@@ -237,6 +237,26 @@ def child(session):
                             const edited=chartAlerts.find(item=>item.id===alert.id);
                             if (edited.value!==0 || edited.study.settings.fast!==10) return 'edit mutated snapshot';
                             await window.writeAlertChange('delete_alert',alert.id);
+                            setTechnicalStudy('rsi',{divergence:true,pivotLeft:2,pivotRight:3});
+                            window.openAlertEditor(null,null,'rsi');
+                            plot.value='divergence';
+                            plot.dispatchEvent(new Event('change'));
+                            const condition=document.querySelector('#alertCondition');
+                            if (!document.querySelector('#alertValueField').hidden ||
+                                condition.value!=='rsi_bullish_divergence') return 'divergence alert form';
+                            condition.value='rsi_bearish_divergence';
+                            document.querySelector('#createAlert').click();
+                            await bridgeSaveChain;
+                            const divergence=chartAlerts.find(item=>item.study?.plot==='divergence');
+                            if (!divergence || divergence.condition!=='rsi_bearish_divergence' ||
+                                divergence.study.settings.pivotRight!==3 || divergence.events.length)
+                              return 'divergence alert save';
+                            setTechnicalStudy('rsi',{divergence:false});
+                            window.openAlertEditor(divergence.id);
+                            if (plot.value!=='divergence' || !plot.disabled || !document.querySelector('#alertValueField').hidden)
+                              return 'saved divergence settings';
+                            closeWorkspaceModal();
+                            await window.writeAlertChange('delete_alert',divergence.id);
                             return true;
                           })().then(value=>window.studyAlertResult=value,error=>window.studyAlertResult=String(error));""")
                         deadline=time.monotonic()+20

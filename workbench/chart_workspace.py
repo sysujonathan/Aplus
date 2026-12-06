@@ -9,7 +9,8 @@ import uuid
 
 import pandas as pd
 
-from .chart_technical_studies import technical_alert_study, technical_alert_values, valid_study_threshold
+from .chart_technical_studies import (RSI_DIVERGENCE_CONDITIONS, rsi_divergences, technical_alert_study,
+                                      technical_alert_values, valid_study_threshold)
 
 TOOLS = [('fib', '斐波那契'), ('long', '多头测算'), ('ray', '水平射线'),
          ('horizontal', '水平线'), ('vertical', '垂直线'),
@@ -98,16 +99,19 @@ def validate_document(value):
         if alert['condition'] not in (
                 'above', 'below', 'cross_up', 'cross_down', 'cross',
                 'enter_channel', 'exit_channel', 'inside_channel', 'outside_channel',
-                'rise', 'fall', 'rise_pct', 'fall_pct'):
+                'rise', 'fall', 'rise_pct', 'fall_pct', *RSI_DIVERGENCE_CONDITIONS):
             raise ValueError('提醒条件无效')
         if alert['target'] not in ('price', 'ema', 'technical') or alert['frequency'] not in ('once', 'bar_close'):
             raise ValueError('提醒口径无效')
         if alert['target'] == 'technical':
             alert['study'] = technical_alert_study(alert.get('study'))
-            if (alert['condition'] not in LINE_ALERT_CONDITIONS
-                    or not valid_study_threshold(alert['study']['kind'], float(alert['value']))):
+            valid = (alert['condition'] in RSI_DIVERGENCE_CONDITIONS and float(alert['value']) == 0
+                     if alert['study']['plot'] == 'divergence'
+                     else alert['condition'] in LINE_ALERT_CONDITIONS
+                     and valid_study_threshold(alert['study']['kind'], float(alert['value'])))
+            if not valid:
                 raise ValueError('指标提醒条件或阈值无效')
-        elif 'study' in alert:
+        elif 'study' in alert or alert['condition'] in RSI_DIVERGENCE_CONDITIONS:
             raise ValueError('指标参数仅适用于指标提醒')
         geometry = alert.get('drawing_geometry')
         if 'drawing_id' in alert or geometry is not None:
@@ -734,7 +738,13 @@ def evaluate_alert(alert, frame, *, now, replay=False):
             return updated, None
         current_bounds = bounds[1]
         previous_bounds = bounds[0]
-    if condition in CHANNEL_ALERT_CONDITIONS:
+    divergence = None
+    if condition in RSI_DIVERGENCE_CONDITIONS:
+        side = RSI_DIVERGENCE_CONDITIONS[condition]
+        divergence = next((event for event in reversed(rsi_divergences(closed, series, alert['study']['settings']))
+                           if event['confirmed'] == len(closed)-1 and event['side'] == side), None)
+        hit = divergence is not None
+    elif condition in CHANNEL_ALERT_CONDITIONS:
         if not geometry:
             previous_bounds = current_bounds = (float(alert['lower']), float(alert['upper']))
         previous_inside = previous_bounds is not None and previous_bounds[0] <= float(series.iloc[-2]) <= previous_bounds[1]
@@ -775,7 +785,9 @@ def evaluate_alert(alert, frame, *, now, replay=False):
     event = dict(time=str(now), bar=stamp, price=float(close.iloc[-1]), alert=alert['id'],
                  text=alert['name'], timeframe=alert['timeframe'])
     if alert['target'] == 'technical':
-        event['study_value'] = float(series.iloc[-1])
+        event['study_value'] = divergence['value'] if divergence else float(series.iloc[-1])
+    if divergence:
+        event['pivot_bar'] = str(closed.date.iloc[divergence['pivot']])
     updated['events'] = [*alert.get('events', []), event][-100:]
     updated['status'] = '已触发 ' + stamp
     if alert['frequency'] == 'once':

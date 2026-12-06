@@ -10,7 +10,7 @@ import pytest
 
 from gui.chart_alerts import alert_event_text
 from gui.chart_bridge import ChartBridge, workspace_boot
-from workbench.chart_technical_studies import technical_alert_study, technical_alert_values
+from workbench.chart_technical_studies import rsi_divergences, technical_alert_study, technical_alert_values
 from workbench.chart_workspace import create_alert, evaluate_alert
 from workbench.market import save_dataset
 from workbench.store import Store
@@ -32,6 +32,27 @@ def test_alert_formulas_match_chart_display():
                 assert pd.isna(actual), study
             else:
                 assert actual == pytest.approx(expected, abs=1e-9), study
+    frame = pd.DataFrame(oracle['divergenceRows'])
+    study = technical_alert_study(dict(kind='rsi', plot='divergence', settings=oracle['divergenceConfig']))
+    events = rsi_divergences(frame, technical_alert_values(frame, study), study['settings'])
+    assert len(events) == len(oracle['bullish']) == 1
+    for key, expected in oracle['bullish'][0].items():
+        assert events[0][key] == (pytest.approx(expected) if isinstance(expected, float) else expected)
+    seed = frame.iloc[:6]
+    alert = create_alert(name='底背离', code='sh.600000', source='腾讯分钟行情', adjustment='不复权',
+                         timeframe='5m', target='technical', condition='rsi_bullish_divergence', value=0,
+                         frame=seed, study=study)
+    before = '2026-11-05T10:04:59+08:00'
+    confirmed = '2026-11-05T10:05:00+08:00'
+    assert evaluate_alert(alert, frame, now=before) == (alert, None)
+    assert evaluate_alert(alert, frame, now=confirmed, replay=True) == (alert, None)
+    checked, event = evaluate_alert(alert, frame, now=confirmed)
+    assert event['pivot_bar'] == frame.date.iloc[5] and event['bar'] == frame.date.iloc[6]
+    assert event['study_value'] == pytest.approx(events[0]['value'])
+    assert '摆点' in alert_event_text(event)
+    assert evaluate_alert(checked, frame, now=confirmed) == (checked, None)
+    with pytest.raises(ValueError,match='启用 RSI 背离'):
+        technical_alert_study(dict(kind='rsi',plot='divergence',settings={'length':2}))
 
 
 def sample_frame(minutes=False):

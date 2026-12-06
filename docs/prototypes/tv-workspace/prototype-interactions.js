@@ -3877,14 +3877,15 @@ function syncAlertConditionFields() {
     ['rise','fall','rise_pct','fall_pct'].includes(condition)?'movement':'level';
   const linked=typeof editingAlertDrawingId!=='undefined'&&Boolean(editingAlertDrawingId);
   const target=document.querySelector('#alertTarget').value;
+  const divergence=target==='technical' && Object.hasOwn(rsiDivergenceLabels,condition);
   document.querySelector('#alertChannelFields').hidden=linked||kind!=='channel';
   document.querySelector('#alertMovementFields').hidden=kind!=='movement';
-  document.querySelector('#alertValueField').hidden=linked||kind==='channel';
+  document.querySelector('#alertValueField').hidden=linked||kind==='channel'||divergence;
   document.querySelector('#alertValueTitle').textContent=target==='technical' ? '指标阈值'
     : condition.endsWith('_pct')?'幅度（%）':kind==='movement'?'幅度':'价格';
   const input=document.querySelector('#alertPrice');
   input.step=target==='technical' ? 'any' : chartBoot.priceStep || 'any';
-  input.disabled=linked ||
+  input.disabled=linked || divergence ||
     (kind==='level'&&document.querySelector('#alertTarget').value==='ema');
   const fibFields = document.querySelector('#alertFibFields');
   if (fibFields && !fibFields.hidden) fibFields.lastElementChild.hidden = kind !== 'channel';
@@ -3892,11 +3893,12 @@ function syncAlertConditionFields() {
 document.querySelector('#alertCondition').addEventListener('change',syncAlertConditionFields);
 document.querySelector('#createAlert').addEventListener('click', async () => {
   const threshold=document.querySelector('#alertPrice').value;
-  const value = Number(threshold);
   const target=document.querySelector('#alertTarget').value;
   const technical=target==='technical';
   const name = document.querySelector('#alertName').value.trim();
   const condition=document.querySelector('#alertCondition').value;
+  const divergence=technical && Object.hasOwn(rsiDivergenceLabels,condition);
+  const value=divergence ? 0 : Number(threshold);
   const kind=['enter_channel','exit_channel','inside_channel','outside_channel'].includes(condition)?'channel':
     ['rise','fall','rise_pct','fall_pct'].includes(condition)?'movement':'level';
   const upper=Number(document.querySelector('#alertUpper').value),lower=Number(document.querySelector('#alertLower').value);
@@ -3913,7 +3915,7 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
     }
     drawingLevels = values.map(Number);
   }
-  if (!drawingId&&kind!=='channel'&&(!Number.isFinite(value)||!threshold||(value<=0&&!technical))) {
+  if (!drawingId&&kind!=='channel'&&!divergence&&(!Number.isFinite(value)||!threshold||(value<=0&&!technical))) {
     showToast('请输入有效提醒数值'); return;
   }
   if (!drawingId&&kind==='channel'&&(!Number.isFinite(upper)||!Number.isFinite(lower)||lower<=0||upper<=lower)) { showToast('上轨必须高于下轨，且都大于零'); return; }

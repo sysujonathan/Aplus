@@ -109,4 +109,39 @@ const parity = [
   values:values(study(kind,parityRows,options),label)
 }));
 
-console.log(JSON.stringify({ok:true,parityRows,parity}));
+const divergenceConfig=normalize('rsi',{length:2,divergence:true,pivotLeft:1,pivotRight:1,pivotMin:1,pivotMax:60});
+const minutesLabel=minute=>`${String(9+Math.floor(minute/60)).padStart(2,'0')}:${String(minute%60).padStart(2,'0')}`;
+const divergenceRows=rows([100,102,104,100,103,101,104,102,105]).map((row,i)=>({
+  ...row,date:'2026-11-05 '+minutesLabel(35+5*i),low:i===5 ? 95 : row.low
+}));
+const bullish=compute('rsi',divergenceRows,divergenceConfig).divergences;
+assert.equal(bullish.length,1);
+assert.deepEqual([bullish[0].side,bullish[0].previous,bullish[0].pivot,bullish[0].confirmed],
+  ['bullish',3,5,6]);
+const mirrored=divergenceRows.map(row=>({
+  ...row,open:210-row.open,close:210-row.close,low:210-row.high,high:210-row.low
+}));
+assert.equal(compute('rsi',mirrored,divergenceConfig).divergences[0].side,'bearish');
+assert.equal(compute('rsi',divergenceRows.slice(0,6),divergenceConfig).divergences.length,0);
+assert.equal(compute('rsi',divergenceRows,{...divergenceConfig,pivotMin:3}).divergences.length,0);
+assert.equal(project('rsi',divergenceRows,divergenceConfig,{unit:'m5',
+  now:Date.parse('2026-11-05T10:04:59+08:00')}).divergences.length,0);
+const fineChart=Array.from({length:45},(_,i)=>candle('2026-11-05 '+minutesLabel(31+i),1));
+const higherDivergence=project('rsi',fineChart,{...divergenceConfig,timeframe:'m5'},
+  {unit:'m1',series:{m5:divergenceRows},now:market.now});
+assert.deepEqual([higherDivergence.divergences[0].pivot,higherDivergence.divergences[0].confirmed],[29,34]);
+assert.equal(project('rsi',fineChart.slice(0,34),{...divergenceConfig,timeframe:'m5'},
+  {unit:'m1',series:{m5:divergenceRows},now:market.now,replayAt:'2026-11-05 10:04'}).divergences.length,0);
+
+const pane=layout({technical_studies:{rsi:{...divergenceConfig,enabled:true}}},
+  divergenceRows,divergenceRows.length-1,{begin:0,end:divergenceRows.length},0,400,
+  {unit:'m5',now:market.now})[0];
+const labels=[];
+const paint=new Proxy({fillText:(label)=>labels.push(label)},{
+  get:(target,key)=>target[key] || (()=>{})
+});
+context.aplusTechnicalPanes.draw(paint,{width:800,right:70,left:8,plotWidth:722,
+  candleWidth:60,begin:0,end:divergenceRows.length,xGlobal:i=>i*60+20,technicalPanes:[pane]});
+assert.ok(labels.includes('底背离'));
+
+console.log(JSON.stringify({ok:true,parityRows,parity,divergenceRows,divergenceConfig,bullish}));

@@ -15,7 +15,8 @@ from workbench.chart_workspace import (aggregate_minutes, bar_close_time, bar_co
 def alert_event_text(event):
     last = (f"指标值 {event['study_value']:.6g}" if 'study_value' in event
             else f"收盘 {event['price']:.3f}")
-    return f"{event['text']} · {event['bar']} · {last}"
+    pivot = f" · 摆点 {event['pivot_bar']}" if 'pivot_bar' in event else ''
+    return f"{event['text']} · {event['bar']} · {last}{pivot}"
 
 
 def load_alert_frame(store, chart_identity, alert, now):

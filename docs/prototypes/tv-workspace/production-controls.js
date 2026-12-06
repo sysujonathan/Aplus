@@ -323,6 +323,7 @@ function openTechnicalStudySettings(kind) {
     ]));
     if (options.fast>=options.slow) {showToast('快线周期须小于慢线周期');return;}
     if (options.lower>=options.upper) {showToast('下轨须小于上轨');return;}
+    if (options.pivotMin>options.pivotMax) {showToast('摆点最短间隔须小于或等于最长间隔');return;}
     closeWorkspaceModal();
     setTechnicalStudy(kind,options);
   });
@@ -536,6 +537,12 @@ const studyAlertPlots = {
 };
 const studyAlertThreshold = {rsi:70,macd:0,atr:1,stochastic:80};
 const studyAlertConditions = ['cross','cross_up','cross_down','above','below'];
+const rsiDivergenceLabels={rsi_bullish_divergence:'确认底背离',rsi_bearish_divergence:'确认顶背离'};
+for (const [value,label] of Object.entries(rsiDivergenceLabels)) {
+  const option=new Option(label,value);
+  option.hidden=option.disabled=true;
+  document.querySelector('#alertCondition').add(option);
+}
 const supportedStudyAlertUnits = ['m1','m5','m15','m30','m60','daily','weekly','monthly'];
 const studyAlertUnit = settings => settings.timeframe==='chart' ? activeTimeframeUnit : settings.timeframe;
 
@@ -571,23 +578,34 @@ function syncStudyAlertFields(resetThreshold = false) {
   studyFields.hidden=!technical;
   info.hidden=!technical;
   timeframe.disabled=linked || technical;
-  if (!linked) {
-    const condition=document.querySelector('#alertCondition');
-    for(const option of condition.options) option.disabled=technical && !studyAlertConditions.includes(option.value);
-    if (technical && condition.selectedOptions[0]?.disabled) condition.value='cross';
+  const condition=document.querySelector('#alertCondition');
+  if (!technical) {
+    for(const option of condition.options) {
+      const divergence=Object.hasOwn(rsiDivergenceLabels,option.value);
+      option.hidden=divergence;
+      if (!linked || divergence) option.disabled=divergence;
+    }
+    if (!linked && condition.selectedOptions[0]?.disabled) condition.value='cross';
+    return;
   }
-  if (!technical) return;
   const kind=kindControl.value;
   const oldPlot=editingStudyAlert?.study.plot || plot.value;
-  const options=studyAlertPlots[kind] || {};
+  const settings=editingStudyAlert?.study.settings || indicatorSettings.technical_studies?.[kind];
+  const options={...studyAlertPlots[kind]};
+  if (kind==='rsi' && settings?.divergence===true) options.divergence='RSI 背离';
   plot.replaceChildren(...Object.entries(options).map(([value,label])=>new Option(label,value)));
   plot.value=Object.hasOwn(options,oldPlot) ? oldPlot : Object.keys(options)[0] || '';
+  const divergence=plot.value==='divergence';
+  const conditions=divergence ? Object.keys(rsiDivergenceLabels) : studyAlertConditions;
+  for(const option of condition.options) option.hidden=option.disabled=!conditions.includes(option.value);
+  if (!conditions.includes(condition.value)) condition.value=conditions[0];
   plot.disabled=kindControl.disabled=Boolean(editingStudyAlert);
   const study=selectedStudyAlert();
   if (!study) {info.textContent='当前图表没有可用于本机提醒的指标周期';return;}
   timeframe.value=editingStudyAlert?.timeframe || storedAlertPeriod(studyAlertUnit(study.settings));
   const fields=AplusTechnicalStudies.fields(kind).filter(([key])=>Object.hasOwn(study.settings,key)
-    && !['timeframe','waitClose','color','signalColor','lower','upper'].includes(key));
+    && !['timeframe','waitClose','color','signalColor','lower','upper','divergence'].includes(key)
+    && (divergence || !key.startsWith('pivot')));
   const inputs=fields.map(([key,label,,choices])=>label+' '+(choices?.[study.settings[key]] && !Array.isArray(choices)
     ? choices[study.settings[key]] : study.settings[key])).join(' · ');
   info.textContent=(editingStudyAlert ? '已保存参数' : '创建时固定参数')+' · '+inputs;
@@ -600,6 +618,10 @@ document.querySelector('#alertTarget').addEventListener('change', event => {
   syncAlertConditionFields();
 });
 document.querySelector('#alertStudyKind').addEventListener('change',()=>syncStudyAlertFields(true));
+document.querySelector('#alertStudyPlot').addEventListener('change',()=>{
+  syncStudyAlertFields();
+  syncAlertConditionFields();
+});
 document.querySelector('#alertTarget').dispatchEvent(new Event('change'));
 
 function renderFibAlertLevels(object, selected) {
@@ -726,8 +748,9 @@ function renderAlertStatus(alert, object) {
   if(alert.cursor)line(`已检查至：${alert.cursor}`);
   const events=alert.events||[];line(`触发记录（${events.length}）`);
   if(!events.length)line('尚无触发记录');
-  [...events].reverse().forEach(event=>line(`${event.bar} · ${Number.isFinite(event.study_value)
-    ? '指标值 '+Number(event.study_value.toPrecision(6)) : chartPrice(event.price)} · ${event.text||alert.name}`));
+  [...events].reverse().forEach(event=>line([event.bar,
+    Number.isFinite(event.study_value) ? '指标值 '+Number(event.study_value.toPrecision(6)) : chartPrice(event.price),
+    event.pivot_bar ? '摆点 '+event.pivot_bar : '', event.text||alert.name].filter(Boolean).join(' · ')));
 }
 document.querySelector('#openAlert').addEventListener('click', () => window.openAlertEditor(null));
 window.writeAlertChange = async (method, id, changes) => {

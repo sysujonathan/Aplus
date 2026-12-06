@@ -21,7 +21,8 @@ def test_templates_reopen_and_use_revision_checks(tmp_path):
 def test_template_preserves_technical_studies_and_confirmation(tmp_path):
     store = Store(tmp_path)
     settings = {'technical_studies': {
-        'rsi': {'enabled': True, 'length': 9, 'timeframe': 'weekly', 'waitClose': True},
+        'rsi': {'enabled': True, 'length': 9, 'timeframe': 'weekly', 'waitClose': True,
+                'divergence': True, 'pivotRight': 3, 'pivotMin': 4, 'pivotMax': 40},
         'macd': {'enabled': False, 'fast': 5, 'slow': 10, 'signalColor': '#dedede'},
         'atr': {'method': 'wma', 'timeframe': 'm240', 'waitClose': False},
         'stochastic': {'smooth': 2, 'lower': 15, 'upper': 85},
@@ -39,6 +40,8 @@ def test_template_preserves_technical_studies_and_confirmation(tmp_path):
     {'technical_studies': {'rsi': {'timeframe': ['weekly']}}},
     {'technical_studies': {'rsi': {'upper': 20}}},
     {'technical_studies': {'rsi': {'source': 'volume'}}},
+    {'technical_studies': {'rsi': {'pivotRight': 0}}},
+    {'technical_studies': {'rsi': {'pivotMin': 11, 'pivotMax': 5}}},
     {'technical_studies': {'macd': {'fast': 26}}},
     {'technical_studies': {'atr': {'fast': 10}}},
     {'technical_studies': {'stochastic': {'signalColor': 'yellow'}}},
