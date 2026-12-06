@@ -214,6 +214,32 @@ def child(session):
                           closeWorkspaceModal();
                           return indicatorSettings.baseline_level===35 && indicatorSettings.baseline_source==='high';
                         })()""")
+                    elif operation=='price-driven':
+                        setting, value = {
+                            'renko': ('renko_box', .12), 'lineBreak': ('lineBreak_lines', 4),
+                            'kagi': ('kagi_box', .12), 'pointFigure': ('pointFigure_box', .12),
+                        }[request['kind']]
+                        expression = """(() => {
+                          const panel=document.querySelector('#priceMovementView');
+                          const surface=window.aplusPriceMovementCanvas();
+                          if(panel.hidden || surface!==panel.querySelector('canvas') || surface.width<100) return false;
+                          panel.querySelector('button').click();
+                          const value=document.querySelector('#chartControlBody input[type="number"]');
+                          if (!value) return false;
+                          value.value=VALUE;
+                          value.dispatchEvent(new Event('change'));
+                          closeWorkspaceModal();
+                          const full=surface.toDataURL('image/png');
+                          enterReplay(24);
+                          if (!replayActive || replayIndex!==24 || panel.hidden ||
+                              cleanSnapshotCanvas().width!==surface.width ||
+                              surface.toDataURL('image/png')===full) return false;
+                          leaveReplay(false);
+                          return indicatorSettings[SETTING]===VALUE && !panel.hidden;
+                        })()""".replace('SETTING', json.dumps(setting)).replace('VALUE', json.dumps(value))
+                        assert window.evaluate_js(expression)
+                    elif operation=='time-chart':
+                        assert window.evaluate_js("document.querySelector('#priceMovementView').hidden")
                     elif operation!='inspect':raise AssertionError('unknown probe operation')
                     data=window.evaluate_js(INSPECT)
                     chart_embed.atomic_json(session.with_suffix('.probe-reply.json'),dict(id=last,data=data))
@@ -305,12 +331,15 @@ def run(folder):
                 menu=button.nametowidget(button.cget('menu'))
                 for index,kind in enumerate(('ohlcBars','hlcBars','stepLine','heikinAshi',
                                              'hollowCandles','highLow','markedLine','hlcArea',
-                                             'baseline','columns','volumeCandles')):
+                                             'baseline','columns','volumeCandles','renko',
+                                             'lineBreak','kagi','pointFigure')):
                     menu.invoke(index)
                     wait(lambda:(host._last_workspace_state or {}).get('chartType')==kind,'chart type menu '+kind)
                     if kind=='baseline':ask(host,'change-baseline')
+                    if kind in ('renko','lineBreak','kagi','pointFigure'):ask(host,'price-driven',kind=kind)
             grid.controls.chart_types['candles'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='candles','candles icon command')
+            if count==1:ask(host,'time-chart')
             if count==6:
                 for mode in ('ruler','zoom','cross'):
                     if mode=='cross':
