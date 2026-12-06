@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import json
 from queue import Empty, SimpleQueue
+from sqlite3 import Error as DatabaseError
 from threading import Thread
 from tkinter import messagebox
 
@@ -97,12 +98,18 @@ class ChartAlertMonitor:
                 parent=self.root)
             self.root.bell()
         if self.root.winfo_exists():
-            self._start_watchlist_check()
             self.after_id = self.root.after(self.interval_ms, self.poll)
+            self._start_watchlist_check()
 
     def _start_watchlist_check(self):
         if self.watchlist_results is not None:
             return
+        try:
+            if not self.store.has_watchlist_alerts():
+                return
+        except (OSError, DatabaseError):
+            # Let the background read report the failure without stopping the regular poll.
+            pass
         results = self.watchlist_results = SimpleQueue()
 
         def check():

@@ -1,10 +1,13 @@
 import csv
 import os
+from threading import Thread
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
 
 from gui.chart_alert_manager import alert_status, export_alert_events
+from gui.chart_alerts import ChartAlertMonitor
 from tools.chart_alert_worker import ChartAlertWorker
 from workbench.market import save_dataset
 from workbench.store import Store
@@ -113,6 +116,52 @@ def test_expiry_and_unclosed_latest_bar(tmp_path):
     assert list(evaluate_watchlist_alerts(store, loader, late)) == []
     with pytest.raises(ValueError, match='到期'):
         manage_watchlist_alert(store, rule_id, 'resume', late)
+
+
+def test_desktop_poll_starts_watchlist_worker_when_a_rule_is_added(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    _, list_id = setup_list(store)
+    root = Mock(_active_chart_workspaces=set())
+    root.winfo_exists.return_value = True
+    monitor = ChartAlertMonitor(root, store, clock=lambda: AFTER)
+    workers = []
+
+    def track_worker(*args, **kwargs):
+        worker = Thread(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr('gui.chart_alerts.Thread', track_worker)
+    warning = Mock()
+    monkeypatch.setattr('gui.chart_alerts.messagebox.showwarning', warning)
+
+    monitor.poll()
+    root.after.assert_called_once_with(monitor.interval_ms, monitor.poll)
+    assert workers == []
+
+    rule_id = add_rule(store, list_id)
+    save_dataset(store, A, frame(['2026-11-09', '2026-11-10'], [9, 11]), 'tickflow', '前复权')
+    root.after.reset_mock()
+    monitor.poll()
+    root.after.assert_any_call(monitor.interval_ms, monitor.poll)
+    root.after.assert_any_call(150, monitor._finish_watchlist_check)
+    worker, = workers
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [event['code'] for event in store.watchlist_alert(rule_id)['events']] == [A]
+    warning.assert_not_called()
+
+    finish = root.after.call_args_list[-1].args[1]
+    finish()
+    warning.assert_called_once()
+    assert A in warning.call_args.args[1]
+    root.bell.assert_called_once()
+
+    manage_watchlist_alert(store, rule_id, 'delete', AFTER)
+    root.after.reset_mock()
+    monitor.poll()
+    root.after.assert_called_once_with(monitor.interval_ms, monitor.poll)
+    assert workers == [worker]
 
 
 @pytest.mark.native_process

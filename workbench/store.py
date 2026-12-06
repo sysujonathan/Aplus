@@ -392,6 +392,9 @@ class Store:
         rows = self.rows("SELECT value FROM meta WHERE key GLOB 'watchlist_alert:*'")
         return [json.loads(row['value']) for row in rows]
 
+    def has_watchlist_alerts(self):
+        return bool(self.rows("SELECT 1 FROM meta WHERE key GLOB 'watchlist_alert:*' LIMIT 1"))
+
     def watchlist_alert(self, alert_id):
         rows = self.rows('SELECT value FROM meta WHERE key=?', ('watchlist_alert:' + alert_id,))
         return json.loads(rows[0]['value']) if rows else None
