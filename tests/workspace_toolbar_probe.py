@@ -144,6 +144,72 @@ def child(session):
                           selectMode('线性价格轴');
                           return actual==='0.00%' && normalized==='100.00' && indicatorSettings.price_scale==='linear';
                         })()""")
+                    elif operation=='session-studies':
+                        result=window.evaluate_js("""(() => {
+                          const ctx=baseCanvas.getContext('2d'), drawText=ctx.fillText;
+                          const original={series:chartBoot.series,history:chartBoot.minuteHistory,
+                            live:chartBoot.live,options:indicatorSettings.session_profile,margin:RIGHT_MARGIN_BARS};
+                          const texts=[];
+                          ctx.fillText=function(text,...args){texts.push(String(text));return drawText.call(this,text,...args);};
+                          try {
+                            const m1=Array.from({length:30},(_,i)=>{
+                              const time=String(i<29?9:10).padStart(2,'0')+':'+String((31+i)%60).padStart(2,'0');
+                              const open=10+(i%3)*.1,close=open+(i%2 ? .12 : -.08);
+                              return {date:'2026-10-12 '+time,open,close,high:Math.max(open,close),low:Math.min(open,close),volume:100+i};
+                            });
+                            const m5=Array.from({length:6},(_,i)=>{
+                              const group=m1.slice(i*5,i*5+5);
+                              return {date:group.at(-1).date,open:group[0].open,close:group.at(-1).close,
+                                low:Math.min(...group.map(row=>row.low)), high:Math.max(...group.map(row=>row.high)),
+                                volume:group.reduce((sum,row)=>sum+row.volume,0)};
+                            });
+                            chartBoot.series={...original.series,m1,m5};
+                            chartBoot.minuteHistory={};
+                            chartBoot.live={source:'腾讯分钟行情',stale:true};
+                            if (!switchProductionTimeframe('m5',false)) return 'minute switch failed';
+                            RIGHT_MARGIN_BARS=2;
+                            document.querySelector('[title="技术指标"]').click();
+                            const item=[...document.querySelectorAll('#chartControlBody button')]
+                              .find(button=>button.textContent==='会话成交量分布与 TPO');
+                            if (!item) return 'study settings menu entry missing';
+                            item.click();
+                            const form=document.querySelector('#chartControlBody form');
+                            form.elements.volume.checked=true;
+                            form.elements.tpo.checked=true;
+                            form.elements.bins.value='8';
+                            form.requestSubmit();
+                            renderWorkspace();
+                            if (!texts.some(text=>text.includes('会话量分布 / TPO / 成交量足迹') && text.includes('1分行情估算')) ||
+                                !texts.some(text=>text==='A') || !texts.some(text=>text.startsWith('Δ '))) {
+                              return {stage:'initial studies',texts:texts.slice(-80),options:indicatorSettings.session_profile};
+                            }
+                            texts.length=0;
+                            enterReplay(1);
+                            if (!replayActive || replayIndex!==1 ||
+                                texts.filter(text=>text.startsWith('Δ ')).length!==2) {
+                              return {stage:'replay',index:replayIndex,texts:texts.slice(-30)};
+                            }
+                            leaveReplay(false);
+                            chartBoot.series.m1=[];
+                            texts.length=0;
+                            renderWorkspace();
+                            if (texts.some(text=>text.includes('足迹缺少可核对的低周期数据'))
+                                && !texts.some(text=>text.startsWith('Δ '))) return true;
+                            return {stage:'unverified bars',texts:texts.slice(-30)};
+                          } catch(error) {
+                            return {stage:'browser error',message:String(error),stack:error.stack};
+                          } finally {
+                            ctx.fillText=drawText;
+                            if (replayActive) leaveReplay(false);
+                            chartBoot.series=original.series;
+                            chartBoot.minuteHistory=original.history;
+                            chartBoot.live=original.live;
+                            indicatorSettings.session_profile=original.options;
+                            RIGHT_MARGIN_BARS=original.margin;
+                            switchProductionTimeframe('daily',false);
+                          }
+                        })()""")
+                        assert result is True,result
                     elif operation=='normalize-shared-comparison':
                         assert window.evaluate_js("""(() => {
                           const check=(value,message)=>{if(!value)throw Error(message);};
@@ -214,6 +280,32 @@ def child(session):
                           closeWorkspaceModal();
                           return indicatorSettings.baseline_level===35 && indicatorSettings.baseline_source==='high';
                         })()""")
+                    elif operation=='price-driven':
+                        setting, value = {
+                            'renko': ('renko_box', .12), 'lineBreak': ('lineBreak_lines', 4),
+                            'kagi': ('kagi_box', .12), 'pointFigure': ('pointFigure_box', .12),
+                        }[request['kind']]
+                        expression = """(() => {
+                          const panel=document.querySelector('#priceMovementView');
+                          const surface=window.aplusPriceMovementCanvas();
+                          if(panel.hidden || surface!==panel.querySelector('canvas') || surface.width<100) return false;
+                          panel.querySelector('button').click();
+                          const value=document.querySelector('#chartControlBody input[type="number"]');
+                          if (!value) return false;
+                          value.value=VALUE;
+                          value.dispatchEvent(new Event('change'));
+                          closeWorkspaceModal();
+                          const full=surface.toDataURL('image/png');
+                          enterReplay(24);
+                          if (!replayActive || replayIndex!==24 || panel.hidden ||
+                              cleanSnapshotCanvas().width!==surface.width ||
+                              surface.toDataURL('image/png')===full) return false;
+                          leaveReplay(false);
+                          return indicatorSettings[SETTING]===VALUE && !panel.hidden;
+                        })()""".replace('SETTING', json.dumps(setting)).replace('VALUE', json.dumps(value))
+                        assert window.evaluate_js(expression)
+                    elif operation=='time-chart':
+                        assert window.evaluate_js("document.querySelector('#priceMovementView').hidden")
                     elif operation!='inspect':raise AssertionError('unknown probe operation')
                     data=window.evaluate_js(INSPECT)
                     chart_embed.atomic_json(session.with_suffix('.probe-reply.json'),dict(id=last,data=data))
@@ -303,14 +395,22 @@ def run(folder):
                 ask(host,'normalize-shared-comparison')
                 button=grid.controls.chart_type_more
                 menu=button.nametowidget(button.cget('menu'))
+                footprint_index=next(i for i in range(menu.index('end')+1)
+                                     if menu.entrycget(i,'value')=='footprint')
+                menu.invoke(footprint_index)
+                wait(lambda:(host._last_workspace_state or {}).get('chartType')=='footprint','footprint chart menu')
+                ask(host,'session-studies')
                 for index,kind in enumerate(('ohlcBars','hlcBars','stepLine','heikinAshi',
                                              'hollowCandles','highLow','markedLine','hlcArea',
-                                             'baseline','columns','volumeCandles')):
+                                             'baseline','columns','volumeCandles','renko',
+                                             'lineBreak','kagi','pointFigure')):
                     menu.invoke(index)
                     wait(lambda:(host._last_workspace_state or {}).get('chartType')==kind,'chart type menu '+kind)
                     if kind=='baseline':ask(host,'change-baseline')
+                    if kind in ('renko','lineBreak','kagi','pointFigure'):ask(host,'price-driven',kind=kind)
             grid.controls.chart_types['candles'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='candles','candles icon command')
+            if count==1:ask(host,'time-chart')
             if count==6:
                 for mode in ('ruler','zoom','cross'):
                     if mode=='cross':

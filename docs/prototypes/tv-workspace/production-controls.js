@@ -252,6 +252,7 @@ document.getElementById('saveAutoVwap').addEventListener('click',()=>{
 document.querySelector('[title="技术指标"]').addEventListener('click', () => chartControlMenu('指标', [
   {label:'EMA 设置', action:window.openEmaSettings},
   {label:'自动锚定 VWAP', action:openAutoVwapSettings},
+  {label:'会话成交量分布与 TPO', action:openSessionProfileSettings},
   {label:'均线叠加', action:openExtraEmaSettings},
   {label:'指标模板', action:openIndicatorTemplates, disabled:!window.pywebview?.api?.read_indicator_templates},
   {label:indicatorSettings.volume ? '隐藏成交量' : '显示成交量', action:() => {
@@ -614,6 +615,7 @@ setInterval(async()=>{
 setInterval(() => {
   const now = new Date();
   document.querySelector('.clock').textContent = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false}).format(now) + ' UTC+8';
+  if (!document.hidden) window.aplusRefreshPriceMovement?.();
   const view = canvas._view;
   if (!view || !chartBoot.barClock || document.hidden) return;
   const countdown = currentPriceCountdown(view, now.getTime());
@@ -660,23 +662,91 @@ function chartControlMenu(title, choices) {
   openWorkspaceModal('chartControlModal');
 }
 const chartTypeLabels = {
-  candles:'蜡烛图', hollowCandles:'空心蜡烛', heikinAshi:'平均K线', volumeCandles:'成交量蜡烛',
+  candles:'蜡烛图', hollowCandles:'空心蜡烛', heikinAshi:'平均K线', volumeCandles:'成交量蜡烛', footprint:'成交量足迹',
   ohlcBars:'OHLC 棒形图', hlcBars:'HLC 棒形图', highLow:'高低价图',
   line:'折线图', stepLine:'阶梯线', markedLine:'带标记折线',
-  area:'面积图', hlcArea:'HLC 面积图', baseline:'基准线图', columns:'价格柱状图'
+  area:'面积图', hlcArea:'HLC 面积图', baseline:'基准线图', columns:'价格柱状图',
+  ...window.AplusPriceMovement.names
 };
+
+function openSessionProfileSettings() {
+  const body=document.querySelector('#chartControlBody');
+  body.replaceChildren();
+  document.querySelector('#chartControlTitle').textContent='会话成交量分布、TPO 与成交量足迹';
+  const options=indicatorSettings.session_profile || {};
+  const form=document.createElement('form');
+  const controls=new Map();
+  const fields=[
+    ['volume','显示会话成交量分布',false], ['tpo','显示 TPO',false],
+    ['split','按早盘与午盘分开统计',false],
+    ['mode','成交量分布显示','split',{total:'总量',split:'涨跌量',delta:'量差'}],
+    ['block','TPO 区块分钟','30',{'5':'5 分钟','15':'15 分钟','30':'30 分钟','60':'60 分钟'}],
+    ['bins','价格分层行数',24,[8,96]], ['area','价值区（%）',70,[1,100]],
+    ['imbalance','足迹对角失衡阈值（%）',300,[100,1000]],
+  ];
+  for (const [key,title,fallback,choices] of fields) {
+    const label=document.createElement('label');
+    label.className='chart-style-setting';
+    label.textContent=title;
+    const select=choices && !Array.isArray(choices);
+    const control=document.createElement(select ? 'select' : 'input');
+    control.name=key;
+    const value=options[key] ?? fallback;
+    if (select) {
+      for (const [code,name] of Object.entries(choices)) control.add(new Option(name,code));
+      control.value=Object.hasOwn(choices,value) ? value : fallback;
+    } else if (typeof fallback==='boolean') {
+      control.type='checkbox';
+      control.checked=Boolean(value);
+    } else {
+      control.type='number';
+      control.required=true;
+      [control.min,control.max]=choices;
+      control.value=value;
+    }
+    label.append(control);
+    form.append(label);
+    controls.set(key,control);
+  }
+  const note=document.createElement('p');
+  note.textContent='A 股腾讯分钟行情。足迹按已核对的低周期涨跌方向估算，放大可读分层数值。';
+  const apply=document.createElement('button');
+  apply.type='submit';
+  apply.textContent='应用';
+  form.append(note,apply);
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    const config=Object.fromEntries([...controls].map(([key,control])=>[key,control.type==='checkbox'
+      ? control.checked : control.type==='number' ? control.valueAsNumber : control.value]));
+    rememberObjects();
+    indicatorSettings.session_profile=config;
+    closeWorkspaceModal();
+    savePrototypeState();
+    renderWorkspace();
+  });
+  body.append(form);
+  openWorkspaceModal('chartControlModal');
+}
+
 function openChartStyleSettings() {
   const type = indicatorSettings.chart_type;
+  const box = window.AplusPriceMovement.defaultBox(bars,Number(chartBoot.priceStep));
   const fields = {
     baseline:[['baseline_source','价格来源','source','close'],['baseline_level','基准线高度 (%)','number',50]],
     columns:[['column_source','价格来源','source','close'],['column_previous_close','按前一收盘价着色','checkbox',true]],
-    volumeCandles:[['volume_candle_previous_close','按前一收盘价着色','checkbox',false]]
+    volumeCandles:[['volume_candle_previous_close','按前一收盘价着色','checkbox',false]],
+    renko:[['renko_box','砖块价格步长','priceSize',box]],
+    kagi:[['kagi_box','反转价差','priceSize',box]],
+    lineBreak:[['lineBreak_lines','反转比较线数','number',3,{min:'1',max:'20'}]],
+    pointFigure:[['pointFigure_box','方格价格步长','priceSize',box],
+      ['pointFigure_reversal','反转格数','number',3,{min:'1',max:'20'}]]
   }[type];
   if (!fields) return;
   document.querySelector('#chartControlTitle').textContent = chartTypeLabels[type];
   const body = document.querySelector('#chartControlBody');
   body.replaceChildren();
-  for (const [key,label,kind,defaultValue] of fields) {
+  for (const [key,label,kind,defaultValue,limits] of fields) {
     const wrapper = document.createElement('label');
     wrapper.className = 'chart-style-setting';
     wrapper.textContent = label;
@@ -686,20 +756,23 @@ function openChartStyleSettings() {
         hl2:'(H+L)/2',hlc3:'(H+L+C)/3',ohlc4:'(O+H+L+C)/4'};
       for (const [value,name] of Object.entries(sources)) control.add(new Option(name,value));
     } else {
-      control.type = kind;
+      control.type = kind === 'priceSize' ? 'number' : kind;
       if (kind === 'number') {
-        control.min = '0';
-        control.max = '100';
+        control.min = limits?.min || '0';
+        control.max = limits?.max || '100';
         control.step = '1';
+      } else if (kind === 'priceSize') {
+        control.min = '0';
+        control.step = 'any';
       }
     }
     const old = indicatorSettings[key] ?? defaultValue;
     if (kind === 'checkbox') control.checked = Boolean(old);
     else control.value = old;
     control.addEventListener('change',()=>{
-      const value = kind === 'checkbox' ? control.checked :
-        kind === 'number' ? control.valueAsNumber : control.value;
-      if (!control.checkValidity() || (kind === 'number' && !Number.isFinite(value))) {
+      const numeric = control.type === 'number';
+      const value = kind === 'checkbox' ? control.checked : numeric ? control.valueAsNumber : control.value;
+      if (!control.checkValidity() || (numeric && !Number.isFinite(value)) || (kind === 'priceSize' && value <= 0)) {
         control.value = indicatorSettings[key] ?? defaultValue;
         return;
       }
@@ -716,7 +789,15 @@ function openChartStyleSettings() {
 function setChartType(type) {
   if (!Object.hasOwn(chartTypeLabels,type)) return false;
   if (type === indicatorSettings.chart_type) return true;
-  rememberObjects();indicatorSettings.chart_type=type;savePrototypeState();renderWorkspace();
+  rememberObjects();
+  indicatorSettings.chart_type=type;
+  if (Object.hasOwn(window.AplusPriceMovement.names,type)) {
+    exitDrawingMode();
+    if (type !== 'lineBreak') {
+      indicatorSettings[type+'_box'] ??= window.AplusPriceMovement.defaultBox(bars,Number(chartBoot.priceStep));
+    }
+  }
+  savePrototypeState();renderWorkspace();
   syncChartTypeButtons();
   const row = bars[Math.min(replayIndex,bars.length-1)];
   if (row) updateReadout(row);

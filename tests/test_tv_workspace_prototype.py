@@ -47,6 +47,17 @@ def test_volume_profile_estimation_and_replay_in_javascript(tmp_path):
     assert run_node('chart_volume_profile.cjs')['ok']
 
 
+def test_session_volume_tpo_and_footprint_use_verified_minutes(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
+    html = page.read_text(encoding='utf-8')
+    for script in ('chart-session-profile.js', 'session-profile-view.js'):
+        assert html.count(f'src="{script}?build=') == 1
+        assert (target / script).read_bytes() == (PROTOTYPE / script).read_bytes()
+    assert run_node('chart_session_profile.cjs')['ok']
+
+
 def test_range_measurement_script_is_available_in_materialized_workspace(tmp_path):
     from gui.chart_shell import _materialize_page
 
@@ -58,6 +69,17 @@ def test_range_measurement_script_is_available_in_materialized_workspace(tmp_pat
 
 def test_future_pan_keeps_rendering_and_view_state_in_javascript():
     assert run_node('chart_future_pan_regression.cjs')['ok']
+
+
+def test_price_movement_close_boundaries_and_materialized_scripts(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
+    html = page.read_text(encoding='utf-8')
+    for name in ('chart-price-movement.js', 'price-movement-view.js'):
+        assert html.count(f'src="{name}?build=') == 1
+        assert (target / name).read_bytes() == (PROTOTYPE / name).read_bytes()
+    assert run_node('chart_price_movement.cjs')['ok']
 
 
 def test_mtr_selected_evidence_and_layout_in_production_javascript():

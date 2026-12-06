@@ -156,7 +156,7 @@ const indicatorDefaults = {ema:true, ema_length:20, ema_source:'close', ema_offs
   ema_timeframe:'chart',ema_wait_close:true,ema_smooth_visible:true,ema_bb_visible:true,
   ema_smooth_alpha:1,ema_bb_upper_alpha:1,ema_bb_lower_alpha:1,
   ema_bb_upper_color:'#26a69a',ema_bb_lower_color:'#26a69a',ema_bb_fill_color:'#26a69a',ema_bb_fill_alpha:.1,
-  auto_vwap:null};
+  auto_vwap:null, session_profile:null};
 let indicatorSettings = {...indicatorDefaults,
   ...Object.fromEntries(Object.entries(chartBoot.settings || {}).filter(([key]) => key in indicatorDefaults)),
   ...Object.fromEntries(Object.entries(initialPrototypeState.indicators || {}).filter(([key]) => key in indicatorDefaults))};
@@ -175,7 +175,7 @@ function restoreInitialView(timeframe) {
   if (timeframe !== activeTimeframeUnit && !switchProductionTimeframe(timeframe, false)) return;
   const view = initialPrototypeState.view;
   if (!view) return;
-  viewCount = clamp(Number(view.count) || DEFAULT_VISIBLE_BARS, 18, bars.length);
+  viewCount = clamp(Number(view.count) || DEFAULT_VISIBLE_BARS, indicatorSettings.chart_type==='footprint' ? 4 : 18, bars.length);
   const limits = panLimits();
   viewOffset = clamp(Number(view.offset) || 0, limits.min, limits.max);
   priceZoom = clamp(Number(view.priceZoom) || 1, .45, 7);
@@ -933,6 +933,12 @@ function renderWorkspace(mode = 'all') {
   foregroundContext?.setTransform(ratio, 0, 0, ratio, 0, 0);
   const width = rect.width;
   const height = rect.height;
+  window.aplusRenderPriceMovement?.({
+    type:indicatorSettings.chart_type, settings:indicatorSettings, unit:activeTimeframeUnit,
+    period:periodLabel(activeTimeframeUnit), identity:chartBoot.identity, tick:chartBoot.priceStep,
+    rows:bars, lastIndex:replayIndex, replayAt:replayActive ? replayCutoffDate : null,
+    closeDates:chartBoot.seriesCloseDates?.[activeTimeframeUnit],dailyEnd:chartBoot.barClock?.sessions.at(-1)?.[1]
+  });
   const priceMode = indicatorSettings.price_scale || 'linear';
   const relativeMode = priceMode === 'percent' || priceMode === 'index100';
   const unavailable = document.querySelector('#relativePriceUnavailable');
@@ -1174,6 +1180,11 @@ function renderWorkspace(mode = 'all') {
   drawHoldingLevels(ctx, canvas._view, levelTags);
   if (typeof drawAutoVwap === 'function') drawAutoVwap(ctx, canvas._view);
   ctx.restore();
+  window.aplusDrawSessionStudies?.(ctx,canvas._view,{
+    settings:indicatorSettings, rows:bars, unit:activeTimeframeUnit, latest:replayIndex,
+    clock:chartBoot.barClock, series:chartBoot.series, history:chartBoot.minuteHistory,
+    replayAt:replayActive ? replayCutoffDate : null, source:chartBoot.live?.source
+  });
 
   const topContext = foregroundContext || ctx;
   if(foregroundContext)foregroundContext.clearRect(0, 0, width, height);
@@ -2000,6 +2011,10 @@ function selectObject(id, x, y, refreshTree = true) {
 function objectAtSelection() { return userObjects.find(item => item.id === selectedId); }
 
 function startTool(type, button) {
+  if (window.aplusPriceMovementCanvas?.()) {
+    showToast('价格驱动图按价格事件定位。画线请切回普通 K 线。');
+    return false;
+  }
   rulerMeasurement=null;
   for(const id of ['drawingTextHint','drawingTextTooltip']){const hint=document.querySelector(`#${id}`);if(hint)hint.hidden=true;}
   if(type?.startsWith('cursor-')&&['dot','arrow','highlight','eraser'].includes(type.slice(7))){
@@ -2179,7 +2194,7 @@ function zoomAround(factor, ratio, deferred = false, precise = false) {
   const maxCount = Math.min(bars.length, replayIndex + 1);
   const anchorIndex = Math.max(0, maxCount - viewCount - viewOffset) +
     ratio * (viewCount + RIGHT_MARGIN_BARS) - .5;
-  const nextCount = clamp(Math.round(viewCount * factor), 18, maxCount);
+  const nextCount = clamp(Math.round(viewCount * factor), indicatorSettings.chart_type==='footprint' ? 4 : 18, maxCount);
   const maxEnd = Math.min(bars.length,replayIndex+1);
   const begin = anchorIndex-ratio*(nextCount+RIGHT_MARGIN_BARS)+.5;
   viewCount = nextCount;
@@ -2378,9 +2393,10 @@ function applyZoomSelection(start, end, zoomOut) {
   const view = canvas._view;
   const widthFraction = clamp(Math.abs(end.x - start.x) / view.plotWidth, .08, 1);
   const centerIndex = (start.index + end.index) / 2;
+  const minimum=indicatorSettings.chart_type==='footprint' ? 4 : 18;
   const nextCount = zoomOut
-    ? clamp(Math.round((viewCount+RIGHT_MARGIN_BARS)/widthFraction)-RIGHT_MARGIN_BARS,18,replayIndex+1)
-    : clamp(Math.round(Math.abs(end.index-start.index))-RIGHT_MARGIN_BARS,18,replayIndex+1);
+    ? clamp(Math.round((viewCount+RIGHT_MARGIN_BARS)/widthFraction)-RIGHT_MARGIN_BARS,minimum,replayIndex+1)
+    : clamp(Math.round(Math.abs(end.index-start.index))-RIGHT_MARGIN_BARS,minimum,replayIndex+1);
   viewCount = nextCount;
   const limits=panLimits(),begin=centerIndex-(nextCount+RIGHT_MARGIN_BARS)/2;
   viewOffset=clamp(Math.round(Math.min(replayIndex+1,bars.length)-nextCount-begin),limits.min,limits.max);
@@ -2562,7 +2578,7 @@ canvas.addEventListener('pointermove', event => {
     priceZoom = clamp(gesture.startZoom * Math.exp(-dy / 105), .45, 7);
     scheduleWorkspaceRender('all');
   } else if (gesture.mode === 'time-scale') {
-    const next = clamp(Math.round(gesture.startCount * Math.exp(dx / 230)), 18, replayIndex + 1);
+    const next = clamp(Math.round(gesture.startCount * Math.exp(dx / 230)), indicatorSettings.chart_type==='footprint' ? 4 : 18, replayIndex + 1);
     viewCount = next;const limits=panLimits();viewOffset=clamp(viewOffset,limits.min,limits.max);scheduleWorkspaceRender('all');
   } else if (gesture.mode === 'right-margin' && gesture.moved) {
     RIGHT_MARGIN_BARS = clamp(Math.round(gesture.startMargin - dx / gesture.candleWidth), 2, Math.max(24, viewCount));
@@ -2755,7 +2771,9 @@ function openPlotMenu(event) {
       choices.push(['删除绘图', () => { select(); deleteSelectedDrawing(); }]);
     }
   }
-  if (['baseline','columns','volumeCandles'].includes(indicatorSettings.chart_type)) {
+  if (indicatorSettings.chart_type==='footprint') {
+    choices.push(['图表样式设置',openSessionProfileSettings]);
+  } else if (['baseline','columns','volumeCandles'].includes(indicatorSettings.chart_type)) {
     choices.push(['图表样式设置', openChartStyleSettings]);
   }
   choices.push(['重置视图', resetChartView]);
@@ -4271,10 +4289,11 @@ function cleanSnapshotCanvas() {
     result.width=canvas.width;result.height=canvas.height+Math.round(header*ratio);
     const ctx=result.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);
     ctx.fillStyle=css('--bg');ctx.fillRect(0,0,result.width/ratio,result.height/ratio);
-    const background=typeof baseCanvas==='undefined'||!baseCanvas?canvas:baseCanvas;
+    const movementCanvas=window.aplusPriceMovementCanvas?.();
+    const background=movementCanvas || (typeof baseCanvas==='undefined'||!baseCanvas?canvas:baseCanvas);
     ctx.drawImage(background,0,header,canvas.width/ratio,canvas.height/ratio);
-    if(background!==canvas)ctx.drawImage(canvas,0,header,canvas.width/ratio,canvas.height/ratio);
-    if(typeof foregroundCanvas!=='undefined'&&foregroundCanvas)ctx.drawImage(foregroundCanvas,0,header,canvas.width/ratio,canvas.height/ratio);
+    if(!movementCanvas&&background!==canvas)ctx.drawImage(canvas,0,header,canvas.width/ratio,canvas.height/ratio);
+    if(!movementCanvas&&typeof foregroundCanvas!=='undefined'&&foregroundCanvas)ctx.drawImage(foregroundCanvas,0,header,canvas.width/ratio,canvas.height/ratio);
     ctx.fillStyle='#d1d4dc';ctx.font='12px "Microsoft YaHei",sans-serif';ctx.textAlign='left';
     ctx.fillText(document.querySelector('.instrument-title b').textContent,10,20);
     ctx.font='11px "Microsoft YaHei",sans-serif';
@@ -4282,7 +4301,7 @@ function cleanSnapshotCanvas() {
     const asof=replayActive?`回放截至 ${replayCutoffDate || bars[replayIndex].date}`:`行情截至 ${bars.at(-1).date}`;
     const provenance=[asof,chartBoot.source,chartBoot.adjustment].filter(Boolean).join(' · ');
     ctx.fillStyle='#9a9ca3';ctx.fillText(provenance,10,narrow?56:38);
-    if(indicatorSettings.ema&&indicatorSettings.indicators_visible!==false&&indicatorSettings['ema_'+activeTimeframeUnit]!==false){const rect=document.querySelector('.indicator-legend').getBoundingClientRect(),plot=wrap.getBoundingClientRect();
+    if(!movementCanvas&&indicatorSettings.ema&&indicatorSettings.indicators_visible!==false&&indicatorSettings['ema_'+activeTimeframeUnit]!==false){const rect=document.querySelector('.indicator-legend').getBoundingClientRect(),plot=wrap.getBoundingClientRect();
       const name=indicatorSettings.ema_inputs===false?'EMA':`EMA ${indicatorSettings.ema_length} ${indicatorSettings.ema_source}`;
       const value=indicatorSettings.ema_values===false?'':document.querySelector('.ema-value').textContent;
       ctx.fillStyle=indicatorSettings.ema_color;ctx.fillText(`${name}  ${value}`,rect.left-plot.left,rect.top-plot.top+header+14);}

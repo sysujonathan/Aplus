@@ -93,9 +93,12 @@ class WorkspaceControls:
         for kind,label in [('ohlcBars','OHLC 棒形图'),('hlcBars','HLC 棒形图'),('stepLine','阶梯线'),
                            ('heikinAshi','平均K线'),('hollowCandles','空心蜡烛'),('highLow','高低价图'),
                            ('markedLine','带标记折线'),('hlcArea','HLC 面积图'),('baseline','基准线图'),
-                           ('columns','价格柱状图'),('volumeCandles','成交量蜡烛')]:
+                           ('columns','价格柱状图'),('volumeCandles','成交量蜡烛'),('renko','砖形图'),
+                           ('lineBreak','新价线'),('kagi','卡吉图'),('pointFigure','点数图')]:
             more_types.add_radiobutton(label=label,variable=self._extra_chart_type,
                 value=kind,command=lambda k=kind:self.command('chartType',k))
+        more_types.add_radiobutton(label='成交量足迹',variable=self._extra_chart_type,value='footprint',
+            command=lambda:self.command('chartType','footprint'))
         self.chart_type_more.configure(menu=more_types)
         self._separator()
         self._top_button('indicators','指标',lambda:self.command('action','indicators'))
