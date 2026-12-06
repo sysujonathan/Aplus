@@ -1,4 +1,5 @@
 """Actual Tk + isolated child WebViews; test-only inspection, no production hooks."""
+import csv
 import json
 import math
 from pathlib import Path
@@ -61,6 +62,14 @@ def child(session):
     session=Path(session)
 
     def transport(window,bridge,*args,**kwargs):
+        original_dialog = window.create_file_dialog
+
+        def test_file_dialog(*values, **options):
+            if options.get('file_types') == ('CSV 数据 (*.csv)',):
+                return [str(session.with_suffix('.export.csv'))]
+            return original_dialog(*values, **options)
+
+        window.create_file_dialog = test_file_dialog
         stop=threading.Event()
         def inspect():
             last=None
@@ -96,6 +105,10 @@ def child(session):
                         while not window.evaluate_js('window.toolbarSaved'):
                             assert time.monotonic()<deadline,'drawing save timed out'
                             time.sleep(.05)
+                    elif operation=='export-replay':
+                        window.evaluate_js('enterReplay(2)')
+                    elif operation=='leave-export-replay':
+                        window.evaluate_js('leaveReplay(false)')
                     elif operation=='select':
                         window.evaluate_js('selectedId=userObjects.at(-1)?.id;renderWorkspace();')
                     elif operation=='place-icon':
@@ -285,6 +298,32 @@ def run(folder):
             grid._display_items=items
             grid._active_slot=0;grid._refresh_active_styles()
             wait(lambda:all(h.ready() and (h._last_workspace_state or {}).get('token')==h.token for h in grid.embedded_hosts()),'all real renderers ready',60)
+            if count==4:
+                grid._active_slot=1
+                grid._refresh_active_styles()
+                export_host=grid._slots[1]._embedded
+                file=export_host.session.with_suffix('.export.csv')
+                menu=grid.controls._saved_layout_menu
+                item=next(i for i in range(menu.index('end')+1) if menu.type(i)=='command'
+                          and menu.entrycget(i,'label')=='导出图表数据…')
+                menu.invoke(item)
+                wait(file.exists,'CSV export of second chart')
+                with file.open(encoding='utf-8-sig',newline='') as stream:
+                    exported=list(csv.DictReader(stream))
+                assert len(exported)==len(dates) and exported[0]['标的']==items[1].code
+                assert exported[-1]['时间']==dates[-1] and exported[0]['行情来源']=='tickflow'
+                file.unlink()
+                ask(export_host,'export-replay')
+                menu.invoke(item)
+                wait(file.exists,'replay CSV export of second chart')
+                with file.open(encoding='utf-8-sig',newline='') as stream:
+                    replay_export=list(csv.DictReader(stream))
+                assert [row['时间'] for row in replay_export]==list(dates[:3])
+                assert all(row['K线状态']=='回放' and row['标的']==items[1].code for row in replay_export)
+                assert not grid._slots[0]._embedded.session.with_suffix('.export.csv').exists()
+                ask(export_host,'leave-export-replay')
+                grid._active_slot=0
+                grid._refresh_active_styles()
             tools=grid.controls.drawing_tools;tools.refresh()
             assert tools.ready and tools.favorites.winfo_ismapped()
             assert tools.favorites.winfo_manager()=='place'

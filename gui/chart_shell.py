@@ -215,7 +215,15 @@ def run_session(session_path):
             if action == 'link':
                 return copy_snapshot_link(uri, int(window.native.Handle.ToInt64()))
             return {'ok': open_snapshot_in_browser(uri)}
-        window.expose(save_snapshot, local_snapshot)
+        def save_chart_data(data, session_token=None):
+            from .chart_export import save_chart_csv
+
+            if embedded:
+                bridge._check_token(session_token)
+            return save_chart_csv(data, lambda name: window.create_file_dialog(
+                webview.FileDialog.SAVE, save_filename=name, file_types=('CSV 数据 (*.csv)',)))
+
+        window.expose(save_snapshot, local_snapshot, save_chart_data)
         if embedded:
             def cancelled():
                 request_token = close_guard.request_token
