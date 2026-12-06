@@ -58,6 +58,17 @@ def test_volume_profile_estimation_and_replay_in_javascript(tmp_path):
     assert run_node('chart_volume_profile.cjs')['ok']
 
 
+def test_session_volume_tpo_and_footprint_use_verified_minutes(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
+    html = page.read_text(encoding='utf-8')
+    for script in ('chart-session-profile.js', 'session-profile-view.js'):
+        assert html.count(f'src="{script}?build=') == 1
+        assert (target / script).read_bytes() == (PROTOTYPE / script).read_bytes()
+    assert run_node('chart_session_profile.cjs')['ok']
+
+
 def test_range_measurement_script_is_available_in_materialized_workspace(tmp_path):
     from gui.chart_shell import _materialize_page
 

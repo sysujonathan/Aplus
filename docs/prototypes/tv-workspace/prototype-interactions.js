@@ -156,7 +156,7 @@ const indicatorDefaults = {ema:true, ema_length:20, ema_source:'close', ema_offs
   ema_timeframe:'chart',ema_wait_close:true,ema_smooth_visible:true,ema_bb_visible:true,
   ema_smooth_alpha:1,ema_bb_upper_alpha:1,ema_bb_lower_alpha:1,
   ema_bb_upper_color:'#26a69a',ema_bb_lower_color:'#26a69a',ema_bb_fill_color:'#26a69a',ema_bb_fill_alpha:.1,
-  auto_vwap:null};
+  auto_vwap:null, session_profile:null};
 let indicatorSettings = {...indicatorDefaults,
   ...Object.fromEntries(Object.entries(chartBoot.settings || {}).filter(([key]) => key in indicatorDefaults)),
   ...Object.fromEntries(Object.entries(initialPrototypeState.indicators || {}).filter(([key]) => key in indicatorDefaults))};
@@ -175,7 +175,7 @@ function restoreInitialView(timeframe) {
   if (timeframe !== activeTimeframeUnit && !switchProductionTimeframe(timeframe, false)) return;
   const view = initialPrototypeState.view;
   if (!view) return;
-  viewCount = clamp(Number(view.count) || DEFAULT_VISIBLE_BARS, 18, bars.length);
+  viewCount = clamp(Number(view.count) || DEFAULT_VISIBLE_BARS, indicatorSettings.chart_type==='footprint' ? 4 : 18, bars.length);
   const limits = panLimits();
   viewOffset = clamp(Number(view.offset) || 0, limits.min, limits.max);
   priceZoom = clamp(Number(view.priceZoom) || 1, .45, 7);
@@ -1187,6 +1187,11 @@ function renderWorkspace(mode = 'all') {
   drawHoldingLevels(ctx, canvas._view, levelTags);
   if (typeof drawAutoVwap === 'function') drawAutoVwap(ctx, canvas._view);
   ctx.restore();
+  window.aplusDrawSessionStudies?.(ctx,canvas._view,{
+    settings:indicatorSettings, rows:bars, unit:activeTimeframeUnit, latest:replayIndex,
+    clock:chartBoot.barClock, series:chartBoot.series, history:chartBoot.minuteHistory,
+    replayAt:replayActive ? replayCutoffDate : null, source:chartBoot.live?.source
+  });
 
   const topContext = foregroundContext || ctx;
   if(foregroundContext)foregroundContext.clearRect(0, 0, width, height);
@@ -2201,7 +2206,7 @@ function zoomAround(factor, ratio, deferred = false, precise = false) {
   const maxCount = Math.min(bars.length, replayIndex + 1);
   const anchorIndex = Math.max(0, maxCount - viewCount - viewOffset) +
     ratio * (viewCount + RIGHT_MARGIN_BARS) - .5;
-  const nextCount = clamp(Math.round(viewCount * factor), 18, maxCount);
+  const nextCount = clamp(Math.round(viewCount * factor), indicatorSettings.chart_type==='footprint' ? 4 : 18, maxCount);
   const maxEnd = Math.min(bars.length,replayIndex+1);
   const begin = anchorIndex-ratio*(nextCount+RIGHT_MARGIN_BARS)+.5;
   viewCount = nextCount;
@@ -2409,9 +2414,10 @@ function applyZoomSelection(start, end, zoomOut) {
   const view = canvas._view;
   const widthFraction = clamp(Math.abs(end.x - start.x) / view.plotWidth, .08, 1);
   const centerIndex = (start.index + end.index) / 2;
+  const minimum=indicatorSettings.chart_type==='footprint' ? 4 : 18;
   const nextCount = zoomOut
-    ? clamp(Math.round((viewCount+RIGHT_MARGIN_BARS)/widthFraction)-RIGHT_MARGIN_BARS,18,replayIndex+1)
-    : clamp(Math.round(Math.abs(end.index-start.index))-RIGHT_MARGIN_BARS,18,replayIndex+1);
+    ? clamp(Math.round((viewCount+RIGHT_MARGIN_BARS)/widthFraction)-RIGHT_MARGIN_BARS,minimum,replayIndex+1)
+    : clamp(Math.round(Math.abs(end.index-start.index))-RIGHT_MARGIN_BARS,minimum,replayIndex+1);
   viewCount = nextCount;
   const limits=panLimits(),begin=centerIndex-(nextCount+RIGHT_MARGIN_BARS)/2;
   viewOffset=clamp(Math.round(Math.min(replayIndex+1,bars.length)-nextCount-begin),limits.min,limits.max);
@@ -2595,7 +2601,7 @@ canvas.addEventListener('pointermove', event => {
     priceZoom = clamp(gesture.startZoom * Math.exp(-dy / 105), .45, 7);
     scheduleWorkspaceRender('all');
   } else if (gesture.mode === 'time-scale') {
-    const next = clamp(Math.round(gesture.startCount * Math.exp(dx / 230)), 18, replayIndex + 1);
+    const next = clamp(Math.round(gesture.startCount * Math.exp(dx / 230)), indicatorSettings.chart_type==='footprint' ? 4 : 18, replayIndex + 1);
     viewCount = next;const limits=panLimits();viewOffset=clamp(viewOffset,limits.min,limits.max);scheduleWorkspaceRender('all');
   } else if (gesture.mode === 'right-margin' && gesture.moved) {
     RIGHT_MARGIN_BARS = clamp(Math.round(gesture.startMargin - dx / gesture.candleWidth), 2, Math.max(24, viewCount));
@@ -2799,7 +2805,9 @@ function openPlotMenu(event) {
       choices.push(['删除绘图', () => { select(); deleteSelectedDrawing(); }]);
     }
   }
-  if (['baseline','columns','volumeCandles'].includes(indicatorSettings.chart_type)) {
+  if (indicatorSettings.chart_type==='footprint') {
+    choices.push(['图表样式设置',openSessionProfileSettings]);
+  } else if (['baseline','columns','volumeCandles'].includes(indicatorSettings.chart_type)) {
     choices.push(['图表样式设置', openChartStyleSettings]);
   }
   if (window.aplusChartDataWindow) choices.push(dataWindow);

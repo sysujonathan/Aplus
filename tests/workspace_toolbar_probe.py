@@ -385,6 +385,72 @@ def child(session):
                           selectMode('线性价格轴');
                           return actual==='0.00%' && normalized==='100.00' && indicatorSettings.price_scale==='linear';
                         })()""")
+                    elif operation=='session-studies':
+                        result=window.evaluate_js("""(() => {
+                          const ctx=baseCanvas.getContext('2d'), drawText=ctx.fillText;
+                          const original={series:chartBoot.series,history:chartBoot.minuteHistory,
+                            live:chartBoot.live,options:indicatorSettings.session_profile,margin:RIGHT_MARGIN_BARS};
+                          const texts=[];
+                          ctx.fillText=function(text,...args){texts.push(String(text));return drawText.call(this,text,...args);};
+                          try {
+                            const m1=Array.from({length:30},(_,i)=>{
+                              const time=String(i<29?9:10).padStart(2,'0')+':'+String((31+i)%60).padStart(2,'0');
+                              const open=10+(i%3)*.1,close=open+(i%2 ? .12 : -.08);
+                              return {date:'2026-10-12 '+time,open,close,high:Math.max(open,close),low:Math.min(open,close),volume:100+i};
+                            });
+                            const m5=Array.from({length:6},(_,i)=>{
+                              const group=m1.slice(i*5,i*5+5);
+                              return {date:group.at(-1).date,open:group[0].open,close:group.at(-1).close,
+                                low:Math.min(...group.map(row=>row.low)), high:Math.max(...group.map(row=>row.high)),
+                                volume:group.reduce((sum,row)=>sum+row.volume,0)};
+                            });
+                            chartBoot.series={...original.series,m1,m5};
+                            chartBoot.minuteHistory={};
+                            chartBoot.live={source:'腾讯分钟行情',stale:true};
+                            if (!switchProductionTimeframe('m5',false)) return 'minute switch failed';
+                            RIGHT_MARGIN_BARS=2;
+                            document.querySelector('[title="技术指标"]').click();
+                            const item=[...document.querySelectorAll('#chartControlBody button')]
+                              .find(button=>button.textContent==='会话成交量分布与 TPO');
+                            if (!item) return 'study settings menu entry missing';
+                            item.click();
+                            const form=document.querySelector('#chartControlBody form');
+                            form.elements.volume.checked=true;
+                            form.elements.tpo.checked=true;
+                            form.elements.bins.value='8';
+                            form.requestSubmit();
+                            renderWorkspace();
+                            if (!texts.some(text=>text.includes('会话量分布 / TPO / 成交量足迹') && text.includes('1分行情估算')) ||
+                                !texts.some(text=>text==='A') || !texts.some(text=>text.startsWith('Δ '))) {
+                              return {stage:'initial studies',texts:texts.slice(-80),options:indicatorSettings.session_profile};
+                            }
+                            texts.length=0;
+                            enterReplay(1);
+                            if (!replayActive || replayIndex!==1 ||
+                                texts.filter(text=>text.startsWith('Δ ')).length!==2) {
+                              return {stage:'replay',index:replayIndex,texts:texts.slice(-30)};
+                            }
+                            leaveReplay(false);
+                            chartBoot.series.m1=[];
+                            texts.length=0;
+                            renderWorkspace();
+                            if (texts.some(text=>text.includes('足迹缺少可核对的低周期数据'))
+                                && !texts.some(text=>text.startsWith('Δ '))) return true;
+                            return {stage:'unverified bars',texts:texts.slice(-30)};
+                          } catch(error) {
+                            return {stage:'browser error',message:String(error),stack:error.stack};
+                          } finally {
+                            ctx.fillText=drawText;
+                            if (replayActive) leaveReplay(false);
+                            chartBoot.series=original.series;
+                            chartBoot.minuteHistory=original.history;
+                            chartBoot.live=original.live;
+                            indicatorSettings.session_profile=original.options;
+                            RIGHT_MARGIN_BARS=original.margin;
+                            switchProductionTimeframe('daily',false);
+                          }
+                        })()""")
+                        assert result is True,result
                     elif operation=='normalize-shared-comparison':
                         assert window.evaluate_js("""(() => {
                           const check=(value,message)=>{if(!value)throw Error(message);};
@@ -615,6 +681,11 @@ def run(folder):
                 ask(host,'normalize-shared-comparison')
                 button=grid.controls.chart_type_more
                 menu=button.nametowidget(button.cget('menu'))
+                footprint_index=next(i for i in range(menu.index('end')+1)
+                                     if menu.entrycget(i,'value')=='footprint')
+                menu.invoke(footprint_index)
+                wait(lambda:(host._last_workspace_state or {}).get('chartType')=='footprint','footprint chart menu')
+                ask(host,'session-studies')
                 for index,kind in enumerate(('ohlcBars','hlcBars','stepLine','heikinAshi',
                                              'hollowCandles','highLow','markedLine','hlcArea',
                                              'baseline','columns','volumeCandles','renko',
