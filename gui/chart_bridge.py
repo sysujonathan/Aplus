@@ -589,7 +589,8 @@ class ChartBridge:
 
     def create_price_alert(self, value, condition="cross_up", name="", target="price",
                            timeframe=None, ema_length=20, frequency='bar_close', expires=None,
-                           upper=None, lower=None, bars=1, *, drawing_id=None, drawing_levels=None):
+                           upper=None, lower=None, bars=1, *, drawing_id=None, drawing_levels=None,
+                           study=None):
         timeframe = str(timeframe or self.boot["timeframe"])
         minute = (timeframe in ('1m', '5m', '15m', '30m', '1h')
                   and not self.boot.get('externalMarket')
@@ -636,11 +637,24 @@ class ChartBridge:
                 timeframe=timeframe, target=target, condition=condition, value=float(threshold), frame=frame,
                 active_after=moment, ema_length=int(ema_length), frequency=frequency,
                 expires=_alert_expiry(expires), upper=upper, lower=lower, bars=bars,
-                drawing_id=drawing_id, drawing_geometry=geometry, drawing_levels=drawing_levels,
+                drawing_id=drawing_id, drawing_geometry=geometry, drawing_levels=drawing_levels, study=study,
             )
             document['alerts'].append(alert)
         result = self._commit(append)
         return {**result, "alert": _native(alert)}
+
+    def create_study_alert(self, study, timeframe, condition, value, name, frequency, expires):
+        from workbench.chart_technical_studies import technical_alert_study
+        snapshot = technical_alert_study(study)
+        periods = {'m1':'1m', 'm5':'5m', 'm15':'15m', 'm30':'30m', 'm60':'1h',
+                   'daily':'daily', 'weekly':'weekly', 'monthly':'monthly'}
+        unit = study['settings'].get('timeframe', 'chart')
+        if (self.boot.get('externalMarket') or timeframe not in periods.values()
+                or (unit != 'chart' and periods.get(unit) != timeframe)):
+            raise ValueError('当前行情无法创建该计算周期的指标提醒')
+        return self.create_price_alert(value, condition, str(name or '').strip() or f"{self.boot['symbol']} 指标提醒",
+                                       target='technical', timeframe=timeframe,
+                                       frequency=frequency, expires=expires, study=snapshot)
 
     def create_drawing_alert(self, drawing_id, timeframe, condition, name, frequency, expires,
                              session_token=None, drawing_levels=None):
@@ -694,6 +708,9 @@ class ChartBridge:
             reseed = any(key in patch and patch[key] != current.get(key) for key in semantic)
             reseed |= patch.get('enabled') is True and not current.get('enabled', True)
             candidate = {**current, **patch}
+            if 'technical' in (current['target'], candidate['target']) and any(
+                    candidate[key] != current[key] for key in ('target', 'timeframe')):
+                raise ValueError('变更指标或计算周期需要创建新提醒')
             if current.get('drawing_id'):
                 if any(candidate[key] != current[key] for key in ('timeframe','target','value')):
                     raise ValueError('请移动绘图调整触发价，或在其他周期创建新提醒')
@@ -736,7 +753,7 @@ class ChartBridge:
                     upper=candidate.get('upper'), lower=candidate.get('lower'),
                     bars=candidate.get('bars', 1), drawing_id=candidate.get('drawing_id'),
                     drawing_geometry=candidate.get('drawing_geometry'),
-                    drawing_levels=candidate.get('drawing_levels'))
+                    drawing_levels=candidate.get('drawing_levels'), study=candidate.get('study'))
                 for key in ('cursor', 'active_after'):
                     candidate[key] = seeded[key]
             current.clear()

@@ -394,8 +394,8 @@
           const p=value.crosshair, i=p?index(p.date):-1;
           if (i<0 || !canvas._view) crosshair.classList.remove('show');
           else {
-            const samePrice=p.identity===chartBoot.identity&&p.basis===priceBasis();
-            const x=canvas._view.xGlobal(i), y=p.price && samePrice ? canvas._view.y(p.price) : canvas._view.top;
+            const samePrice=Number.isFinite(p.price)&&p.identity===chartBoot.identity&&p.basis===priceBasis();
+            const x=canvas._view.xGlobal(i), y=samePrice ? canvas._view.y(p.price) : canvas._view.top;
             crosshair.style.setProperty('--cx',`${x}px`); crosshair.style.setProperty('--cy',`${y}px`);
             document.querySelector('#crossDate').textContent=p.date;
             document.querySelector('#crossPrice').textContent=samePrice?(canvas._view.axisPrice || chartPrice)(p.price):'';
@@ -435,7 +435,8 @@
       removeLocked:Boolean(indicatorSettings.remove_locked),
       drawingCount:userObjects.length,indicatorCount:Number(Boolean(indicatorSettings.ema))+
         Number(Boolean(indicatorSettings.auto_vwap?.enabled))+
-        Number(Boolean(indicatorSettings.volume))+(indicatorSettings.extra_emas?.length||0),
+        Number(Boolean(indicatorSettings.volume))+(indicatorSettings.extra_emas?.length||0)+
+        (globalThis.AplusTechnicalStudies?.enabledCount(indicatorSettings) ?? 0),
       available:Object.keys(chartBoot.series||{}),
       comparisonSymbols:[...comparisons.keys()],
       time:bars[Math.min(end,bars.length-1)]?.date,range:[bars[begin]?.date,bars[Math.min(end,bars.length-1)]?.date],

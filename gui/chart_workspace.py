@@ -998,6 +998,10 @@ class ChartWorkspaceDialog:
     def alert_dialog(self, alert=None):
         if self.replay_index is not None:
             messagebox.showinfo('回放不触发提醒', '请退出回放后创建真实行情提醒。', parent=self.top); return
+        if alert and alert.get('target') == 'technical':
+            messagebox.showinfo('副图指标提醒',
+                f"{alert['name']} · {alert['timeframe']} · {alert['status']}\n请在交互图表中编辑指标提醒。", parent=self.top)
+            return
         win = tk.Toplevel(self.top); win.title('收盘 K 线提醒'); win.transient(self.top); win.grab_set()
         box = ttk.Frame(win,padding=14); box.pack(fill=tk.BOTH,expand=True)
         alert = deepcopy(alert or {})
@@ -1124,7 +1128,7 @@ class ChartWorkspaceDialog:
         if self.replay_index is not None: return
         doc = deepcopy(self.history.value); events = []
         now = datetime.now(timezone.utc).isoformat()
-        from .chart_alerts import load_alert_frame
+        from .chart_alerts import alert_event_text, load_alert_frame
         from workbench.chart_workspace import refresh_drawing_alert
         for index, alert in enumerate(doc['alerts']):
             if (alert['code'],alert['source'],alert['adjustment']) != (
@@ -1147,8 +1151,7 @@ class ChartWorkspaceDialog:
                 return  # Another editor still owns the revision; do not notify uncommitted events.
             self.refresh_tree()
         if events:
-            messagebox.showwarning('A++ 行情提醒', '\n'.join(
-                f"{event['text']} · {event['bar']} · 收盘 {event['price']:.3f}" for event in events), parent=self.top)
+            messagebox.showwarning('A++ 行情提醒', '\n'.join(map(alert_event_text, events)), parent=self.top)
             self.top.bell()
         elif not silent:
             messagebox.showinfo('提醒检查', '已检查当前已载入的最新收盘 K 线，没有新触发。', parent=self.top)

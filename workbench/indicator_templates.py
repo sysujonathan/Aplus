@@ -3,6 +3,7 @@ import math
 import re
 
 from .chart_indicators import EMA_SOURCES
+from .chart_technical_studies import valid_technical_studies
 
 NAMESPACE = 'chart_indicator_templates'
 MAX_TEMPLATES = 30
@@ -54,6 +55,10 @@ def indicator_template_settings(settings):
             )
             if valid:
                 value = [dict(ema) for ema in value]
+        elif key == 'technical_studies':
+            valid = valid_technical_studies(value)
+            if valid and value is not None:
+                value = {kind:dict(options) for kind, options in value.items()}
         if not valid:
             raise ValueError(f'指标模板设置无效：{key}')
         checked[key] = value

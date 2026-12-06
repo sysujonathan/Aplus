@@ -124,7 +124,8 @@ function drawAxisPriceTags(ctx, view, countdown = '', levelTags = []) {
     }
   });
   for (const level of levelTags) tag(level.value, level.color, level.label);
-  layoutAxisPriceTags(tags,view.top,view.comparisonPane?.top ?? view.volumePane?.top ?? view.height-view.bottom).forEach(item => {
+  const axisBottom=view.technicalPanes?.[0]?.top ?? view.comparisonPane?.top ?? view.volumePane?.top ?? view.height-view.bottom;
+  layoutAxisPriceTags(tags,view.top,axisBottom).forEach(item => {
     if (Math.abs(item.labelY-item.py)>1) {
       ctx.save();ctx.strokeStyle=item.color;ctx.lineWidth=1;ctx.setLineDash([]);
       ctx.beginPath();ctx.moveTo(view.width-view.right,item.py);

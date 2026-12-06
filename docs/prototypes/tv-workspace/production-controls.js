@@ -260,7 +260,77 @@ document.querySelector('[title="技术指标"]').addEventListener('click', () =>
     savePrototypeState();
     renderWorkspace();
   }},
+  ...Object.entries(AplusTechnicalStudies.definitions).map(([kind,study])=>({
+    label:(indicatorSettings.technical_studies?.[kind]?.enabled ? '✓ ' : '')+study.label,
+    action:()=>openTechnicalStudySettings(kind)
+  })),
 ]));
+
+function setTechnicalStudy(kind,changes) {
+  const studies=indicatorSettings.technical_studies || {};
+  rememberObjects();
+  indicatorSettings.technical_studies={...studies,[kind]:AplusTechnicalStudies.normalize(kind,{...studies[kind],...changes})};
+  savePrototypeState();
+  updateObjectTree();
+  renderWorkspace();
+}
+
+function openTechnicalStudySettings(kind) {
+  const definition=AplusTechnicalStudies.definitions[kind];
+  const previous=indicatorSettings.technical_studies?.[kind];
+  const values=AplusTechnicalStudies.normalize(kind,previous || {enabled:true});
+  const body=document.querySelector('#chartControlBody');
+  document.querySelector('#chartControlTitle').textContent=definition.label;
+  const form=document.createElement('form');
+  for (const [key,title,fallback,choices] of [['enabled','显示指标',true],...AplusTechnicalStudies.fields(kind)]) {
+    const label=document.createElement('label');
+    label.className='chart-style-setting';
+    label.textContent=title;
+    const select=choices && !Array.isArray(choices);
+    const control=document.createElement(select ? 'select' : 'input');
+    control.name=key;
+    if (select) {
+      for (const [value,name] of Object.entries(choices)) {
+        const missing=key==='timeframe' && value!=='chart' && !chartBoot.series?.[value]?.length;
+        control.add(new Option(missing ? name+'（未载入）' : name,value));
+      }
+      control.value=values[key];
+    } else if (typeof fallback==='boolean') {
+      control.type='checkbox';
+      control.checked=values[key];
+    } else {
+      control.type=typeof fallback==='number' ? 'number' : 'color';
+      if (choices) {
+        [control.min,control.max]=choices;
+        control.required=true;
+      }
+      control.value=values[key];
+    }
+    label.append(control);
+    form.append(label);
+  }
+  const apply=document.createElement('button');
+  apply.type='submit';
+  apply.className='primary';
+  apply.textContent='应用';
+  form.append(apply);
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    const options=Object.fromEntries([...form.elements].filter(control=>control.name).map(control=>[
+      control.name,control.type==='checkbox' ? control.checked :
+        control.type==='number' ? control.valueAsNumber : control.value
+    ]));
+    if (options.fast>=options.slow) {showToast('快线周期须小于慢线周期');return;}
+    if (options.lower>=options.upper) {showToast('下轨须小于上轨');return;}
+    if (options.pivotMin>options.pivotMax) {showToast('摆点最短间隔须小于或等于最长间隔');return;}
+    closeWorkspaceModal();
+    setTechnicalStudy(kind,options);
+  });
+  body.replaceChildren(form);
+  openWorkspaceModal('chartControlModal');
+}
+
 function syncExtraEmaLegend(index) {
   const host = document.querySelector('#extraEmaLegend');
   host.hidden = indicatorSettings.indicators_visible === false || !extraEmaSeries.length;
@@ -318,7 +388,7 @@ document.querySelector('#addExtraEma').onclick = () => {
 
 function displayIndicatorSettings(settings) {
   return Object.fromEntries(Object.entries(settings).filter(([key]) =>
-    key === 'ema' || key.startsWith('ema_') || key === 'volume' || key === 'extra_emas'));
+    key === 'ema' || key.startsWith('ema_') || key === 'volume' || key === 'extra_emas' || key === 'technical_studies'));
 }
 
 let indicatorTemplates = {revision:0,data:{}};
@@ -460,8 +530,96 @@ function syncIndicatorLegend() {
 syncIndicatorLegend();
 renderWorkspace();
 let editingAlertDrawingId = null;
+let editingStudyAlert = null;
+const studyAlertPlots = {
+  rsi:{value:'RSI'},macd:{main:'MACD 主线',signal:'信号线',histogram:'柱值'},
+  atr:{value:'ATR'},stochastic:{k:'%K',d:'%D'}
+};
+const studyAlertThreshold = {rsi:70,macd:0,atr:1,stochastic:80};
+const studyAlertConditions = ['cross','cross_up','cross_down','above','below'];
+const rsiDivergenceLabels={rsi_bullish_divergence:'确认底背离',rsi_bearish_divergence:'确认顶背离'};
+for (const [value,label] of Object.entries(rsiDivergenceLabels)) {
+  const option=new Option(label,value);
+  option.hidden=option.disabled=true;
+  document.querySelector('#alertCondition').add(option);
+}
+const supportedStudyAlertUnits = ['m1','m5','m15','m30','m60','daily','weekly','monthly'];
+const studyAlertUnit = settings => settings.timeframe==='chart' ? activeTimeframeUnit : settings.timeframe;
+
+function studyAlertKinds() {
+  if (!chartBoot.production || chartBoot.externalMarket || replayActive || !window.pywebview?.api?.create_study_alert)
+    return [];
+  return Object.keys(studyAlertPlots).filter(kind=>{
+    const config=indicatorSettings.technical_studies?.[kind];
+    if (!config?.enabled) return false;
+    const unit=studyAlertUnit(AplusTechnicalStudies.normalize(kind,config));
+    return supportedStudyAlertUnits.includes(unit) && Boolean(chartBoot.series?.[unit]?.length);
+  });
+}
+
+function selectedStudyAlert() {
+  if (editingStudyAlert) return editingStudyAlert.study;
+  const kind=document.querySelector('#alertStudyKind').value;
+  if (!studyAlertKinds().includes(kind)) return null;
+  return {kind,plot:document.querySelector('#alertStudyPlot').value,
+    settings:AplusTechnicalStudies.normalize(kind,indicatorSettings.technical_studies[kind])};
+}
+
+function syncStudyAlertFields(resetThreshold = false) {
+  const technical=document.querySelector('#alertTarget').value==='technical';
+  const linked=Boolean(editingAlertDrawingId);
+  const kindControl=document.querySelector('#alertStudyKind');
+  const plot=document.querySelector('#alertStudyPlot');
+  const info=document.querySelector('#alertStudySettings');
+  const timeframe=document.querySelector('#alertTimeframe');
+  const studyFields=document.querySelector('#alertStudyFields');
+  if (!technical && !studyFields.hidden && resetThreshold && !editingAlertId)
+    document.querySelector('#alertPrice').value=chartPrice(bars.at(-1)?.close);
+  studyFields.hidden=!technical;
+  info.hidden=!technical;
+  timeframe.disabled=linked || technical;
+  const condition=document.querySelector('#alertCondition');
+  if (!technical) {
+    for(const option of condition.options) {
+      const divergence=Object.hasOwn(rsiDivergenceLabels,option.value);
+      option.hidden=divergence;
+      if (!linked || divergence) option.disabled=divergence;
+    }
+    if (!linked && condition.selectedOptions[0]?.disabled) condition.value='cross';
+    return;
+  }
+  const kind=kindControl.value;
+  const oldPlot=editingStudyAlert?.study.plot || plot.value;
+  const settings=editingStudyAlert?.study.settings || indicatorSettings.technical_studies?.[kind];
+  const options={...studyAlertPlots[kind]};
+  if (kind==='rsi' && settings?.divergence===true) options.divergence='RSI 背离';
+  plot.replaceChildren(...Object.entries(options).map(([value,label])=>new Option(label,value)));
+  plot.value=Object.hasOwn(options,oldPlot) ? oldPlot : Object.keys(options)[0] || '';
+  const divergence=plot.value==='divergence';
+  const conditions=divergence ? Object.keys(rsiDivergenceLabels) : studyAlertConditions;
+  for(const option of condition.options) option.hidden=option.disabled=!conditions.includes(option.value);
+  if (!conditions.includes(condition.value)) condition.value=conditions[0];
+  plot.disabled=kindControl.disabled=Boolean(editingStudyAlert);
+  const study=selectedStudyAlert();
+  if (!study) {info.textContent='当前图表没有可用于本机提醒的指标周期';return;}
+  timeframe.value=editingStudyAlert?.timeframe || storedAlertPeriod(studyAlertUnit(study.settings));
+  const fields=AplusTechnicalStudies.fields(kind).filter(([key])=>Object.hasOwn(study.settings,key)
+    && !['timeframe','waitClose','color','signalColor','lower','upper','divergence'].includes(key)
+    && (divergence || !key.startsWith('pivot')));
+  const inputs=fields.map(([key,label,,choices])=>label+' '+(choices?.[study.settings[key]] && !Array.isArray(choices)
+    ? choices[study.settings[key]] : study.settings[key])).join(' · ');
+  info.textContent=(editingStudyAlert ? '已保存参数' : '创建时固定参数')+' · '+inputs;
+  if(resetThreshold && !editingStudyAlert) document.querySelector('#alertPrice').value=studyAlertThreshold[kind];
+}
+
 document.querySelector('#alertTarget').addEventListener('change', event => {
   document.querySelector('#alertEmaLength').disabled = event.target.value !== 'ema';
+  syncStudyAlertFields(true);
+  syncAlertConditionFields();
+});
+document.querySelector('#alertStudyKind').addEventListener('change',()=>syncStudyAlertFields(true));
+document.querySelector('#alertStudyPlot').addEventListener('change',()=>{
+  syncStudyAlertFields();
   syncAlertConditionFields();
 });
 document.querySelector('#alertTarget').dispatchEvent(new Event('change'));
@@ -506,8 +664,18 @@ const alertRangeLabels = [
   ['enter_channel','进入'], ['exit_channel','离开'],
   ['inside_channel','内部'], ['outside_channel','外部'],
 ];
-window.openAlertEditor = (id, drawingId = null) => {
+window.openAlertEditor = (id, drawingId = null, studyKind = null) => {
   const alert = id ? chartAlerts.find(item => item.id === id) : null;
+  editingStudyAlert=alert?.target==='technical' ? alert : null;
+  const target=document.querySelector('#alertTarget');
+  const technicalOption=target.querySelector('[value="technical"]');
+  const kinds=editingStudyAlert ? [editingStudyAlert.study.kind] : (alert || drawingId ? [] : studyAlertKinds());
+  technicalOption.hidden=technicalOption.disabled=!kinds.length;
+  const studySelect=document.querySelector('#alertStudyKind');
+  studySelect.replaceChildren(...kinds.map(kind=>new Option(AplusTechnicalStudies.definitions[kind].label,kind)));
+  studySelect.value=kinds.includes(studyKind) ? studyKind : kinds[0] || '';
+  if (!alert) target.value=kinds.includes(studyKind) ? 'technical' :
+    (drawingId || target.value==='technical' ? 'price' : target.value);
   editingAlertId = alert?.id || null;
   editingAlertDrawingId = alert?.drawing_id || drawingId;
   const linked = Boolean(editingAlertDrawingId);
@@ -533,14 +701,17 @@ window.openAlertEditor = (id, drawingId = null) => {
   }
   else {
     document.querySelector('#alertTimeframe').value = storedAlertPeriod(activeTimeframeUnit);
-    if (linked) {
+    if (target.value==='technical') {
+      document.querySelector('#alertName').value =
+        `${chartBoot.displaySymbol || chartBoot.symbol} ${AplusTechnicalStudies.definitions[studySelect.value].label} 收盘提醒`;
+    } else if (linked) {
       document.querySelector('#alertCondition').value = channelDrawing ? 'enter_channel' : 'cross';
       document.querySelector('#alertName').value = `${chartBoot.displaySymbol || chartBoot.symbol} ${drawingName}提醒`;
     }
   }
   document.querySelector('#alertTimeframe [value="4h"]').hidden = alert?.timeframe !== '4h';
   document.querySelector('#alertTimeframe').disabled = linked;
-  document.querySelector('#alertTarget').disabled = linked;
+  target.disabled = linked || Boolean(editingStudyAlert);
   const lineConditions = ['cross','cross_up','cross_down','above','below'];
   const rangeConditions = alertRangeLabels.map(([value]) => value);
   const drawingConditions = fibDrawing ? [...lineConditions, ...rangeConditions]
@@ -577,7 +748,9 @@ function renderAlertStatus(alert, object) {
   if(alert.cursor)line(`已检查至：${alert.cursor}`);
   const events=alert.events||[];line(`触发记录（${events.length}）`);
   if(!events.length)line('尚无触发记录');
-  [...events].reverse().forEach(event=>line(`${event.bar} · ${chartPrice(event.price)} · ${event.text||alert.name}`));
+  [...events].reverse().forEach(event=>line([event.bar,
+    Number.isFinite(event.study_value) ? '指标值 '+Number(event.study_value.toPrecision(6)) : chartPrice(event.price),
+    event.pivot_bar ? '摆点 '+event.pivot_bar : '', event.text||alert.name].filter(Boolean).join(' · ')));
 }
 document.querySelector('#openAlert').addEventListener('click', () => window.openAlertEditor(null));
 window.writeAlertChange = async (method, id, changes) => {

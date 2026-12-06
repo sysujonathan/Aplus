@@ -114,6 +114,158 @@ def child(session):
                         window.evaluate_js(
                             f"canvas.dispatchEvent(new KeyboardEvent('keydown',{{key:{key},bubbles:true,cancelable:true}}));"
                         )
+                    elif operation=='technical-studies':
+                        result=window.evaluate_js("""(() => {
+                          const originalVolume=indicatorSettings.volume;
+                          try {
+                            for (const [name,key,value] of [
+                              ['RSI 相对强弱','length','9'],['MACD','fast','10'],
+                              ['ATR 平均真实波幅','method','wma'],['随机指标 %K / %D','smooth','2']
+                            ]) {
+                              document.querySelector('[title="技术指标"]').click();
+                              const button=[...document.querySelectorAll('#chartControlBody button')]
+                                .find(item=>item.textContent===name);
+                              if (!button) return 'indicator menu: '+name;
+                              button.click();
+                              const form=document.querySelector('#chartControlBody form');
+                              form.elements.namedItem(key).value=value;
+                              if (name.startsWith('RSI')) {
+                                form.elements.namedItem('timeframe').value='weekly';
+                                form.elements.namedItem('waitClose').checked=true;
+                              }
+                              form.requestSubmit();
+                            }
+                            indicatorSettings.volume=true;
+                            renderWorkspace();
+                            let view=canvas._view;
+                            if (view.technicalPanes?.map(pane=>pane.id).join(',')!=='rsi,macd,atr,stochastic'
+                                || view.technicalPanes.at(-1).bottom!==view.volumePane.top) return 'pane stack';
+                            const rsi=view.technicalPanes[0];
+                            const index=rsi.plots[0].values.findLastIndex(Number.isFinite);
+                            if (rsi.period!=='周线' || !rsi.sparse || index<view.begin || rsi.plots[0].values.at(-1)!==null)
+                              return 'weekly close alignment';
+                            const x=view.xGlobal(index), y=rsi.top+4;
+                            updateCrosshair({x,y,index,value:view.priceAtY(y)});
+                            if (document.querySelector('#crossPrice').textContent!==aplusTechnicalPanes.primary(rsi,index)
+                                || aplusTechnicalPanes.primary(rsi,index)==='—') return 'study crosshair';
+                            if (document.querySelector('.object-tree').querySelectorAll('[data-technical-study]').length!==4)
+                              return 'study object tree';
+                            const rect=canvas.getBoundingClientRect();
+                            canvas.dispatchEvent(new MouseEvent('contextmenu',{clientX:rect.left+x,clientY:rect.top+y,
+                              button:2,bubbles:true,cancelable:true}));
+                            const menu=[...document.querySelectorAll('#plotContextMenu.show button')];
+                            const remove=menu.find(button=>button.textContent==='移除指标');
+                            if (!remove || menu.some(button=>button.textContent.includes('价格提醒'))) return 'study context menu';
+                            remove.click();
+                            if (canvas._view.technicalPanes.length!==3) return 'remove';
+                            document.querySelector('#undoAction').click();
+                            if (canvas._view.technicalPanes.length!==4) return 'undo';
+                            if (!switchProductionTimeframe('weekly',false) || canvas._view.technicalPanes.length!==4 ||
+                                !switchProductionTimeframe('daily',false)) return 'timeframe';
+                            enterReplay(35);
+                            view=canvas._view;
+                            if (!replayActive || replayIndex!==35 ||
+                                !view.technicalPanes.every(pane=>pane.plots.every(plot=>plot.values.length===36)))
+                              return 'replay prefix';
+                            if (cleanSnapshotCanvas().width!==canvas.width) return 'snapshot';
+                            return true;
+                          } catch (error) {
+                            return String(error)+' '+error.stack;
+                          } finally {
+                            if (replayActive) leaveReplay(false);
+                            indicatorSettings.volume=originalVolume;
+                            renderWorkspace();
+                            savePrototypeState();
+                          }
+                        })()""")
+                        assert result is True,result
+                        window.evaluate_js("""window.studyTemplateResult=null;
+                          (async () => {
+                            await openIndicatorTemplates();
+                            document.querySelector('#indicatorTemplateName').value='合成副图组合';
+                            await document.querySelector('#saveIndicatorTemplate').onclick();
+                            indicatorSettings.technical_studies=null;
+                            renderWorkspace();
+                            const row=[...document.querySelectorAll('#indicatorTemplateList button')]
+                              .find(button=>button.textContent==='合成副图组合');
+                            if (!row) return document.querySelector('#indicatorTemplateStatus').textContent;
+                            row.click();
+                            const config=indicatorSettings.technical_studies?.rsi;
+                            return config?.timeframe==='weekly' && config?.waitClose===true &&
+                              config?.length===9 && canvas._view.technicalPanes.length===4;
+                          })().then(value=>window.studyTemplateResult=value,error=>window.studyTemplateResult=String(error));""")
+                        deadline=time.monotonic()+15
+                        while (template := window.evaluate_js('window.studyTemplateResult')) is None:
+                            assert time.monotonic()<deadline,'indicator template save timed out'
+                            time.sleep(.05)
+                        assert template is True,template
+                    elif operation=='study-alert':
+                        window.evaluate_js("""window.studyAlertResult=null;
+                          (async () => {
+                            const view=canvas._view;
+                            const pane=view.technicalPanes.find(item=>item.id==='macd');
+                            const rect=canvas.getBoundingClientRect();
+                            canvas.dispatchEvent(new MouseEvent('contextmenu',{
+                              clientX:rect.left+view.xGlobal(view.end-1),clientY:rect.top+pane.top+5,
+                              button:2,bubbles:true,cancelable:true
+                            }));
+                            const item=[...document.querySelectorAll('#plotContextMenu button')]
+                              .find(button=>button.textContent==='添加指标提醒');
+                            if (!item) return 'no study alert action';
+                            item.click();
+                            const target=document.querySelector('#alertTarget');
+                            const plot=document.querySelector('#alertStudyPlot');
+                            const price=document.querySelector('#alertPrice');
+                            if (target.value!=='technical' || document.querySelector('#alertStudyKind').value!=='macd'
+                                || document.querySelector('#alertTimeframe').value!=='daily' || price.value!=='0')
+                              return 'study defaults';
+                            plot.value='histogram';
+                            price.value='-.1';
+                            document.querySelector('#createAlert').click();
+                            await bridgeSaveChain;
+                            const alert=chartAlerts.find(item=>item.target==='technical');
+                            if (!alert || alert.study.plot!=='histogram' || alert.value!==-.1 ||
+                                alert.study.settings.fast!==10 || alert.events.length) return 'study alert save';
+                            setTechnicalStudy('macd',{fast:8});
+                            window.openAlertEditor(alert.id);
+                            if (!plot.disabled || !document.querySelector('#alertTimeframe').disabled ||
+                                !document.querySelector('#alertStudySettings').textContent.includes('快线周期 10'))
+                              return 'snapshot edit form';
+                            price.value='0';
+                            document.querySelector('#createAlert').click();
+                            await bridgeSaveChain;
+                            const edited=chartAlerts.find(item=>item.id===alert.id);
+                            if (edited.value!==0 || edited.study.settings.fast!==10) return 'edit mutated snapshot';
+                            await window.writeAlertChange('delete_alert',alert.id);
+                            setTechnicalStudy('rsi',{divergence:true,pivotLeft:2,pivotRight:3});
+                            window.openAlertEditor(null,null,'rsi');
+                            plot.value='divergence';
+                            plot.dispatchEvent(new Event('change'));
+                            const condition=document.querySelector('#alertCondition');
+                            if (!document.querySelector('#alertValueField').hidden ||
+                                condition.value!=='rsi_bullish_divergence') return 'divergence alert form';
+                            condition.value='rsi_bearish_divergence';
+                            document.querySelector('#createAlert').click();
+                            await bridgeSaveChain;
+                            const divergence=chartAlerts.find(item=>item.study?.plot==='divergence');
+                            if (!divergence || divergence.condition!=='rsi_bearish_divergence' ||
+                                divergence.study.settings.pivotRight!==3 || divergence.events.length)
+                              return 'divergence alert save';
+                            setTechnicalStudy('rsi',{divergence:false});
+                            window.openAlertEditor(divergence.id);
+                            if (plot.value!=='divergence' || !plot.disabled || !document.querySelector('#alertValueField').hidden)
+                              return 'saved divergence settings';
+                            closeWorkspaceModal();
+                            await window.writeAlertChange('delete_alert',divergence.id);
+                            return true;
+                          })().then(value=>window.studyAlertResult=value,error=>window.studyAlertResult=String(error));""")
+                        deadline=time.monotonic()+20
+                        while (study_alert := window.evaluate_js('window.studyAlertResult')) is None:
+                            assert time.monotonic()<deadline,'study alert edit timed out'
+                            time.sleep(.05)
+                        assert study_alert is True,study_alert
+                    elif operation=='clear-technical-studies':
+                        window.evaluate_js("indicatorSettings.technical_studies=null;renderWorkspace();savePrototypeState();")
                     elif operation=='toggle-grid':
                         assert window.evaluate_js("""(() => {
                           const dialog=document.querySelector('#workspaceChartSettings[open]');
@@ -263,8 +415,10 @@ def run(folder):
     from gui.chart_panel import ChartGrid
     from gui.chart_items import ChartItem
     from gui.chart_embed import atomic_json,read_notification
+    from gui.chart_bridge import workspace_boot
     from gui.workspace_toolbar import FAVORITES
     from workbench.store import Store
+    from workbench.market import save_dataset
     from workbench import process_entry
     folder=Path(folder).resolve();folder.mkdir(parents=True,exist_ok=True)
     store=Store(folder/'runtime')
@@ -308,6 +462,8 @@ def run(folder):
                     low=[min(o,c)-.06 for o,c in zip(opening,close)],volume=1000))
                 context=dict(frame=frame,code=code,name=f'合成图格 {index+1}',timeframe='daily',
                     context_kind='watch',record=dict(source='tickflow',adjustment='前复权'))
+                if count==1:
+                    save_dataset(store,code,frame,'tickflow','前复权')
                 contexts.append(context);items.append(ChartItem(code,f'合成图格 {index+1}',None,'tickflow','watch'))
                 slot._code=code;slot._workspace_context=context
                 slot._title_var.set(f'{code} 合成图格 {index+1} · 历史日K')
@@ -330,6 +486,17 @@ def run(folder):
             grid.controls.chart_types['line'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='line','line icon command')
             if count==1:
+                identity=ask(host,'technical-studies')['identity']
+                pane_key=host.workspace['layout']+':'+host.workspace['pane']
+                def study_settings_saved():
+                    saved=(store.chart_document(identity)['settings'].get('pane_states',{})
+                           .get(pane_key,{}).get('indicators',{}).get('technical_studies') or {})
+                    return saved.get('rsi',{}).get('length')==9 and saved.get('atr',{}).get('method')=='wma'
+                wait(study_settings_saved,'technical indicator parameters saved to chart pane')
+                reopened=workspace_boot(store,{**contexts[0],'workspace':host.workspace,'embedded':True})
+                assert reopened['state']['indicators']['technical_studies']['rsi']['timeframe']=='weekly'
+                ask(host,'study-alert')
+                ask(host,'clear-technical-studies')
                 ask(host,'relative-price-axis')
                 ask(host,'normalize-shared-comparison')
                 button=grid.controls.chart_type_more
