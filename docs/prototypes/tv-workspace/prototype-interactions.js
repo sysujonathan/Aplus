@@ -824,11 +824,24 @@ function priceScaleCoordinates(low, high, top, height, inverted, toScale, fromSc
 function relativePriceAxis(mode, base) {
   if (!['percent','index100'].includes(mode) || !Number.isFinite(base) || base <= 0) return null;
   const origin = mode === 'index100' ? 100 : 0;
-  return {
-    fromPrice: price => (price - base) / base * 100 + origin,
-    toPrice: value => base + (value - origin) / 100 * base,
-    suffix: mode === 'percent' ? '%' : ''
+  const suffix = origin ? '' : '%';
+  const fromPrice = price => (price - base) / base * 100 + origin;
+  const format = (value, decimals = 2) => {
+    const fixed = value.toFixed(decimals);
+    return `${Number(fixed) === 0 ? (0).toFixed(decimals) : fixed}${suffix}`;
   };
+  return {
+    fromPrice,
+    toPrice: value => base + (value - origin) / 100 * base,
+    formatPrice: (price, decimals) => format(fromPrice(price), decimals),
+    formatReturn: value => format(value + origin)
+  };
+}
+
+function sharedComparisonScaleMode() {
+  const mode = indicatorSettings.comparison_scale;
+  if (mode === 'percent' || mode === 'index100') return mode;
+  return indicatorSettings.price_scale === 'index100' ? 'index100' : 'percent';
 }
 
 function drawSessionBreaks(ctx, view) {
@@ -863,12 +876,17 @@ function setChartDisplayOption(key, enabled) {
 }
 
 function setPriceScaleMode(mode) {
-  const previous = indicatorSettings.price_scale || 'linear';
-  if (!canvas._view || previous === mode) return;
+  if (!canvas._view) return;
   if (canvas._view.sharedComparison) {
-    showToast('切回价格轴后可切换刻度');
+    if (!['percent','index100'].includes(mode)) {
+      showToast('请先将共轴比较标的切换到副图或独立价格轴');
+      return;
+    }
+    if (mode !== sharedComparisonScaleMode()) setChartDisplayOption('comparison_scale', mode);
     return;
   }
+  const previous = indicatorSettings.price_scale || 'linear';
+  if (previous === mode) return;
   rememberObjects();
   indicatorSettings.price_scale = mode;
   if (previous === 'log' || mode === 'log') {
@@ -915,9 +933,14 @@ function renderWorkspace(mode = 'all') {
   foregroundContext?.setTransform(ratio, 0, 0, ratio, 0, 0);
   const width = rect.width;
   const height = rect.height;
+  window.aplusRenderPriceMovement?.({
+    type:indicatorSettings.chart_type, settings:indicatorSettings, unit:activeTimeframeUnit,
+    period:periodLabel(activeTimeframeUnit), identity:chartBoot.identity, tick:chartBoot.priceStep,
+    rows:bars, lastIndex:replayIndex, replayAt:replayActive ? replayCutoffDate : null,
+    closeDates:chartBoot.seriesCloseDates?.[activeTimeframeUnit],dailyEnd:chartBoot.barClock?.sessions.at(-1)?.[1]
+  });
   const priceMode = indicatorSettings.price_scale || 'linear';
   const relativeMode = priceMode === 'percent' || priceMode === 'index100';
-  const right = relativeMode ? 88 : 61;
   const unavailable = document.querySelector('#relativePriceUnavailable');
   const compact = height < 260;
   const bottom = compact ? 52 : 76;
@@ -926,15 +949,18 @@ function renderWorkspace(mode = 'all') {
   const top = compact ? 20 : 42;
   const visible = visibleWindow();
   const rows = visible.data;
-  const comparisonScales = renderBase ? window.aplusComparisonScales?.(rows, width) ?? []
-    : canvas._view?.comparisonScales ?? [];
   const sharedComparison = renderBase ? window.aplusSharedComparison?.(rows) ?? null
     : canvas._view?.sharedComparison ?? null;
+  const sharedAxis = sharedComparison ? relativePriceAxis(sharedComparisonScaleMode(), sharedComparison.base) : null;
+  const right = sharedAxis || relativeMode ? 88 : 61;
+  const comparisonScales = renderBase ? window.aplusComparisonScales?.(rows, width, right) ?? []
+    : canvas._view?.comparisonScales ?? [];
   window.aplusUpdateComparisonAxis?.(Boolean(sharedComparison));
   const left = 8 + comparisonScales.reduce((sum, axis) => sum + axis.width, 0);
   const plotWidth = width - right - left;
   const volumePane = volumePaneFor(rows, top, height - bottom);
-  const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom, comparisonScales, left, sharedComparison)
+  const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom,
+    comparisonScales, left, sharedComparison, sharedAxis?.formatReturn)
     : canvas._view?.comparisonPane;
   const plotHeight = Math.max(1, (comparisonPane?.top ?? volumePane?.top ?? height - bottom) - top);
   const volumeLegend = document.querySelector('#volumeLegend');
@@ -977,8 +1003,7 @@ function renderWorkspace(mode = 'all') {
   const safeCenter = logarithmic ? clamp(center, -700 + span / 2, 700 - span / 2) : center;
   const scaleLow = safeCenter - span / 2, scaleHigh = safeCenter + span / 2;
   const low = fromScale(scaleLow), high = fromScale(scaleHigh);
-  const relative = sharedComparison ? relativePriceAxis('percent', sharedComparison.base)
-    : relativeMode ? relativePriceAxis(priceMode, rows[0].close) : null;
+  const relative = sharedAxis || (relativeMode ? relativePriceAxis(priceMode, rows[0].close) : null);
   const showRelative = relative && Number.isFinite(relative.fromPrice(low)) && Number.isFinite(relative.fromPrice(high));
   const tickLow = showRelative ? relative.fromPrice(low) : scaleLow;
   const tickHigh = showRelative ? relative.fromPrice(high) : scaleHigh;
@@ -986,10 +1011,7 @@ function renderWorkspace(mode = 'all') {
   const stepRatio = (tickHigh - tickLow) / 8 / magnitude;
   const priceStep = (stepRatio <= 1 ? 1 : stepRatio <= 2 ? 2 : stepRatio <= 5 ? 5 : 10) * magnitude;
   const decimals = sharedComparison ? 2 : Math.max(2, -Math.floor(Math.log10(magnitude)));
-  const axisPrice = showRelative ? price => {
-    const relativeText = relative.fromPrice(price).toFixed(decimals);
-    return `${Number(relativeText) === 0 ? (0).toFixed(decimals) : relativeText}${relative.suffix}`;
-  } : chartPrice;
+  const axisPrice = showRelative ? price => relative.formatPrice(price, decimals) : chartPrice;
   const inverted = indicatorSettings.inverted_scale === true;
   const coordinates = priceScaleCoordinates(scaleLow, scaleHigh, top, plotHeight, inverted, toScale, fromScale);
   const y = value => logarithmic && value <= 0 ? (inverted ? -height : height) : coordinates.y(value);
@@ -1984,6 +2006,10 @@ function selectObject(id, x, y, refreshTree = true) {
 function objectAtSelection() { return userObjects.find(item => item.id === selectedId); }
 
 function startTool(type, button) {
+  if (window.aplusPriceMovementCanvas?.()) {
+    showToast('价格驱动图按价格事件定位。画线请切回普通 K 线。');
+    return false;
+  }
   rulerMeasurement=null;
   for(const id of ['drawingTextHint','drawingTextTooltip']){const hint=document.querySelector(`#${id}`);if(hint)hint.hidden=true;}
   if(type?.startsWith('cursor-')&&['dot','arrow','highlight','eraser'].includes(type.slice(7))){
@@ -2685,10 +2711,11 @@ function openPlotMenu(event) {
   if (!view) return;
   const point = eventPoint(event);
   if (point.x > view.width - view.right && point.y >= view.top && point.y <= view.top + view.plotHeight) {
-    const mode = indicatorSettings.price_scale || 'linear';
+    const mode = view.sharedComparison ? sharedComparisonScaleMode() : indicatorSettings.price_scale || 'linear';
     const choices = [
       ['线性价格轴','linear'], ['对数价格轴','log'], ['百分比','percent'], ['100 基准','index100']
-    ].map(([label,value])=>[label,()=>setPriceScaleMode(value),mode===value]);
+    ].map(([label,value])=>[label,()=>setPriceScaleMode(value),mode===value,
+      view.sharedComparison && ['linear','log'].includes(value) ? '请先将共轴比较标的切换到副图或独立价格轴' : '']);
     choices.push(['反转价格轴',()=>setChartDisplayOption('inverted_scale',!view.inverted),view.inverted]);
     showPlotMenu(event, choices);
     return;
@@ -2748,12 +2775,16 @@ function openPlotMenu(event) {
 function showPlotMenu(event, choices) {
   const menu = document.querySelector('#plotContextMenu');
   menu.replaceChildren();
-  for (const [label, run, checked] of choices) {
+  for (const [label, run, checked, disabledReason] of choices) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = label;
     if (typeof checked === 'boolean') {
       button.setAttribute('aria-pressed', String(checked));
+    }
+    if (disabledReason) {
+      button.disabled = true;
+      button.title = disabledReason;
     }
     button.addEventListener('click', () => { menu.classList.remove('show'); run(); });
     menu.append(button);
@@ -2761,7 +2792,7 @@ function showPlotMenu(event, choices) {
   menu.classList.add('show');
   menu.style.left = `${Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4))}px`;
   menu.style.top = `${Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4))}px`;
-  menu.firstElementChild?.focus();
+  menu.querySelector('button:not(:disabled)')?.focus();
 }
 
 canvas.addEventListener('contextmenu',event=>{
@@ -4250,10 +4281,11 @@ function cleanSnapshotCanvas() {
     result.width=canvas.width;result.height=canvas.height+Math.round(header*ratio);
     const ctx=result.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);
     ctx.fillStyle=css('--bg');ctx.fillRect(0,0,result.width/ratio,result.height/ratio);
-    const background=typeof baseCanvas==='undefined'||!baseCanvas?canvas:baseCanvas;
+    const movementCanvas=window.aplusPriceMovementCanvas?.();
+    const background=movementCanvas || (typeof baseCanvas==='undefined'||!baseCanvas?canvas:baseCanvas);
     ctx.drawImage(background,0,header,canvas.width/ratio,canvas.height/ratio);
-    if(background!==canvas)ctx.drawImage(canvas,0,header,canvas.width/ratio,canvas.height/ratio);
-    if(typeof foregroundCanvas!=='undefined'&&foregroundCanvas)ctx.drawImage(foregroundCanvas,0,header,canvas.width/ratio,canvas.height/ratio);
+    if(!movementCanvas&&background!==canvas)ctx.drawImage(canvas,0,header,canvas.width/ratio,canvas.height/ratio);
+    if(!movementCanvas&&typeof foregroundCanvas!=='undefined'&&foregroundCanvas)ctx.drawImage(foregroundCanvas,0,header,canvas.width/ratio,canvas.height/ratio);
     ctx.fillStyle='#d1d4dc';ctx.font='12px "Microsoft YaHei",sans-serif';ctx.textAlign='left';
     ctx.fillText(document.querySelector('.instrument-title b').textContent,10,20);
     ctx.font='11px "Microsoft YaHei",sans-serif';
@@ -4261,7 +4293,7 @@ function cleanSnapshotCanvas() {
     const asof=replayActive?`回放截至 ${replayCutoffDate || bars[replayIndex].date}`:`行情截至 ${bars.at(-1).date}`;
     const provenance=[asof,chartBoot.source,chartBoot.adjustment].filter(Boolean).join(' · ');
     ctx.fillStyle='#9a9ca3';ctx.fillText(provenance,10,narrow?56:38);
-    if(indicatorSettings.ema&&indicatorSettings.indicators_visible!==false&&indicatorSettings['ema_'+activeTimeframeUnit]!==false){const rect=document.querySelector('.indicator-legend').getBoundingClientRect(),plot=wrap.getBoundingClientRect();
+    if(!movementCanvas&&indicatorSettings.ema&&indicatorSettings.indicators_visible!==false&&indicatorSettings['ema_'+activeTimeframeUnit]!==false){const rect=document.querySelector('.indicator-legend').getBoundingClientRect(),plot=wrap.getBoundingClientRect();
       const name=indicatorSettings.ema_inputs===false?'EMA':`EMA ${indicatorSettings.ema_length} ${indicatorSettings.ema_source}`;
       const value=indicatorSettings.ema_values===false?'':document.querySelector('.ema-value').textContent;
       ctx.fillStyle=indicatorSettings.ema_color;ctx.fillText(`${name}  ${value}`,rect.left-plot.left,rect.top-plot.top+header+14);}
