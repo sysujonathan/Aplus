@@ -7,6 +7,21 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def wait_saved_document(window, store, identity, previous_revision, matches):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        saved = store.chart_document(identity)
+        page = window.evaluate_js("""({
+          revision:bridgeRevision, failed:bridgeSaveFailed,
+          status:document.querySelector('.save-state')?.textContent
+        })""")
+        if (saved['revision'] > previous_revision and page['revision'] == saved['revision']
+                and not page['failed'] and matches(saved)):
+            return saved
+        time.sleep(.05)
+    raise AssertionError(f'WebView 保存核对超时，{page}, Store revision={saved["revision"]}')
+
+
 def verify_zone_alerts(window, store, boot, market, clock):
     from unittest.mock import Mock, patch
 
@@ -307,12 +322,11 @@ def run(folder):
               return {channelStages:3,channelHandles:6,rejectSameBar:true,textHintBoundary:true,rightCancelPhases:3,temporaryRuler:true,
                 cursorModes:5,endpointLayout:true,modalBounds:true,objects:userObjects.length};
             })()""")
-            window.evaluate_js('window.feedbackSaved=false;savePrototypeState().then(()=>{window.feedbackSaved=!bridgeSaveFailed;});')
-            deadline = time.monotonic() + 10
-            while not window.evaluate_js('window.feedbackSaved'):
-                assert time.monotonic() < deadline, window.evaluate_js("document.querySelector('.save-state').textContent")
-                time.sleep(.05)
-            saved = store.chart_document(boot['identity'])
+            identity = boot['identity']
+            revision = store.chart_document(identity)['revision']
+            window.evaluate_js('savePrototypeState(); void 0;')
+            saved = wait_saved_document(window, store, identity, revision,
+                lambda doc: len(doc['drawings']) == 2 and doc['drawings'][0]['text'] == '沿线文字验收')
             assert len(saved['drawings']) == 2
             assert all(d['kind'] != 'ruler' for d in saved['drawings'])
             reopened = workspace_boot(store, context)
@@ -323,11 +337,10 @@ def run(folder):
             # Save through the real bridge, then rebuild and reload the production
             # page. Eraser must not leak into the boot whitelist or startup mode.
             for mode in ('cross', 'dot', 'arrow', 'highlight'):
-                window.evaluate_js(f"setChartCursor('{mode}');setChartCursor('eraser');window.cursorSaved=false;savePrototypeState().then(()=>{{window.cursorSaved=!bridgeSaveFailed;}});")
-                deadline = time.monotonic() + 10
-                while not window.evaluate_js('window.cursorSaved'):
-                    assert time.monotonic() < deadline, 'cursor save did not complete'
-                    time.sleep(.05)
+                revision = store.chart_document(identity)['revision']
+                window.evaluate_js(f"setChartCursor('{mode}');setChartCursor('eraser');savePrototypeState(); void 0;")
+                wait_saved_document(window, store, identity, revision,
+                    lambda doc: doc['settings']['web_state']['indicators']['cursor_mode'] == mode)
                 reopened = workspace_boot(store, context)
                 assert reopened['state']['indicators']['cursor_mode'] == mode
                 fresh, _ = _materialize_page(folder / f'reload-{mode}' / 'chart.json', reopened)

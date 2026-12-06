@@ -831,13 +831,11 @@ class Store:
             current = self.load_ui_preferences('watch_views')
             if current['revision'] != expected_revision:
                 raise ValueError('自选表已在另一窗口更改，未导入任何代码')
-            upsert = ('INSERT INTO watchlist VALUES(?,?,?,1,?,?) ON CONFLICT(code) DO UPDATE SET '
-                      'active=1,updated=excluded.updated')
-            if preserve_active:
-                upsert += ' WHERE watchlist.active=0'
             for code in codes:
                 stamp = now()
-                self.execute(upsert, (code, '', '', stamp, stamp))
+                self.execute('INSERT INTO watchlist VALUES(?,?,?,1,?,?) ON CONFLICT(code) DO UPDATE SET '
+                             'active=1,updated=excluded.updated WHERE ?=0 OR watchlist.active=0',
+                             (code, '', '', stamp, stamp, int(preserve_active)))
             saved = {'revision': expected_revision+1, 'data': view_data}
             self.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                          ('ui:watch_views', dumps(saved)))
