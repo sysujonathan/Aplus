@@ -23,6 +23,7 @@ MAX_SYMBOLS = 5000
 class WatchlistImport:
     codes: list[str]
     sections: dict[str, str]
+    section_names: list[str]
     unsupported: list[str]
     duplicates: int
 
@@ -34,7 +35,7 @@ def _group_name(name):
 
 
 def parse_watchlist(text):
-    codes, sections, unsupported = {}, {}, {}
+    codes, sections, section_names, unsupported = {}, {}, {}, {}
     group, duplicates = '', 0
     for token in re.split(r'[,\r\n]', text.lstrip('\ufeff')):
         token = token.strip()
@@ -42,6 +43,9 @@ def parse_watchlist(text):
             continue
         if token.startswith('###'):
             group = _group_name(token[3:].strip())
+            section_names[group] = None
+            if len(section_names) > MAX_SYMBOLS:
+                raise ValueError(f'一次最多导入 {MAX_SYMBOLS} 个分组')
             continue
         symbol = token.upper()
         exchange, _, number = symbol.partition(':')
@@ -58,7 +62,7 @@ def parse_watchlist(text):
                 sections[code] = group
             if len(codes) > MAX_SYMBOLS:
                 raise ValueError(f'一次最多导入 {MAX_SYMBOLS} 个标的')
-    return WatchlistImport(list(codes), sections, list(unsupported), duplicates)
+    return WatchlistImport(list(codes), sections, list(section_names), list(unsupported), duplicates)
 
 
 def read_watchlist(path):
@@ -69,8 +73,8 @@ def read_watchlist(path):
     return parse_watchlist(data.decode('utf-8-sig'))
 
 
-def format_watchlist(codes, sections):
-    groups, unsupported = {}, []
+def format_watchlist(codes, sections, section_names=()):
+    groups, unsupported = {_group_name(name): [] for name in section_names}, []
     for code in dict.fromkeys(codes):
         prefix, _, ticker = code.partition('.')
         symbol = EXTERNAL_SYMBOLS.get(code)

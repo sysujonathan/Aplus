@@ -1,5 +1,6 @@
 from copy import deepcopy
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +21,7 @@ def test_tradingview_text_round_trip_preserves_exchange_order_and_sections(tmp_p
                                 'binance.btcusdt': '跨市场', 'cme.es': '跨市场'}
     assert preview.unsupported == ['BSE:500570', 'HKEX:700', 'BINANCE:BTCUSDT.P']
     assert preview.duplicates == 1
+    assert preview.section_names == ['ETF', '跨市场']
 
     text, skipped = format_watchlist([*preview.codes, 'bj.920001'], preview.sections)
     assert text == 'SSE:000001,SZSE:000001,###ETF,SSE:513000,SZSE:159570,###跨市场,BINANCE:BTCUSDT,CME_MINI:ES1!'
@@ -27,6 +29,7 @@ def test_tradingview_text_round_trip_preserves_exchange_order_and_sections(tmp_p
     write_watchlist(path, text)
     reread = read_watchlist(path)
     assert reread.codes == preview.codes and reread.sections == preview.sections
+    assert reread.section_names == preview.section_names
     assert not reread.unsupported and reread.duplicates == 0
 
 
@@ -97,6 +100,57 @@ def test_stale_or_duplicate_list_import_writes_no_symbols_or_membership(tmp_path
     assert [item['name'] for item in WatchViews(store).data['lists']] == ['已有列表']
 
 
+def test_section_order_and_empty_sections_round_trip(tmp_path):
+    preview = parse_watchlist('###候补,###观察,SSE:600000,###空组')
+    assert preview.section_names == ['候补', '观察', '空组']
+    store = Store(tmp_path)
+    views = WatchViews(store)
+    views.import_list('分组', preview.codes, preview.sections, preview.section_names)
+    views.reorder_section('空组', -1, preview.codes)
+    reopened = WatchViews(store)
+    text, skipped = format_watchlist(preview.codes, reopened.sections(), reopened.section_names(preview.codes))
+    assert text == '###候补,###空组,###观察,SSE:600000'
+    assert not skipped
+    assert parse_watchlist(text).section_names == ['候补', '空组', '观察']
+    empty = parse_watchlist('###计划,###候补')
+    views = WatchViews(store)
+    views.import_list('空模板', empty.codes, empty.sections, empty.section_names)
+    assert views.collection()['codes'] == [] and views.section_names() == ['计划', '候补']
+
+
+def test_legacy_sections_can_be_renamed_moved_and_removed_without_touching_watches(tmp_path):
+    store = Store(tmp_path)
+    one = store.add_manual_watch('sh.600000', notes='保留备注')
+    two = store.add_manual_watch('sz.000001')
+    other = store.add_manual_watch('sh.513000')
+    before = [dict(row) for row in store.rows('SELECT * FROM watchlist ORDER BY code')]
+    saved = {'order': {'all': [two, one, other]}, 'sections': {'all': {one:'长线', two:'ETF'}}}
+    store.save_ui_preferences('watch_views', saved, 0)
+
+    views = WatchViews(store)
+    assert views.section_names([two, one, other]) == ['ETF', '长线']
+    views.create_section('待看', [two, one, other])
+    views.rename_section('ETF', '波段', [two, one, other])
+    views.move_symbol(other, '长线', [two, one, other], before=one)
+    views.remove_section('波段', [two, other, one])
+    reopened = WatchViews(store)
+    assert reopened.section_names() == ['长线', '待看']
+    assert reopened.sections() == {one:'长线', other:'长线'}
+    assert reopened.data['order']['all'] == [two, other, one]
+    assert [dict(row) for row in store.rows('SELECT * FROM watchlist ORDER BY code')] == before
+
+
+def test_conflicting_section_edit_preserves_saved_and_local_preferences(tmp_path):
+    store = Store(tmp_path)
+    stale, current = WatchViews(store), WatchViews(store)
+    current.create_section('先保存')
+    local = deepcopy(stale.data)
+    with pytest.raises(ValueError, match='另一窗口'):
+        stale.create_section('后保存')
+    assert stale.data == local
+    assert WatchViews(store).section_names() == ['先保存']
+
+
 @pytest.mark.native_process
 @pytest.mark.skipif(os.name != 'nt', reason='Windows Tk display required')
 def test_desktop_menu_import_preview_and_full_list_export(tmp_path, monkeypatch):
@@ -159,6 +213,63 @@ def test_desktop_menu_import_preview_and_full_list_export(tmp_path, monkeypatch)
         invoke('导出 TradingView TXT…')
         assert sorted(read_watchlist(target).codes) == ['sh.513000', 'sz.159570']
         assert all('bj.920001' in prompt for prompt in skipped)
+        assert not errors
+    finally:
+        root.destroy()
+
+
+@pytest.mark.native_process
+@pytest.mark.skipif(os.name != 'nt', reason='Windows Tk display required')
+def test_desktop_creates_and_reorders_sections_and_drags_between_them(tmp_path, monkeypatch):
+    import ttkbootstrap as ttk
+    from gui.watch_panel import WatchPanel
+
+    store = Store(tmp_path)
+    loaded = parse_watchlist('###观察,SSE:600000,SSE:600010,###候补,SZSE:000001')
+    views = WatchViews(store)
+    views.import_list('分组', loaded.codes, loaded.sections, loaded.section_names)
+    monkeypatch.setattr(WatchPanel, '_request_quotes', lambda self: None)
+    names = iter(['盘中空组', '研究'])
+    monkeypatch.setattr('gui.watch_panel.simpledialog.askstring', lambda *a, **kw: next(names))
+    monkeypatch.setattr('gui.watch_panel.messagebox.askyesno', lambda *a, **kw: True)
+
+    root = ttk.Window(themename='darkly')
+    root.withdraw()
+    errors = []
+    monkeypatch.setattr('gui.watch_panel.messagebox.showerror', lambda _title, text, **kw: errors.append(text))
+    try:
+        panel = WatchPanel(root, store)
+
+        def invoke(menu, label):
+            index = next(i for i in range(menu.index('end') + 1)
+                         if menu.type(i) == 'command' and menu.entrycget(i, 'label') == label)
+            menu.invoke(index)
+
+        menu = panel.list_button.nametowidget(panel.list_button.cget('menu'))
+        invoke(menu, '新建分组…')
+        assert list(panel.tree._sections.values()) == ['观察', '候补', '盘中空组']
+        invoke(panel._section_menu('盘中空组'), '重命名分组…')
+        invoke(panel._section_menu('研究'), '上移分组')
+        assert list(panel.tree._sections.values()) == ['观察', '研究', '候补']
+
+        tree = panel.tree
+        source = next(iid for iid, code in tree._codes.items() if code == 'sh.600000')
+        target = next(iid for iid, name in tree._sections.items() if name == '研究')
+        monkeypatch.setattr(tree, 'identify_row', lambda y: source if y == 0 else target)
+        x, y = tree.winfo_rootx(), tree.winfo_rooty()
+        panel._drag_start(SimpleNamespace(y=0, x_root=x, y_root=y))
+        panel._drag_motion(SimpleNamespace(x_root=x, y_root=y + 6))
+        panel._drag_release(SimpleNamespace(y=1, x_root=x, y_root=y))
+        assert panel.views.sections()['sh.600000'] == '研究'
+        assert [row['code'] for row in panel.rows()] == ['sh.600010', 'sh.600000', 'sz.000001']
+
+        panel._sort_column('code')
+        assert list(tree._sections.values()) == ['观察', '研究', '候补']
+        invoke(panel._section_menu('观察'), '移除分组…')
+        assert list(tree._sections.values()) == ['研究', '候补']
+        assert 'sh.600010' not in panel.views.sections()
+        assert len(store.rows('SELECT code FROM watchlist WHERE active=1')) == 3
+        assert [row['code'] for row in panel.rows()][0] == 'sh.600010'
         assert not errors
     finally:
         root.destroy()
