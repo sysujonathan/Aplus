@@ -144,6 +144,57 @@ def child(session):
                           selectMode('线性价格轴');
                           return actual==='0.00%' && normalized==='100.00' && indicatorSettings.price_scale==='linear';
                         })()""")
+                    elif operation=='normalize-shared-comparison':
+                        assert window.evaluate_js("""(() => {
+                          const check=(value,message)=>{if(!value)throw Error(message);};
+                          const axisMenu=()=>{
+                            const view=canvas._view, rect=canvas.getBoundingClientRect();
+                            canvas.dispatchEvent(new MouseEvent('contextmenu',{
+                              clientX:rect.left+view.width-view.right/2,
+                              clientY:rect.top+view.top+view.plotHeight/2,
+                              bubbles:true,cancelable:true,button:2
+                            }));
+                            const menu=document.querySelector('#plotContextMenu.show');
+                            return Object.fromEntries([...menu.querySelectorAll('button')]
+                              .map(button=>[button.textContent,button]));
+                          };
+                          axisMenu()['对数价格轴'].click();
+                          priceZoom=1.5;
+                          priceCenterOffset=.03;
+                          renderWorkspace();
+                          const rows=canvas._view.rows.slice(2);
+                          for (const [symbol,factor] of [['fixtureA',4],['fixtureB',7]]) {
+                            check(window.aplusWorkspaceCommand({kind:'compare',value:{
+                              symbol,source:chartBoot.source,adjustment:chartBoot.adjustment,
+                              series:{daily:rows.map(row=>({date:row.date,close:row.close*factor}))}
+                            }}),'comparison command');
+                          }
+                          const legend=document.querySelector('.comparison-legend');
+                          const pickers=[...legend.querySelectorAll('select')];
+                          for(const picker of pickers){
+                            picker.value='shared';
+                            picker.dispatchEvent(new Event('change'));
+                          }
+                          const first=canvas._view;
+                          const base=first.sharedComparison.base;
+                          check(base===rows[0].close&&first.axisPrice(base)==='0.00%','common return basis');
+                          const menu=axisMenu();
+                          check(menu['对数价格轴'].disabled&&menu['百分比'].getAttribute('aria-pressed')==='true','shared mode selection');
+                          menu['100 基准'].click();
+                          const index=canvas._view;
+                          const expected=(100*rows.at(-1).close/base).toFixed(2);
+                          check(index.axisPrice(base)==='100.00','indexed common basis');
+                          check(index.y(base)===first.y(base),'indexed view preserves position');
+                          for(const symbol of ['fixtureA','fixtureB']){
+                            check(legend.textContent.includes(symbol+' '+expected),'indexed legend '+symbol);
+                          }
+                          check(indicatorSettings.price_scale==='log'&&indicatorSettings.comparison_scale==='index100',
+                            'shared choice preserved independently');
+                          for(const button of [...legend.querySelectorAll('button')])button.click();
+                          check(canvas._view.logarithmic&&priceZoom===1.5&&priceCenterOffset===.03,'restored price viewport');
+                          axisMenu()['线性价格轴'].click();
+                          return true;
+                        })()""")
                     elif operation=='change-baseline':
                         assert window.evaluate_js("""(() => {
                           const view=canvas._view, rect=canvas.getBoundingClientRect();
@@ -249,6 +300,7 @@ def run(folder):
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='line','line icon command')
             if count==1:
                 ask(host,'relative-price-axis')
+                ask(host,'normalize-shared-comparison')
                 button=grid.controls.chart_type_more
                 menu=button.nametowidget(button.cget('menu'))
                 for index,kind in enumerate(('ohlcBars','hlcBars','stepLine','heikinAshi',
