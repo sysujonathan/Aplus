@@ -79,15 +79,39 @@ class WatchViews:
         if width is not None and (type(width) not in (int, float) or not math.isfinite(width) or not 200 <= width <= 3000):
             raise ValueError('侧栏宽度无效')
 
-    def create(self, name):
+    def _new_list(self, name):
         name = self._name(name)
         if any(item['name'] == name for item in self.data['lists']):
             raise ValueError('自选表名称已存在')
-        item = {'id': uuid.uuid4().hex, 'name': name, 'codes': []}
+        return {'id': uuid.uuid4().hex, 'name': name, 'codes': []}
+
+    def create(self, name):
+        item = self._new_list(name)
         self.data['lists'].append(item)
         self.data['active'] = item['id']
         self.save()
         return item['id']
+
+    def import_list(self, name, codes, sections):
+        """Commit the new list and watch-pool membership in one transaction."""
+        if self.error:
+            raise ValueError('请先恢复自选表设置备份；原关注记录未改动')
+        codes = list(dict.fromkeys(codes))
+        if not codes:
+            raise ValueError('当前文件没有可导入的标的')
+        if isinstance(name, str) and name.strip() == '全部关注':
+            raise ValueError('全部关注为固定入口，请输入其他名称')
+        item = self._new_list(name)
+        item['codes'] = codes
+        identity = item['id']
+        data = deepcopy(self.data)
+        data['lists'].append(item)
+        data['active'] = identity
+        data['order'][identity] = list(codes)
+        data['sections'][identity] = {code: sections[code] for code in codes if code in sections}
+        result = self.store.import_manual_watches(codes, data, self.revision, preserve_active=True)
+        self.data, self.revision = result['data'], result['revision']
+        return identity
 
     @staticmethod
     def _name(name):

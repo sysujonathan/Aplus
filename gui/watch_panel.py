@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 import time
 from pathlib import Path
@@ -433,6 +434,11 @@ class WatchPanel(ttk.Frame):
         menu.add_separator()
         menu.add_command(label='新建自选表', command=self._new_list)
         menu.add_command(label='管理自选表…', command=self._manage_lists)
+        menu.add_separator()
+        menu.add_command(label='导入 TradingView 自选表…', command=self._import_tv_watchlist,
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
+        menu.add_command(label='导出 TradingView TXT…', command=self._export_tv_watchlist,
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
         self.list_button.configure(menu=menu)
         self.list_name.set(dict(values).get(self.views.data['active'], '全部关注'))
 
@@ -517,7 +523,7 @@ class WatchPanel(ttk.Frame):
         menu.add_command(label='恢复手动排序', command=lambda: (setattr(self, '_sort', (None, False)), self._render_rows()))
         menu.add_command(label='刷新本地行情列', command=self._request_quotes)
         menu.add_command(label='导入代码 CSV…', command=self._import_csv)
-        menu.add_command(label='导出当前自选表…', command=self._export_csv)
+        menu.add_command(label='导出当前自选表 CSV…', command=self._export_csv)
         menu.add_command(label='市值 / PE / 财务：尚无可信数据源', state=tk.DISABLED)
         menu.tk_popup(self.settings_button.winfo_rootx(), self.settings_button.winfo_rooty() + self.settings_button.winfo_height())
 
@@ -541,6 +547,80 @@ class WatchPanel(ttk.Frame):
         except Exception as exc:
             self.hint.set(str(exc))
         return 'break'
+
+    @staticmethod
+    def _tv_skipped_summary(skipped):
+        sample = '\n'.join(code[:50] for code in skipped[:8])
+        suffix = '\n…' if len(skipped) > 8 else ''
+        return f'{len(skipped)} 个无法转换\n{sample}{suffix}'
+
+    def _import_tv_watchlist(self):
+        from workbench.tv_watchlist import read_watchlist
+
+        path = filedialog.askopenfilename(parent=self, title='导入 TradingView 自选表',
+                                          filetypes=[('TradingView TXT', '*.txt')])
+        if not path:
+            return
+        try:
+            preview = read_watchlist(path)
+            if not preview.codes:
+                details = self._tv_skipped_summary(preview.unsupported) if preview.unsupported else ''
+                raise ValueError('文件中没有可识别的标的' + ('\n' + details if details else ''))
+            counts = f'{len(preview.codes)} 个标的 · {len(set(preview.sections.values()))} 个分组'
+            if preview.duplicates:
+                counts += f' · 合并 {preview.duplicates} 项重复代码'
+            if preview.unsupported:
+                counts += '\n' + self._tv_skipped_summary(preview.unsupported)
+                counts += '\n确认后仅导入可识别的标的。'
+            default = Path(path).stem.strip()[:40]
+            names = {'全部关注', *(item['name'] for item in self.views.data['lists'])}
+            name, number = default, 2
+            while name in names:
+                suffix = f' ({number})'
+                name = default[:40-len(suffix)].rstrip() + suffix
+                number += 1
+            name = simpledialog.askstring('导入 TradingView 自选表',
+                counts + '\n\n请输入新自选表名称。', initialvalue=name, parent=self)
+            if name is None:
+                return
+            try:
+                self.views.import_list(name, preview.codes, preview.sections)
+            except Exception:
+                self.views.reload()
+                self._rebuild_list_menu()
+                self._render_rows()
+                raise
+        except Exception as exc:
+            messagebox.showerror('导入未完成', str(exc), parent=self)
+            return
+        self._sort = (None, False)
+        self.query.set('')
+        self._rebuild_list_menu()
+        self.reload()
+
+    def _export_tv_watchlist(self):
+        from workbench.tv_watchlist import format_watchlist, write_watchlist
+
+        try:
+            if self._loading or self._read_error:
+                raise ValueError('请先完成自选表加载再导出')
+            rows = self.views.visible(getattr(self, '_all_rows', []))
+            sections = self.views.data['sections'].get(self.views.data['active'], {})
+            text, unsupported = format_watchlist((row['code'] for row in rows), sections)
+            if not text:
+                details = self._tv_skipped_summary(unsupported) if unsupported else ''
+                raise ValueError('当前自选表没有可导出的 TradingView 标的' + ('\n' + details if details else ''))
+            if unsupported and not messagebox.askyesno('导出 TradingView TXT',
+                    self._tv_skipped_summary(unsupported) + '\n继续导出其余标的？', parent=self):
+                return
+            name = re.sub(r'[<>:"/\\|?*]', '-', self.list_name.get()).strip(' .')
+            path = filedialog.asksaveasfilename(parent=self, title='导出 TradingView TXT',
+                    initialfile=f'Aplus-{name or "自选表"}.txt', defaultextension='.txt',
+                    filetypes=[('TradingView TXT', '*.txt')])
+            if path:
+                write_watchlist(path, text)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror('导出未完成', str(exc), parent=self)
 
     def _import_csv(self):
         path = filedialog.askopenfilename(parent=self, filetypes=[('CSV', '*.csv')])
