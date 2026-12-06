@@ -452,9 +452,107 @@ async function changeIndicatorTemplate(name, settings) {
 document.querySelector('#saveIndicatorTemplate').onclick = () => changeIndicatorTemplate(
   document.querySelector('#indicatorTemplateName').value,displayIndicatorSettings(indicatorSettings));
 document.querySelector('#logPriceScale')?.addEventListener('click', toggleLogPriceScale);
+function collectChartData() {
+  const end = Math.min(bars.length, replayIndex + 1);
+  const unit = activeTimeframeUnit;
+  const minute = /^m\d+$/.test(unit);
+  const replay = replayActive || Boolean(linkedReplayCutoff);
+  const source = minute ? chartBoot.live?.source : chartBoot.source;
+  const adjustment = minute ? chartBoot.live?.adjustment ||
+    (source === '腾讯分钟行情' ? '不复权' : null) : chartBoot.adjustment;
+  const cutoff = replayCutoffDate || linkedReplayCutoff;
+  const timeframeCloses = chartBoot.seriesCloseDates?.[unit];
+  const settings = indicatorSettings;
+  const studies = [];
+  const offset = Number(settings.ema_offset) || 0;
+  const add = (label, values, shift = 0) => {
+    if (values.length) studies.push({label, values, shift});
+  };
+  if (settings.indicators_visible !== false) {
+    if (settings.ema && settings['ema_' + unit] !== false) {
+      const calculationUnit = settings.ema_timeframe === 'chart' || !settings.ema_timeframe
+        ? unit : settings.ema_timeframe;
+      add(`EMA ${settings.ema_length} ${settings.ema_source} (${calculationUnit})`, ema, offset);
+      if (settings.ema_smooth_visible !== false) add('EMA 平滑', emaSmoothing.values, offset);
+      if (settings.ema_bb_visible !== false) {
+        add('EMA 布林带上轨', emaSmoothing.upper, offset);
+        add('EMA 布林带下轨', emaSmoothing.lower, offset);
+      }
+    }
+    extraEmaSeries.forEach((series, index) =>
+      add(`叠加 EMA ${series.length} 收盘 (${index + 1})`, series.values));
+  }
+  if (end > 0 && settings.indicators_visible !== false && settings.auto_vwap?.enabled) {
+    const options = autoVwapOptions(settings.auto_vwap);
+    const anchor = autoVwapAnchor(bars, end - 1, options, unit, Boolean(chartBoot.externalMarket));
+    const points = anchoredVwapPoints(bars, anchor, end, options.source);
+    const band = (label, multiplier) => {
+      const values = Array(end).fill(null);
+      for (const point of points) {
+        const span = options.bandMode === 'percentage' ? point.value / 100 : point.deviation;
+        values[point.index] = point.value + multiplier * span;
+      }
+      add(label, values, options.offset);
+    };
+    band('自动锚定 VWAP', 0);
+    for (const multiplier of options.bands.filter(value => value > 0)) {
+      band(`VWAP 上轨 ${multiplier}`, multiplier);
+      band(`VWAP 下轨 ${multiplier}`, -multiplier);
+    }
+  }
+  const now = Date.now();
+  const heikinAshi = end > 0 && settings.chart_type === 'heikinAshi';
+  const haColumns = heikinAshi ? ['平均 K 开盘', '平均 K 最高', '平均 K 最低', '平均 K 收盘'] : [];
+  const numeric = value => Number.isFinite(value) ? value : null;
+  return {symbol: chartBoot.symbol, period: unit,
+    indicators: [...haColumns, ...studies.map(study => study.label)],
+    rows: bars.slice(0, end).map((bar, index) => {
+      const reference = !replay && !minute && index === end - 1 && chartBoot.dailyReference;
+      const partialReplay = replay && cutoff && timeframeCloses?.[bar.date] > cutoff;
+      const forming = bar.forming || index === end - 1 && (chartBoot.externalMarket
+        ? Date.parse(bar.closeDate) > now
+        : Boolean(barCloseCountdown(unit, bar.date, chartBoot.barClock, now)));
+      const status = reference ? '实时参考' : partialReplay ? '回放形成中' : replay ? '回放' :
+        forming ? '形成中' : '已加载';
+      const volume = Number.isFinite(bar.volume) && bar.volume >= 0 ? bar.volume : null;
+      const ha = heikinAshi ? heikinAshiAt(index) : null;
+      return [bar.date, numeric(bar.open), numeric(bar.high), numeric(bar.low), numeric(bar.close), volume,
+        reference ? `${source || '来源待确认'}历史＋腾讯实时参考` : source || '来源待确认',
+        adjustment || '口径待确认', status,
+        volume === null ? '缺失' : bar.volumePartial ? '部分' : '完整',
+        ...(heikinAshi ? [numeric(ha?.open), numeric(ha?.high), numeric(ha?.low), numeric(ha?.close)] : []),
+        ...studies.map(({values, shift}) => index - shift < end ? numeric(values[index - shift]) : null)];
+    })};
+}
+
+let savingChartData = false;
+async function downloadChartData() {
+  if (savingChartData) return;
+  savingChartData = true;
+  try {
+    const data = collectChartData();
+    if (!data.rows.length) {
+      showToast('当前图表没有可导出的 K 线');
+      return;
+    }
+    const result = await window.pywebview.api.save_chart_data(data, chartBoot.sessionToken ?? null);
+    if (result?.ok) showToast(`已导出 ${result.rows} 根 K 线`);
+  } catch (error) {
+    showToast('图表数据导出失败 · ' + (error.message || error));
+  } finally {
+    savingChartData = false;
+  }
+}
+
+document.querySelector('#exportChartDataButton').addEventListener('click', () => {
+  closeWorkspaceModal();
+  downloadChartData();
+});
 document.querySelector('#openChartLayout').addEventListener('click', () => {
   const available = chartBoot.embedded && chartBoot.layoutSupported;
   document.querySelectorAll('[data-chart-layout]').forEach(button => {button.disabled = !available;});
+  document.querySelector('#exportChartDataButton').hidden =
+    chartBoot.embedded || !window.pywebview?.api?.save_chart_data;
   document.querySelector('#layoutAvailability').textContent = available ? '切换前将保存当前图表分析。' : '多图布局在主工作区提供；当前为独立图表。';
   openWorkspaceModal('chartLayoutModal');
 });

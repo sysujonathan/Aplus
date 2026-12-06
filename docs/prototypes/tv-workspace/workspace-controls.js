@@ -344,6 +344,10 @@
     if (kind==='chartType') return setChartType(value);
     if (kind==='defaultScope') { if (!['pane','layout','global'].includes(value)) return false; workspace.defaultScope=value; return true; }
     if (kind==='action') {
+      if (value==='exportChartData') {
+        if (!window.pywebview?.api?.save_chart_data) return false;
+        downloadChartData();return true;
+      }
       if (value==='snapshotSave') {
         downloadChartSnapshot();return true;
       }

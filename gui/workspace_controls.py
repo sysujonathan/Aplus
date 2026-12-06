@@ -774,6 +774,7 @@ class WorkspaceControls:
         menu.add_command(label='复制当前布局…', command=lambda:self.new(True))
         menu.add_command(label='重命名…', command=self.rename)
         menu.add_command(label='保存布局', command=self.save)
+        menu.add_command(label='导出图表数据…', command=lambda: self.command('action', 'exportChartData'))
         favorite = self.current['id'] in self.favorite_layouts
         menu.add_command(label='从常用布局移除' if favorite else '设为常用布局',
                          command=self._toggle_favorite_layout)

@@ -12,3 +12,9 @@ def price_source(frame, source):
     if source not in EMA_SOURCES:
         raise ValueError('不支持的均线价格来源')
     return frame[source]
+
+
+def configured_ema(frame, settings):
+    return price_source(frame, settings.get('ema_source', 'close')).ewm(
+        span=int(settings.get('ema_length', 20)), adjust=False
+    ).mean().shift(int(settings.get('ema_offset', 0)))
