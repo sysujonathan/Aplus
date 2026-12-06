@@ -181,9 +181,13 @@ def test_holiday_week_closes_on_verified_last_trading_day(tmp_path):
 
 def test_compatibility_alert_cannot_notify_when_progress_save_conflicts(tmp_path, monkeypatch):
     from datetime import datetime
-    from types import SimpleNamespace
     import gui.chart_workspace as workspace
+    from gui.chart_alert_manager import manage_alert
+    from gui.chart_bridge import _edit_fields
+    from workbench.chart_workspace import History
+
     store = Store(tmp_path)
+    peer = Store(tmp_path)
     data = bars(['2026-10-14','2026-10-15'])
     save_dataset(store, 'sz.000001', data, 'test', 'qfq')
     boot = setup(store, data)
@@ -191,15 +195,37 @@ def test_compatibility_alert_cannot_notify_when_progress_save_conflicts(tmp_path
     before = deepcopy(store.chart_document(boot['identity']))
     data = pd.concat([data, bars(['2026-10-16'],[11])], ignore_index=True)
     save_dataset(store, 'sz.000001', data, 'test', 'qfq')
-    owner = SimpleNamespace(replay_index=None, history=SimpleNamespace(value=deepcopy(before)),
-        store=store, identity=boot['identity'], code='sz.000001', source='test', adjustment='qfq',
-        top=Mock(), _save=Mock(return_value=False), refresh_tree=Mock())
-    monkeypatch.setattr(workspace, 'datetime', Mock(now=lambda *_:datetime.fromisoformat('2026-10-16T20:00:00+08:00')))
-    warning = Mock()
+    owner = workspace.ChartWorkspaceDialog.__new__(workspace.ChartWorkspaceDialog)
+    owner.store, owner.identity = store, boot['identity']
+    owner.code, owner.source, owner.adjustment = 'sz.000001', 'test', 'qfq'
+    owner.history, owner.revision = History(before), before['revision']
+    owner._saved_edit_fields = _edit_fields(before)
+    owner.replay_index, owner.top, owner.status = None, Mock(), Mock()
+    now = '2026-10-16T20:00:00+08:00'
+    monkeypatch.setattr(workspace, 'datetime', Mock(now=lambda *_: datetime.fromisoformat(now)))
+    warning, error = Mock(), Mock()
     monkeypatch.setattr(workspace.messagebox, 'showwarning', warning)
-    workspace.ChartWorkspaceDialog.check_alerts(owner, silent=True)
-    owner._save.assert_called_once()
+    monkeypatch.setattr(workspace.messagebox, 'showerror', error)
+    real_save = store.save_chart_document
+
+    def save_after_peer_pause(identity, document, revision):
+        assert document['alerts'][0]['events'][-1]['bar'] == '2026-10-16'
+        manage_alert(peer, identity, before['alerts'][0]['id'], 'pause', now)
+        return real_save(identity, document, revision)
+
+    write = Mock(side_effect=save_after_peer_pause)
+    monkeypatch.setattr(store, 'save_chart_document', write)
+    owner.check_alerts(silent=True)
     assert owner.history.value == before
-    assert store.chart_document(boot['identity']) == before
+    saved = store.chart_document(boot['identity'])
+    assert saved['revision'] == before['revision'] + 1
+    assert saved['alerts'][0]['enabled'] is False
+    assert saved['alerts'][0]['cursor'] == before['alerts'][0]['cursor']
+    assert saved['alerts'][0]['events'] == []
+
+    owner.check_alerts(silent=True)
+    assert owner.history.value == saved
+    write.assert_called_once()
+    error.assert_called_once()
     warning.assert_not_called()
     owner.top.bell.assert_not_called()
