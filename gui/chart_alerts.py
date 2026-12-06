@@ -4,6 +4,8 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
+from queue import Empty, SimpleQueue
+from threading import Thread
 from tkinter import messagebox
 
 import pandas as pd
@@ -68,6 +70,8 @@ class ChartAlertMonitor:
         self.root, self.store, self.interval_ms = root, store, int(interval_ms)
         self.after_id = None
         self.last_error = None
+        self.watchlist_error = None
+        self.watchlist_results = None
         self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
 
     def start(self):
@@ -93,7 +97,46 @@ class ChartAlertMonitor:
                 parent=self.root)
             self.root.bell()
         if self.root.winfo_exists():
+            self._start_watchlist_check()
             self.after_id = self.root.after(self.interval_ms, self.poll)
+
+    def _start_watchlist_check(self):
+        if self.watchlist_results is not None:
+            return
+        results = self.watchlist_results = SimpleQueue()
+
+        def check():
+            events = []
+            error = None
+            try:
+                events.extend(self.check_watchlists())
+            except Exception as exc:
+                error = str(exc)
+            results.put((events, error))
+
+        Thread(target=check, name='watchlist-alerts', daemon=True).start()
+        self.root.after(150, self._finish_watchlist_check)
+
+    def _finish_watchlist_check(self):
+        try:
+            events, error = self.watchlist_results.get_nowait()
+        except Empty:
+            self.root.after(150, self._finish_watchlist_check)
+            return
+        self.watchlist_results = None
+        previous, self.watchlist_error = self.watchlist_error, error
+        if error and error != previous:
+            messagebox.showwarning('自选表批量提醒', '本轮检查未完成 · ' + error, parent=self.root)
+        if events:
+            lines = [f"{event['text']} · {event['bar']} · 收盘 {event['price']:g}" for event in events[:12]]
+            if len(events) > 12:
+                lines.append(f'本轮共触发 {len(events)} 条，提醒管理显示各规则的近期记录')
+            messagebox.showwarning('自选表批量提醒', '\n'.join(lines), parent=self.root)
+            self.root.bell()
+
+    def check_watchlists(self):
+        from workbench.watchlist_alerts import evaluate_watchlist_alerts
+        return evaluate_watchlist_alerts(self.store, load_alert_frame, self.clock())
 
     def documents(self):
         active = getattr(self.root, '_active_chart_workspaces', set())

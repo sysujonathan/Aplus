@@ -7,12 +7,15 @@ from datetime import datetime, timezone
 import math
 from sqlite3 import Error as DatabaseError
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, simpledialog
 
 import pandas as pd
 import ttkbootstrap as ttk
 
 from workbench.chart_workspace import bar_completed, refresh_drawing_alert, validate_document
+from workbench.sources import SOURCES, UPDATE_SOURCES, market_source
+from workbench.watchlist_alerts import (ADJUSTMENTS, CONDITIONS, TIMEFRAMES, create_watchlist_alert,
+                                       list_names, manage_watchlist_alert, watchlist_alert_rows)
 from .chart_alerts import load_alert_frame
 
 
@@ -106,7 +109,7 @@ def export_alert_events(path, events):
         writer = csv.writer(output)
         writer.writerow(('触发时间（上海）', '标的', '提醒', '周期', 'K线', '收盘', '指标值', '摆点'))
         for alert, event in events:
-            writer.writerow((local_time(event.get('time')), _csv_text(alert.get('code')),
+            writer.writerow((local_time(event.get('time')), _csv_text(event.get('code') or alert.get('code')),
                              _csv_text(event.get('text') or alert.get('name')),
                              _csv_text(_event_period(alert, event)),
                              _csv_text(event.get('bar')), _number(event.get('price')),
@@ -116,6 +119,57 @@ def export_alert_events(path, events):
 def _event_period(alert, event):
     timeframe = event.get('timeframe') or alert.get('timeframe')
     return PERIODS.get(timeframe, timeframe)
+
+
+class WatchlistAlertDialog(simpledialog.Dialog):
+    def __init__(self, parent, store):
+        self.store = store
+        self.lists = list_names(store)
+        self.fields = {}
+        super().__init__(parent, '新建自选表批量提醒')
+
+    def body(self, parent):
+        saved = self.store.load_ui_preferences('watch_views')['data']
+        active = saved.get('active', 'all')
+        source = market_source(self.store)
+        source_labels = {key: SOURCES[key] for key in UPDATE_SOURCES}
+        frequencies = {'bar_close': '每根收盘', 'once': '每只仅触发一次'}
+        entries = (
+            ('list_id', '自选表', self.lists, active),
+            ('name', '提醒名称（可留空）', None, ''),
+            ('source', '行情来源', source_labels, source),
+            ('adjustment', '复权', dict(zip(ADJUSTMENTS, ADJUSTMENTS)), '前复权'),
+            ('timeframe', '周期', TIMEFRAMES, 'daily'),
+            ('condition', '条件', CONDITIONS, 'cross_up'),
+            ('value', '价格或涨跌百分比', None, ''),
+            ('bars', '涨跌回看根数', None, '1'),
+            ('frequency', '频率', frequencies, 'bar_close'),
+            ('until', '到期日（可留空）', None, ''),
+        )
+        for row, (key, label, choices, default) in enumerate(entries):
+            ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=3)
+            if choices is None:
+                widget = ttk.Entry(parent, width=23)
+                widget.insert(0, default)
+            else:
+                widget = ttk.Combobox(parent, values=list(choices.values()), state='readonly', width=21)
+                keys = list(choices)
+                widget.current(keys.index(default) if default in keys else 0)
+            widget.grid(row=row, column=1, sticky='ew', pady=3)
+            self.fields[key] = (widget, list(choices) if choices is not None else None)
+        ttk.Label(parent, text='仅检查本机同源、同复权的收盘行情。到期日格式为 YYYY-MM-DD。',
+                  wraplength=380).grid(row=len(entries), columnspan=2, sticky='w', pady=(8, 0))
+        return self.fields['value'][0]
+
+    def validate(self):
+        options = {key: keys[widget.current()] if keys is not None else widget.get().strip()
+                   for key, (widget, keys) in self.fields.items()}
+        try:
+            self.result = create_watchlist_alert(self.store, **options, now=datetime.now(timezone.utc).isoformat())
+        except (OSError, DatabaseError, TypeError, ValueError) as error:
+            messagebox.showerror('批量提醒未创建', str(error), parent=self)
+            return False
+        return True
 
 
 class ChartAlertManager(tk.Toplevel):
@@ -145,6 +199,7 @@ class ChartAlertManager(tk.Toplevel):
                                          state='readonly', width=9)
         self.status_picker.pack(side=tk.LEFT)
         ttk.Button(header, text='刷新', command=self.refresh, bootstyle='secondary').pack(side=tk.RIGHT)
+        ttk.Button(header, text='新建自选表提醒…', command=self._new_watchlist_alert).pack(side=tk.RIGHT, padx=8)
 
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill=tk.BOTH, expand=True, padx=14)
@@ -195,7 +250,7 @@ class ChartAlertManager(tk.Toplevel):
 
     def refresh(self):
         try:
-            alerts = self.store.chart_alerts()
+            alerts = [*self.store.chart_alerts(), *watchlist_alert_rows(self.store)]
         except (OSError, DatabaseError, ValueError, TypeError) as error:
             self.refresh_failed = True
             self.summary.set(f'读取提醒失败 · {error}')
@@ -240,8 +295,9 @@ class ChartAlertManager(tk.Toplevel):
                               status, local_time(log[-1].get('time')) if log else '')
                     entries.append((values, identity, alert))
             for event in alert.get('events', []):
-                if self._matches(alert, event.get('text', '')):
-                    values = (local_time(event.get('time')), alert['code'], event.get('text') or alert['name'],
+                code = event.get('code') or alert['code']
+                if self._matches({**alert, 'code': code}, event.get('text', '')) or self._matches(alert):
+                    values = (local_time(event.get('time')), code, event.get('text') or alert['name'],
                               _event_period(alert, event), event.get('bar', ''), _number(event.get('price')),
                               _number(event.get('study_value')))
                     events.append((values, alert, event))
@@ -275,7 +331,8 @@ class ChartAlertManager(tk.Toplevel):
         alert = selected[1] if selected else None
         status = alert_status(alert, self.now) if alert else ''
         self.pause.configure(state='normal' if status == '已启用' else 'disabled')
-        self.resume.configure(state='normal' if status in ('已暂停', '已触发') else 'disabled')
+        can_resume = status in ('已暂停', '已触发') and alert.get('list_exists', True)
+        self.resume.configure(state='normal' if can_resume else 'disabled')
         self.remove.configure(state='normal' if alert else 'disabled')
         self.export.configure(state='normal' if showing_log and self.visible_events else 'disabled')
         self.status_picker.configure(state='disabled' if showing_log else 'readonly')
@@ -295,9 +352,20 @@ class ChartAlertManager(tk.Toplevel):
                 '删除提醒', f"删除「{alert['name']}」和它的本机触发记录？", parent=self):
             return
         try:
-            manage_alert(self.store, identity, alert['id'], action, datetime.now(timezone.utc).isoformat())
+            now = datetime.now(timezone.utc).isoformat()
+            if identity is None:
+                manage_watchlist_alert(self.store, alert['id'], action, now)
+            else:
+                manage_alert(self.store, identity, alert['id'], action, now)
         except (OSError, DatabaseError, ValueError, TypeError) as error:
             messagebox.showerror('提醒操作未完成', str(error), parent=self)
+        self.refresh()
+
+    def _new_watchlist_alert(self):
+        try:
+            WatchlistAlertDialog(self, self.store)
+        except (OSError, DatabaseError, ValueError, TypeError) as error:
+            messagebox.showerror('无法打开自选表', str(error), parent=self)
         self.refresh()
 
     def _export(self):
