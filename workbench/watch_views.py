@@ -27,8 +27,8 @@ class WatchViews:
             self.error = str(exc)
             saved = {'revision': 0, 'data': {}}
         self.revision = saved['revision']
-        self.data = {'lists': [], 'active': 'all', 'flags': {}, 'order': {}, 'sections': {},
-                     'columns': list(DEFAULT_COLUMNS), **deepcopy(saved['data'])}
+        self.data = {'lists': [], 'active': 'all', 'flags': {}, 'order': {}, 'sections': {}, 'section_order': {},
+                     'favorite_lists': [], 'columns': list(DEFAULT_COLUMNS), **deepcopy(saved['data'])}
         if self.data['active'] not in {'all', *[item['id'] for item in self.data['lists']]}:
             self.data['active'] = 'all'
 
@@ -58,6 +58,11 @@ class WatchViews:
                 raise ValueError('自选表代码无效')
         if not isinstance(data.get('active', 'all'), str):
             raise ValueError('当前自选表无效')
+        favorites = data.get('favorite_lists', [])
+        if (not isinstance(favorites, list)
+                or any(not isinstance(item, str) or item not in identities for item in favorites)
+                or len(set(favorites)) != len(favorites)):
+            raise ValueError('常用自选表设置无效')
         columns = data.get('columns', list(DEFAULT_COLUMNS))
         if not isinstance(columns, list) or any(c not in COLUMNS for c in columns):
             raise ValueError('自选表列设置无效')
@@ -75,19 +80,85 @@ class WatchViews:
                     raise ValueError('排序或分组代码无效')
                 if key == 'sections' and any(not isinstance(v, str) or len(v) > 40 for v in members.values()):
                     raise ValueError('分组名称无效')
+        section_order = data.get('section_order', {})
+        if not isinstance(section_order, dict):
+            raise ValueError('分组顺序设置无效')
+        for identity, names in section_order.items():
+            if not isinstance(identity, str) or not isinstance(names, list) or len(names) > 5000:
+                raise ValueError('分组顺序设置无效')
+            if any(WatchViews._name(name) != name for name in names) or len(set(names)) != len(names):
+                raise ValueError('分组名称无效或重复')
         width = data.get('sidebarWidth')
         if width is not None and (type(width) not in (int, float) or not math.isfinite(width) or not 200 <= width <= 3000):
             raise ValueError('侧栏宽度无效')
 
-    def create(self, name):
+    def _new_list(self, name):
         name = self._name(name)
         if any(item['name'] == name for item in self.data['lists']):
             raise ValueError('自选表名称已存在')
-        item = {'id': uuid.uuid4().hex, 'name': name, 'codes': []}
+        return {'id': uuid.uuid4().hex, 'name': name, 'codes': []}
+
+    def create(self, name):
+        item = self._new_list(name)
         self.data['lists'].append(item)
         self.data['active'] = item['id']
         self.save()
         return item['id']
+
+    def import_list(self, name, codes, sections, section_names=()):
+        """Commit the new list and watch-pool membership in one transaction."""
+        if self.error:
+            raise ValueError('请先恢复自选表设置备份；原关注记录未改动')
+        codes = list(dict.fromkeys(codes))
+        if not codes and not section_names:
+            raise ValueError('当前文件没有可导入的标的或分组')
+        if isinstance(name, str) and name.strip() == '全部关注':
+            raise ValueError('全部关注为固定入口，请输入其他名称')
+        item = self._new_list(name)
+        item['codes'] = codes
+        identity = item['id']
+        data = deepcopy(self.data)
+        data['lists'].append(item)
+        data['active'] = identity
+        data['order'][identity] = list(codes)
+        data['sections'][identity] = {code: sections[code] for code in codes if code in sections}
+        data['section_order'][identity] = list(section_names)
+        result = self.store.import_manual_watches(codes, data, self.revision, preserve_active=True)
+        self.data, self.revision = result['data'], result['revision']
+        return identity
+
+    def copy_current(self, name, visible_codes):
+        if isinstance(name, str) and name.strip() == '全部关注':
+            raise ValueError('全部关注为固定入口，请输入其他名称')
+        duplicate = self._new_list(name)
+        source = self.collection()
+        visible_codes = list(visible_codes)
+        duplicate['codes'] = list(source['codes']) if source else visible_codes
+        source_order = self.data['order'].get(self.data['active'], ())
+        allowed = set(duplicate['codes'])
+        ordered = dict.fromkeys((*source_order, *visible_codes, *duplicate['codes']))
+        identity = duplicate['id']
+        data = deepcopy(self.data)
+        data['lists'].append(duplicate)
+        data['active'] = identity
+        data['order'][identity] = [code for code in ordered if code in allowed]
+        data['sections'][identity] = {code: group for code, group in self.sections().items() if code in allowed}
+        data['section_order'][identity] = self.section_names(visible_codes)
+        self._save_preferences(data)
+        return identity
+
+    def toggle_favorite(self):
+        source = self.collection()
+        if source is None:
+            raise ValueError('请先选择一个自选表')
+        data = deepcopy(self.data)
+        favorites = data['favorite_lists']
+        identity = source['id']
+        if identity in favorites:
+            favorites.remove(identity)
+        else:
+            favorites.append(identity)
+        self._save_preferences(data)
 
     @staticmethod
     def _name(name):
@@ -111,6 +182,7 @@ class WatchViews:
     def delete(self):
         identity = self.data['active']
         self.data['lists'] = [item for item in self.data['lists'] if item['id'] != identity]
+        self.data['favorite_lists'] = [item for item in self.data['favorite_lists'] if item != identity]
         self.data['active'] = 'all'
         self.save()  # Deleting a view never ends a watch or deletes a drawing.
 
@@ -150,6 +222,87 @@ class WatchViews:
     def reorder(self, codes):
         self.data['order'][self.data['active']] = list(dict.fromkeys(codes))
         self.save()
+
+    def sections(self):
+        return self.data['sections'].get(self.data['active'], {})
+
+    def section_names(self, codes=()):
+        members = self.sections()
+        explicit = self.data['section_order'].get(self.data['active'], ())
+        inferred = (members.get(code) for code in dict.fromkeys((*codes, *members)))
+        return [name for name in dict.fromkeys((*explicit, *inferred)) if name]
+
+    def _save_sections(self, names, members, codes=None):
+        identity = self.data['active']
+        data = deepcopy(self.data)
+        data['sections'][identity] = dict(members)
+        data['section_order'][identity] = list(names)
+        if codes is not None:
+            data['order'][identity] = list(codes)
+        self._save_preferences(data)
+
+    def _save_preferences(self, data):
+        previous = self.data
+        self.data = data
+        try:
+            self.save()
+        except Exception:
+            self.data = previous
+            raise
+
+    def create_section(self, name, codes=(), *, code=None):
+        name = self._name(name)
+        names = self.section_names(codes)
+        if name in names:
+            raise ValueError('当前自选表已有同名分组')
+        members = dict(self.sections())
+        previous_group = members.get(code)
+        position = names.index(previous_group) if previous_group in names else len(names)
+        names.insert(position, name)
+        if code:
+            members[watch_code(code)] = name
+        self._save_sections(names, members)
+
+    def rename_section(self, old, name, codes=()):
+        name = self._name(name)
+        names = self.section_names(codes)
+        if name == old:
+            return
+        if name in names:
+            raise ValueError('当前自选表已有同名分组')
+        names[names.index(old)] = name
+        members = {code: name if group == old else group for code, group in self.sections().items()}
+        self._save_sections(names, members)
+
+    def reorder_section(self, name, direction, codes=()):
+        names = self.section_names(codes)
+        index = names.index(name)
+        target = index + direction
+        if 0 <= target < len(names):
+            names[index], names[target] = names[target], names[index]
+            self._save_sections(names, self.sections())
+
+    def remove_section(self, name, codes=()):
+        names = self.section_names(codes)
+        names.remove(name)
+        self._save_sections(names, {code: group for code, group in self.sections().items() if group != name})
+
+    def move_symbol(self, code, section, codes, before=None):
+        """Move a symbol in the full list, even when the widget shows a filter."""
+        order = list(dict.fromkeys(codes))
+        if code not in order or before == code:
+            return
+        names = self.section_names(order)
+        if section and section not in names:
+            raise ValueError('当前自选表没有这个分组')
+        members = dict(self.sections())
+        if section:
+            members[code] = section
+        else:
+            members.pop(code, None)
+        order.remove(code)
+        order.insert(order.index(before) if before in order else len(order), code)
+        self._save_sections(names, members, order)
 
     def columns(self):
         selected = set(self.data['columns'])
