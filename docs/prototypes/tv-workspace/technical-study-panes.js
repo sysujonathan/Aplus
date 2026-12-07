@@ -28,20 +28,11 @@
     return calculated;
   }
 
-  function plotRange(plot,begin,end,sparse) {
-    if (!sparse || plot.histogram) return [begin,end];
-    let first=begin-1,last=end;
-    while (first>=0 && !Number.isFinite(plot.values[first])) first--;
-    while (last<plot.values.length && !Number.isFinite(plot.values[last])) last++;
-    return [first>=0 ? first : begin,Math.min(plot.values.length,last+1)];
-  }
-
   function domain(study,begin,end) {
     if (study.bounds) return study.bounds;
     let low=Infinity,high=-Infinity;
     for (const plot of study.plots) {
-      const [first,last]=plotRange(plot,begin,end,study.sparse);
-      for (let i=first;i<last;i++) {
+      for (let i=begin;i<end;i++) {
         const value=plot.values[i];
         if (!Number.isFinite(value)) continue;
         low=Math.min(low,value);
@@ -113,10 +104,9 @@
         let started=false;
         const zero=pane.y(0),width=Math.max(1,view.candleWidth*.64);
         ctx.beginPath();
-        const [begin,end]=plotRange(plot,view.begin,view.end,pane.sparse);
-        for (let i=begin;i<end;i++) {
+        for (let i=view.begin;i<view.end;i++) {
           const value=plot.values[i];
-          if (!Number.isFinite(value)) {if(!pane.sparse)started=false;continue;}
+          if (!Number.isFinite(value)) {started=false;continue;}
           const x=view.xGlobal(i),y=pane.y(value);
           if (plot.histogram) {
             ctx.fillStyle=value>=0 ? '#4aa79f' : '#c77d86';

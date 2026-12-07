@@ -207,8 +207,9 @@
       if (!Number.isFinite(rawEnd)) return -1;
       const end=Math.min(rawEnd,cutoff);
       while (cursor<closed && usable[cursor+1].end<=end) cursor++;
-      if (higher && config.waitClose) return cursor>=0 && usable[cursor].end===rawEnd ? cursor : -1;
       if (useForming && i===chart.length-1) return closed+1;
+      // The source can close between chart bars (e.g. a month ending midweek).
+      // Carry its confirmed value forward, bounded by the chart and replay times.
       if (higher) return cursor;
       return cursor>=0 && usable[cursor].end>startTime(row,market.unit,rawEnd) ? cursor : -1;
     });
@@ -223,7 +224,7 @@
         previous:indexFor(event.previous),confirmed:indexFor(event.confirmed)}))
         .filter(event=>event.pivot>=0 && event.confirmed>=0);
     }
-    return {...study,period:timeframes[unit],unavailable:!prepared.length,sparse:higher&&config.waitClose,
+    return {...study,period:timeframes[unit],unavailable:!prepared.length,
       plots:study.plots.map(plot=>({...plot,values:projection.map(index=>plot.values[index] ?? null)}))};
   }
 

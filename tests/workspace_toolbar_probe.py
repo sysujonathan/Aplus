@@ -157,9 +157,13 @@ def child(session):
                             if (view.technicalPanes?.map(pane=>pane.id).join(',')!=='rsi,macd,atr,stochastic'
                                 || view.technicalPanes.at(-1).bottom!==view.volumePane.top) return 'pane stack';
                             const rsi=view.technicalPanes[0];
-                            const index=rsi.plots[0].values.findLastIndex(Number.isFinite);
-                            if (rsi.period!=='周线' || !rsi.sparse || index<view.begin || rsi.plots[0].values.at(-1)!==null)
-                              return 'weekly close alignment';
+                            const rsiValues=rsi.plots[0].values;
+                            // The daily fixture ends on Wednesday, November 4.
+                            const index=bars.length-3;
+                            const previous=rsiValues[index-1];
+                            if (rsi.period!=='周线' || index<view.begin || !Number.isFinite(previous)
+                                || rsiValues.slice(index).some(value=>value!==previous))
+                              return 'weekly confirmed value not carried forward';
                             const x=view.xGlobal(index), y=rsi.top+4;
                             updateCrosshair({x,y,index,value:view.priceAtY(y)});
                             if (document.querySelector('#crossPrice').textContent!==aplusTechnicalPanes.primary(rsi,index)

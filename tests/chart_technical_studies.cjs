@@ -61,12 +61,30 @@ const holiday = {weekly:{'2026-11-06':'2026-11-05'}};
 const market = {unit:'daily',series:{weekly},closeDates:holiday,
   now:Date.parse('2026-11-06T16:00:00+08:00')};
 const weeklyAtr = normalize('atr',{timeframe:'weekly',length:1});
-assert.deepEqual(values(project('atr',daily,weeklyAtr,market),'ATR'),[2,null,null,99,null]);
+const weeklyChart = ['2026-08-28','2026-09-04','2026-09-11','2026-09-25','2026-10-02',
+  '2026-10-09','2026-10-30','2026-11-06','2026-11-27','2026-12-04'].map(date=>candle(date,1));
+const monthly = [['2026-08-31',11],['2026-09-30',22],['2026-10-30',33],['2026-11-30',44]]
+  .map(([date,range])=>candle(date,range));
+const monthlyAtr = normalize('atr',{timeframe:'monthly',length:1});
+const monthlyMarket = {unit:'weekly',series:{monthly},now:Date.parse('2026-12-04T16:00:00+08:00')};
+assert.deepEqual(values(project('atr',weeklyChart,monthlyAtr,monthlyMarket),'ATR'),
+  [null,11,11,11,22,22,33,33,33,44]);
+
+const weekOfMonthEnd = weeklyChart.slice(0,5);
+assert.deepEqual(values(project('atr',weekOfMonthEnd,monthlyAtr,{...monthlyMarket,replayAt:'2026-09-29'}),'ATR'),
+  [null,11,11,11,11]);
+assert.deepEqual(values(project('atr',weekOfMonthEnd,monthlyAtr,{...monthlyMarket,replayAt:'2026-09-30'}),'ATR'),
+  [null,11,11,11,22]);
+
+const missingFriday = ['2026-11-05','2026-11-09','2026-11-10'].map(date=>candle(date,1));
+const incompleteCalendar = {unit:'daily',series:{weekly:[weekly[1]]},now:Date.parse('2026-11-10T16:00:00+08:00')};
+assert.deepEqual(values(project('atr',missingFriday,weeklyAtr,incompleteCalendar),'ATR'),[null,99,99]);
+assert.deepEqual(values(project('atr',daily,weeklyAtr,market),'ATR'),[2,2,2,99,99]);
 assert.deepEqual(values(project('atr',daily,weeklyAtr,{...market,referenceDay:'2026-11-05'}),'ATR'),
-  [2,null,null,null,null]);
+  [2,2,2,2,2]);
 assert.deepEqual(values(project('atr',daily,{...weeklyAtr,waitClose:false},market),'ATR'),[2,2,2,99,99]);
 const replayMarket={...market,replayAt:'2026-11-03'};
-assert.deepEqual(values(project('atr',daily.slice(0,3),weeklyAtr,replayMarket),'ATR'),[2,null,null]);
+assert.deepEqual(values(project('atr',daily.slice(0,3),weeklyAtr,replayMarket),'ATR'),[2,2,2]);
 assert.deepEqual(values(project('atr',daily.slice(0,3),{...weeklyAtr,waitClose:false},replayMarket),'ATR'),[2,2,2]);
 assert.equal(project('atr',daily,weeklyAtr,{...market,series:{}}).unavailable,true);
 
@@ -74,7 +92,7 @@ const frames = ['10:00','10:05','10:10','10:15'].map(t=>candle('2026-11-05 '+t,1
 const m15 = [candle('2026-11-05 10:00',3),candle('2026-11-05 10:15',7)];
 const m15Atr=normalize('atr',{timeframe:'m15',length:1});
 const live = {unit:'m5',series:{m15},now:Date.parse('2026-11-05T10:08:00+08:00')};
-assert.deepEqual(values(project('atr',frames.slice(0,3),m15Atr,live),'ATR'),[3,null,null]);
+assert.deepEqual(values(project('atr',frames.slice(0,3),m15Atr,live),'ATR'),[3,3,3]);
 assert.deepEqual(values(project('atr',frames.slice(0,3),{...m15Atr,waitClose:false},live),'ATR'),[3,3,7]);
 assert.deepEqual(values(project('atr',frames.slice(0,2),{...m15Atr,waitClose:false},
   {...live,replayAt:'2026-11-05 10:05'}),'ATR'),[3,3]);
@@ -143,5 +161,18 @@ const paint=new Proxy({fillText:(label)=>labels.push(label)},{
 context.aplusTechnicalPanes.draw(paint,{width:800,right:70,left:8,plotWidth:722,
   candleWidth:60,begin:0,end:divergenceRows.length,xGlobal:i=>i*60+20,technicalPanes:[pane]});
 assert.ok(labels.includes('底背离'));
+
+let pathCommands;
+const painted = [];
+const gapPaint = new Proxy({
+  beginPath: () => {pathCommands = [];},
+  moveTo: x => pathCommands.push(['move',x]),
+  lineTo: x => pathCommands.push(['line',x]),
+  stroke() {if (this.strokeStyle==='#abc123') painted.push(...pathCommands);},
+}, {get:(target,key)=>target[key] || (()=>{})});
+const gapPane = {...pane, plots:[{label:'ATR',color:'#abc123',values:[2,null,3,4]}], divergences:[]};
+context.aplusTechnicalPanes.draw(gapPaint,{width:800,right:70,left:8,plotWidth:722,
+  candleWidth:60,begin:0,end:4,xGlobal:i=>i*60+20,technicalPanes:[gapPane]});
+assert.deepEqual(painted,[['move',20],['move',140],['line',200]]);
 
 console.log(JSON.stringify({ok:true,parityRows,parity,divergenceRows,divergenceConfig,bullish}));
