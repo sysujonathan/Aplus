@@ -25,6 +25,7 @@ from workbench.chart_workspace import (
     drawing_period_index, fib_projection_price, identity,
     make_drawing, minute_frame, risk_readout, session_counts, validate_document,
 )
+from .chart_bridge import _edit_fields
 from .chart_renderer import render_chart
 from .replay_navigation import candle_readout
 from .workspace_icons import control_icon
@@ -167,6 +168,7 @@ class ChartWorkspaceDialog:
         saved = store.chart_document(self.identity)
         self.history = History(saved)
         self.revision = saved['revision']
+        self._saved_edit_fields = _edit_fields(saved)
 
         self.top = tk.Toplevel(parent)
         self.top.title(title or f'A++ 图表工作区 · {self.name} {self.code}')
@@ -1062,6 +1064,10 @@ class ChartWorkspaceDialog:
         sync_optional_fields()
         def save():
             try:
+                if not self._sync_saved_alerts():
+                    raise ValueError('图表已在另一窗口修改，请重新打开图表')
+                if alert and alert not in self.history.value['alerts']:
+                    raise ValueError('提醒已更新，请关闭后重新编辑')
                 condition_key = condition_values[condition.get()]
                 upper_value, lower_value, bars_value = _alert_optional_values(
                     condition_key, upper.get(), lower.get(), bars.get())
@@ -1111,8 +1117,12 @@ class ChartWorkspaceDialog:
                 doc = deepcopy(self.history.value)
                 doc['alerts'] = [item if old['id']==item['id'] else old for old in doc['alerts']]
                 if not alert: doc['alerts'].append(item)
-                doc = validate_document(doc); self.history.value = doc
-                self._save(); win.destroy(); self.refresh_tree()
+                previous = self.history.value
+                self.history.value = validate_document(doc)
+                if not self._save(alerts_changed=True):
+                    self.history.value = previous
+                    return
+                win.destroy(); self.refresh_tree()
             except Exception as exc: messagebox.showerror('提醒未保存',str(exc),parent=win)
         ttk.Button(box,text='取消',command=win.destroy).grid(row=12,column=0,sticky=tk.E,padx=5)
         ttk.Button(box,text='保存提醒',command=save).grid(row=12,column=1,sticky=tk.E)
@@ -1134,6 +1144,7 @@ class ChartWorkspaceDialog:
 
     def check_alerts(self, *, silent=False):
         if self.replay_index is not None: return
+        if not self._sync_saved_alerts(): return
         doc = deepcopy(self.history.value); events = []
         now = datetime.now(timezone.utc).isoformat()
         from .chart_alerts import alert_event_text, load_alert_frame
@@ -1154,7 +1165,7 @@ class ChartWorkspaceDialog:
         if doc['alerts'] != self.history.value['alerts']:
             previous = self.history.value
             self.history.value = validate_document(doc)
-            if not self._save():
+            if not self._save(alerts_changed=True):
                 self.history.value = previous
                 return  # Another editor still owns the revision; do not notify uncommitted events.
             self.refresh_tree()
@@ -1190,30 +1201,42 @@ class ChartWorkspaceDialog:
     def toggle_selected(self):
         selected = self._selected()
         if not selected: return
+        if selected.startswith('a:') and not self._sync_saved_alerts(): return
         doc = deepcopy(self.history.value)
         bucket = doc['drawings'] if selected.startswith('d:') else doc['alerts']
         item = next((x for x in bucket if x['id']==selected[2:]),None)
         if not item: return
         key = 'visible' if selected.startswith('d:') else 'enabled'; item[key] = not item.get(key,True)
         if selected.startswith('d:'): self.history.commit(doc); self._save(); self.draw_overlay()
-        else: self.history.value=validate_document(doc); self._save(); self.refresh_tree()
+        else:
+            previous = self.history.value
+            self.history.value = validate_document(doc)
+            if not self._save(alerts_changed=True): self.history.value = previous
+            self.refresh_tree()
 
     def delete_selected(self):
         selected = self._selected()
         if not selected: return
         if not messagebox.askyesno('删除对象','删除所选对象？图形可用 Ctrl+Z 恢复；提醒删除不参与撤销。',parent=self.top): return
+        if selected.startswith('a:') and not self._sync_saved_alerts(): return
         doc = deepcopy(self.history.value); key = 'drawings' if selected.startswith('d:') else 'alerts'
         doc[key] = [item for item in doc[key] if item['id'] != selected[2:]]
+        previous = self.history.value
         if key == 'drawings': self.history.commit(doc); self.selected_id=None
         else: self.history.value=validate_document(doc)
-        self._save(); self.draw_overlay()
+        if not self._save(alerts_changed=key == 'alerts') and key == 'alerts':
+            self.history.value = previous
+        self.draw_overlay()
 
     def edit_selected(self):
         selected = self._selected()
         if not selected: return
         if selected.startswith('a:'):
-            alert = next(a for a in self.history.value['alerts'] if a['id']==selected[2:])
-            self.alert_dialog(alert); return
+            if self._sync_saved_alerts():
+                alert = next((a for a in self.history.value['alerts'] if a['id'] == selected[2:]), None)
+                if alert is not None:
+                    self.alert_dialog(alert)
+            return
         obj = next(o for o in self.history.value['drawings'] if o['id']==selected[2:])
         text = simpledialog.askstring('编辑图形', '备注文字：', initialvalue=obj.get('text',''), parent=self.top)
         if text is None: return
@@ -1350,13 +1373,27 @@ class ChartWorkspaceDialog:
             self.status.set('干净图表已复制到剪贴板')
         except Exception as exc: messagebox.showerror('复制失败',str(exc),parent=self.top)
 
-    def _save(self):
+    def _sync_saved_alerts(self):
+        saved = self.store.chart_document(self.identity)
+        if saved['revision'] == self.revision:
+            return True
+        if _edit_fields(saved) != self._saved_edit_fields:
+            return False
+        self.revision = self.history.value['revision'] = saved['revision']
+        self.history.value['alerts'] = saved['alerts']
+        self.refresh_tree()
+        return True
+
+    def _save(self, *, alerts_changed=False):
         try:
             from workbench.chart_workspace import refresh_document_drawing_alerts
-            doc=deepcopy(self.history.value); doc['revision']=self.revision
+            if not alerts_changed and not self._sync_saved_alerts():
+                raise ValueError('图表已在另一窗口修改，请重新打开图表')
+            doc=validate_document(self.history.value); doc['revision']=self.revision
             refresh_document_drawing_alerts(doc, datetime.now(timezone.utc).isoformat())
             revision=self.store.save_chart_document(self.identity,doc,self.revision)
             self.revision=revision; self.history.value['revision']=revision
+            self._saved_edit_fields = _edit_fields(doc)
             self.history.value['alerts']=doc['alerts']
             for stack in (self.history.undo_stack,self.history.redo_stack):
                 for item in stack:item['revision']=revision
