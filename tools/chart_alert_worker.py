@@ -1,6 +1,7 @@
 """Check the current Aplus runtime's alerts from an independent terminal."""
 import argparse
 import json
+from itertools import chain
 from pathlib import Path
 import sqlite3
 import sys
@@ -31,7 +32,7 @@ class ChartAlertWorker:
                            if alert.get('enabled', True) and alert['source'] == '腾讯分钟行情'
                            and alert['adjustment'] == '不复权')
         self._refresh_minutes(symbols)
-        return self.monitor.check(documents)
+        return chain(self.monitor.check(documents), self.monitor.check_watchlists())
 
     def _refresh_minutes(self, symbols):
         moment = self.clock()

@@ -368,9 +368,54 @@ class Store:
         rows = self.rows('SELECT value FROM meta WHERE key=?', ('chart_workspace:'+identity,))
         return validate_document(json.loads(rows[0]['value'])) if rows else document()
 
+    def chart_alerts(self):
+        """Snapshot the alerts from all chart documents for the local manager."""
+        return [(row['key'].split(':', 1)[1], alert)
+                for row in self.rows("SELECT key,value FROM meta WHERE key GLOB 'chart_workspace:*'")
+                for alert in json.loads(row['value']).get('alerts', [])]
+
     def chart_strategy_visibility(self, scope):
         rows = self.rows('SELECT value FROM meta WHERE key=?', ('chart_strategy_visibility:' + scope,))
         return json.loads(rows[0]['value']) if rows else None
+
+    def watchlist_alert_members(self, list_id):
+        active = {row['code'] for row in self.rows('SELECT code FROM watchlist WHERE active=1')}
+        if list_id == 'all':
+            return active
+        views = self.load_ui_preferences('watch_views')['data']
+        for view in views.get('lists', []):
+            if view['id'] == list_id:
+                return active.intersection(view['codes'])
+        return None
+
+    def watchlist_alerts(self):
+        rows = self.rows("SELECT value FROM meta WHERE key GLOB 'watchlist_alert:*'")
+        return [json.loads(row['value']) for row in rows]
+
+    def has_watchlist_alerts(self):
+        return bool(self.rows("SELECT 1 FROM meta WHERE key GLOB 'watchlist_alert:*' LIMIT 1"))
+
+    def watchlist_alert(self, alert_id):
+        rows = self.rows('SELECT value FROM meta WHERE key=?', ('watchlist_alert:' + alert_id,))
+        return json.loads(rows[0]['value']) if rows else None
+
+    def save_watchlist_alert(self, alert_id, rule, revision, *, list_snapshot=None):
+        """Commit a rule and its event log together, provided its list still matches."""
+        key = 'watchlist_alert:' + alert_id
+        with self.atomic_write():
+            self.execute('BEGIN IMMEDIATE')
+            current = self.watchlist_alert(alert_id)
+            if (current['revision'] if current else 0) != revision:
+                raise ValueError('批量提醒已在另一窗口修改，请刷新后重试')
+            if list_snapshot is not None:
+                list_id, codes = list_snapshot
+                if self.watchlist_alert_members(list_id) != codes:
+                    raise ValueError('自选表成员刚刚发生变化，请刷新后重试')
+            if rule is None:
+                self.execute('DELETE FROM meta WHERE key=?', (key,))
+            else:
+                self.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                             (key, dumps({**rule, 'revision': revision + 1})))
 
     def save_chart_document(self, identity, value, expected_revision, *, strategy_visibility=None):
         """Analysis only. Optimistic concurrency protects other chart windows."""

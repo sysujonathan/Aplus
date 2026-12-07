@@ -241,6 +241,10 @@ class AplusMainWindow(ttk.Window):
                            bordercolor=[("focus", MUTED), ("active", HOVER)])
         self.section_nav = ttk.Frame(self, padding=(8, 6))
         self.section_nav.grid(row=0, column=0, sticky=tk.EW)
+        self.alert_manager_button = ttk.Button(
+            self.section_nav, text='提醒管理', command=self._open_alert_manager,
+            style="ShellNav.TButton", state='normal' if self.store is not None else 'disabled')
+        self.alert_manager_button.pack(side=tk.RIGHT, padx=(6, 0), ipady=2)
         self.auto_quote_button = ttk.Checkbutton(
             self.section_nav, text="自动行情", variable=self.auto_quote_var,
             command=self._toggle_auto_quotes, bootstyle="round-toggle")
@@ -508,6 +512,18 @@ class AplusMainWindow(ttk.Window):
             )
         if key == "other":
             self.trade_management.reload()
+
+    def _open_alert_manager(self):
+        from .chart_alert_manager import ChartAlertManager
+
+        window = getattr(self, '_alert_manager', None)
+        if window is None or not window.winfo_exists():
+            self._alert_manager = ChartAlertManager(self, self.store)
+        else:
+            window.deiconify()
+            window.lift()
+            window.focus_set()
+            window.refresh()
 
     def _toggle_auto_quotes(self):
         if self.store is not None:
