@@ -15,6 +15,13 @@ from workbench.chart_workspace import (aggregate_minutes, bar_close_time, bar_co
                                        evaluate_alert, refresh_drawing_alert, validate_document)
 
 
+def alert_event_text(event):
+    last = (f"指标值 {event['study_value']:.6g}" if 'study_value' in event
+            else f"收盘 {event['price']:.3f}")
+    pivot = f" · 摆点 {event['pivot_bar']}" if 'pivot_bar' in event else ''
+    return f"{event['text']} · {event['bar']} · {last}{pivot}"
+
+
 def load_alert_frame(store, chart_identity, alert, now):
     """Read verified local source data, never a historical display snapshot."""
     timeframe = alert['timeframe']
@@ -93,8 +100,7 @@ class ChartAlertMonitor:
                     '本轮提醒没有完成：'+error+'\n\n行情和交易记录未修改；请打开对应图表核对数据。',
                     parent=self.root)
         if events:
-            messagebox.showwarning('A++ 行情提醒', '\n'.join(
-                f"{item['text']} · {item['bar']} · 收盘 {item['price']:.3f}" for item in events),
+            messagebox.showwarning('A++ 行情提醒', '\n'.join(map(alert_event_text, events)),
                 parent=self.root)
             self.root.bell()
         if self.root.winfo_exists():

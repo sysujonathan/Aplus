@@ -111,13 +111,26 @@ def test_missing_or_unbound_database_never_creates_empty_file(tmp_path,unlocked)
 
 @pytest.mark.parametrize('result',[True,False])
 def test_bound_crash_startup_does_not_reenter_legacy_picker(tmp_path,monkeypatch,result):
+    from gui import startup_loading
     from workbench import installed_runtime as runtime, strategies
     import launch_dashboard
+
+    def run_preflight(factory, *, handoff):
+        assert handoff is False
+        return factory()
+
+    monkeypatch.setattr(startup_loading,'initialize',run_preflight)
     monkeypatch.setattr(strategies,'verify_frozen',lambda:None)
+    # The launcher changes these process-wide settings on successful recovery.
+    monkeypatch.setenv('A_WORKBENCH_HOME',str(tmp_path/'before-launch'))
+    monkeypatch.setenv('APLUS_INSTALL_SMOKE','1')
+    monkeypatch.delenv('APLUS_INSTALLED_ACK',raising=False)
+    monkeypatch.delenv('APLUS_INSTALL_TEST_EXIT',raising=False)
+    monkeypatch.setattr(launch_dashboard,'build_backend',launch_dashboard.build_backend)
     def required():raise data.RecoveryRequired('crash')
     monkeypatch.setattr(runtime,'bound_runtime',required)
     monkeypatch.setattr(runtime,'recover_data',lambda:tmp_path if result else None)
     monkeypatch.setattr(runtime,'choose_data',lambda p:pytest.fail('must not redirect to legacy picker'))
-    opened=[];monkeypatch.setattr(launch_dashboard,'main',lambda:opened.append(True))
+    opened=[];monkeypatch.setattr(launch_dashboard,'main',lambda:opened.append(Path(os.environ['A_WORKBENCH_HOME'])))
     runtime.launch()
-    assert bool(opened)==result
+    assert opened==([tmp_path] if result else [])

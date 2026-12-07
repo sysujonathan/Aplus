@@ -195,6 +195,14 @@ class ChartSessionBridge:
             return self.current.create_drawing_alert(
                 drawing_id, timeframe, condition, name, frequency, expires, drawing_levels=drawing_levels)
 
+    def create_study_alert(self, study, timeframe, condition, value, name, frequency, expires,
+                           session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is None:
+                raise ValueError('尚未选择真实行情')
+            return self.current.create_study_alert(study, timeframe, condition, value, name, frequency, expires)
+
     def preview_drawing_price_basis(self, drawing_id, unit, session_token=None):
         with self._lock:
             self._check_token(session_token)
@@ -594,6 +602,7 @@ def run_embedded_transport(window, bridge, session, parent_hwnd, native=None):
     last_command = 0
     last_workspace = 0
     last_workspace_value = None
+    workspace_write_blocked = False
     last_document_read = 0
     while native.fit():
         try:
@@ -629,8 +638,17 @@ def run_embedded_transport(window, bridge, session, parent_hwnd, native=None):
                 if isinstance(state, dict):
                     value = dict(token=bridge.active_token, ack=last_command, **state)
                     if value != last_workspace_value:
-                        atomic_json(session.with_suffix('.workspace.json'), value)
-                        last_workspace_value = value
+                        try:
+                            atomic_json(session.with_suffix('.workspace.json'), value)
+                        except PermissionError as exc:
+                            # Retry the state on a later tick. The command's sequence
+                            # stays acknowledged in this process, even if the file is locked.
+                            if not workspace_write_blocked:
+                                logging.getLogger(__name__).warning('工作区状态回执暂不可写，稍后重试（%s）', exc)
+                                workspace_write_blocked = True
+                        else:
+                            last_workspace_value = value
+                            workspace_write_blocked = False
             if time.monotonic() - last_document_read > .7:
                 last_document_read = time.monotonic()
                 current = bridge.current
