@@ -40,7 +40,7 @@ def reusable_baostock_basics(store, directory, day):
                           ((stocks.outDate == '') | (stocks.outDate > day))]
         if set(eligible.code) != set(directory.code):
             return None
-        basics.attrs['reused_from'] = str(path.relative_to(store.root))
+        basics.attrs['reused_from'] = path.relative_to(store.root).as_posix()
         return basics
     except (OSError, ValueError, KeyError):
         return None
@@ -82,7 +82,7 @@ def _check_tickflow_retirements(store, old, removed, retired, missing, day, job,
             archive_payload = archive.to_csv(index=False).encode('utf-8-sig') if fresh else None
             if archive_payload is not None:
                 name = f'retirement-archives/{archive_day}-{digest(archive_payload)}-basics.csv'
-                evidence = str(source_file(store, name, 'tickflow').relative_to(store.root))
+                evidence = source_file(store, name, 'tickflow').relative_to(store.root).as_posix()
             for code, effective in fresh.items():
                 confirmed[code] = dict(archive_date=archive_day, evidence=evidence,
                                        out_date=effective, source='BaoStock query_stock_basic')
@@ -448,13 +448,13 @@ def filter_tickflow_directory(store, directory, day, job=None, *, retirement_rec
                 effective = effective.loc[effective.status.eq('0')]
             retirement_receipt['archive'] = dict(
                 source='BaoStock query_stock_basic', archive_date=files[-1].name[:10],
-                evidence=str(files[-1].relative_to(store.root)),
+                evidence=files[-1].relative_to(store.root).as_posix(),
             )
         retired = set(effective.code)
     excluded = sorted(set(directory.code) & retired) if retired else []
     if excluded:
         store.event(job, 'TickFlow 目录排除已确认退市证券', codes=excluded,
-                    evidence=str(files[-1].relative_to(store.root)), archive_date=files[-1].name[:10])
+                    evidence=files[-1].relative_to(store.root).as_posix(), archive_date=files[-1].name[:10])
     metadata = set()
     if 'code_name' in directory:
         metadata.update(directory.loc[directory.code_name.str.contains('退', regex=False, na=False), 'code'])
