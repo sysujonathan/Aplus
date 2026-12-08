@@ -1,10 +1,11 @@
 """Daily coverage gate. Counts stocks, never mistakes processing for completeness."""
 import json
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 
 from .market import latest_datasets, select_board_codes, board_of
-from .store import dumps
+from .store import digest, dumps
 from .sources import market_source, source_file, directory_file, directory_date, calendar_file, FALLBACK_SOURCES, SOURCES
 
 
@@ -45,7 +46,73 @@ def reusable_baostock_basics(store, directory, day):
         return None
 
 
-def save_directory(store, directory, day, job=None, basics=None, retired_codes=None, source='baostock', *, metadata_codes=()):
+def _confirmed_retirements(archive, old, missing, day):
+    required = {'code', 'ipoDate', 'outDate', 'type', 'status'}
+    if not required.issubset(archive.columns) or archive.code.duplicated().any():
+        raise ValueError('新证券档案缺字段或有重复代码')
+    candidates = archive[archive.code.isin(missing) & archive.type.eq('1') & archive.status.eq('0')]
+    old_ipos = old.set_index('code')['ipoDate'].dropna().to_dict() if 'ipoDate' in old else {}
+    confirmed = {}
+    for row in candidates.itertuples(index=False):
+        try:
+            ipo, retired = date.fromisoformat(row.ipoDate), date.fromisoformat(row.outDate)
+        except (TypeError, ValueError):
+            continue
+        if (ipo.isoformat() == row.ipoDate and retired.isoformat() == row.outDate
+                and row.ipoDate == old_ipos.get(row.code, row.ipoDate)
+                and row.ipoDate <= row.outDate <= day):
+            confirmed[row.code] = row.outDate
+    return confirmed
+
+
+def _check_tickflow_retirements(store, old, removed, retired, missing, day, job, receipt, refresh_archive):
+    archive_payload = None
+    evidence = None
+    local_evidence = receipt.get('archive')
+    confirmed = receipt['confirmed']
+    if local_evidence:
+        for code in sorted(removed & retired):
+            confirmed[code] = dict(local_evidence)
+    if missing and refresh_archive is not None:
+        try:
+            archive_day, archive = refresh_archive()
+            receipt['checked_archive_date'] = archive_day
+            receipt['checked_source'] = 'BaoStock query_stock_basic'
+            fresh = _confirmed_retirements(archive, old, missing, day)
+            archive_payload = archive.to_csv(index=False).encode('utf-8-sig') if fresh else None
+            if archive_payload is not None:
+                name = f'retirement-archives/{archive_day}-{digest(archive_payload)}-basics.csv'
+                evidence = str(source_file(store, name, 'tickflow').relative_to(store.root))
+            for code, effective in fresh.items():
+                confirmed[code] = dict(archive_date=archive_day, evidence=evidence,
+                                       out_date=effective, source='BaoStock query_stock_basic')
+            missing = sorted(set(missing) - fresh.keys())
+        except InterruptedError:
+            raise
+        except (OSError, ValueError) as exc:
+            receipt['refresh_error'] = str(exc)
+    if missing:
+        archive_day = receipt.get('checked_archive_date') or '无'
+        local_day = (local_evidence or {}).get('archive_date', '无')
+        reason = receipt.get('refresh_error')
+        detail = f'；档案查询失败：{reason}' if reason else ''
+        store.event(job, '缺股待核对', missing=missing, local_archive_date=local_day,
+                    checked_archive_date=archive_day, refresh_error=reason,
+                    confirmed_codes=sorted(confirmed))
+        raise ValueError(
+            f'缺股待核对 {len(missing)} 只：' + '、'.join(missing[:8])
+            + f'。本地档案日期 {local_day}，本次查询档案日期 {archive_day}{detail}。'
+            + '未覆盖原目录。请稍后重试，或补入经核验的 BaoStock 证券档案后重试。'
+        )
+    if archive_payload is not None:
+        store.write_artifact(evidence, archive_payload, job)
+    if confirmed:
+        receipt['status'] = '已确认退市'
+        store.event(job, '已确认退市，保留历史与关注记录', date=day, evidence=confirmed)
+
+
+def save_directory(store, directory, day, job=None, basics=None, retired_codes=None, source='baostock', *,
+                   metadata_codes=(), retirement_receipt=None, refresh_archive=None):
     """Never silently reduce an established universe after a short provider reply."""
     if directory.empty or 'code' not in directory or directory.code.duplicated().any():
         raise ValueError('股票目录为空、缺代码或有重复，未覆盖原目录')
@@ -75,6 +142,10 @@ def save_directory(store, directory, day, job=None, basics=None, retired_codes=N
         old = pd.read_csv(path, dtype=str)
         removed = set(old.code) - set(directory.code)
         missing = sorted(removed - retired - set(metadata_codes))
+        if retirement_receipt is not None:
+            _check_tickflow_retirements(store, old, removed, retired, missing, day, job,
+                                        retirement_receipt, refresh_archive)
+            missing = []
         if (missing and source == 'baostock' and basics is not None and
                 set(old.columns) == {'code','code_name','tradeStatus','ipoDate'} and
                 old.tradeStatus.eq('unknown').all()):
@@ -96,7 +167,7 @@ def save_directory(store, directory, day, job=None, basics=None, retired_codes=N
             store.event(job, '股票目录缩减待核对', expected=len(old), received=len(directory), missing=missing)
             raise ValueError(f'股票目录原有 {len(old)} 只，本次返回 {len(directory)} 只，缺少 {len(missing)} 只：'
                              + '、'.join(missing[:8]) + '。未覆盖原目录；可能是接口不完整或退市变化，需核对，不能自动缩小扫描范围')
-        if removed & retired:
+        if removed & retired and retirement_receipt is None:
             store.event(job,'确认退市，保留历史与关注记录',date=day,codes=sorted(removed & retired))
         added = set(directory.code) - set(old.code)
         if added:
@@ -348,7 +419,7 @@ def audit_scope(store, boards, asof, dataset_ids=None, source=None, timeframe=No
 DIRECTORY_METADATA_ALLOWLIST = frozenset()
 
 
-def filter_tickflow_directory(store, directory, day, job=None):
+def filter_tickflow_directory(store, directory, day, job=None, *, retirement_receipt=None):
     """Exclude dated retirements and, separately, names containing 退 or total_shares == 0.
 
     On 2026-11-12 this rule caught 137/265 zombie codes with zero active-stock
@@ -357,16 +428,29 @@ def filter_tickflow_directory(store, directory, day, job=None):
     not proof of retirement. Missing metadata is allowed and no prices are read.
     """
     files = sorted((store.root/'directories').glob('*-basics.csv'))
-    files = [p for p in files if p.name[:10] <= day]
+    # A newer snapshot can confirm an earlier effective date. Keep Tencent's
+    # archive selection unchanged and ignore future-dated local files.
+    archive_cutoff = day
+    if retirement_receipt is not None:
+        archive_cutoff = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    files = [p for p in files if p.name[:10] <= archive_cutoff]
     retired = set()
     if files:
         basics = pd.read_csv(files[-1], dtype=str).fillna('')
-        if not {'code', 'outDate', 'type'}.issubset(basics.columns):
-            raise ValueError('本地证券档案缺少退市证据字段')
+        if not {'code', 'outDate', 'type'}.issubset(basics.columns) or basics.code.duplicated().any():
+            raise ValueError('本地证券档案缺少退市证据字段或有重复代码')
         rows = basics[(basics.type == '1') & (basics.outDate != '')].copy()
         if pd.to_datetime(rows.outDate, format='%Y-%m-%d', errors='coerce').isna().any():
             raise ValueError('证券档案退市日期无效，未缩小目录')
-        retired = set(rows.loc[rows.outDate <= day, 'code'])
+        effective = rows.loc[rows.outDate <= day]
+        if retirement_receipt is not None:
+            if 'status' in effective:
+                effective = effective.loc[effective.status.eq('0')]
+            retirement_receipt['archive'] = dict(
+                source='BaoStock query_stock_basic', archive_date=files[-1].name[:10],
+                evidence=str(files[-1].relative_to(store.root)),
+            )
+        retired = set(effective.code)
     excluded = sorted(set(directory.code) & retired) if retired else []
     if excluded:
         store.event(job, 'TickFlow 目录排除已确认退市证券', codes=excluded,

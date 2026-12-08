@@ -1,6 +1,7 @@
-"""Independent TickFlow sync and integrity receipts; no BaoStock network calls."""
+"""TickFlow price sync and integrity receipts."""
 import json
 import time
+from datetime import datetime, timedelta, timezone
 
 from .market import completed_date, select_board_codes
 from .readiness import audit_scope, expected_day, save_directory
@@ -10,6 +11,28 @@ from .sync import sync_stock
 from .provider_guard import ProviderGuard, ProviderError, error_detail
 from .sync_progress import sync_progress
 from .tickflow_recovery import request_with_recovery
+
+
+def _refresh_retirement_archive(service, job):
+    from .provider_process import BaoStock
+
+    service.check_stop(job)
+    service.progress(job, 0, 1, 'TickFlow 缺股待核对，正在查询 BaoStock 证券档案')
+    guard = ProviderGuard(service.store, 'baostock')
+    guard.check()
+    provider = BaoStock()
+    provider.cancel_event = service.cancel_flags[job]
+    provider.login_timeout = 5
+    provider.basics_timeout = 15
+    try:
+        with provider:
+            basics = provider.basics()
+    except (ProviderError, TimeoutError) as exc:
+        if getattr(exc, 'code', None) != 'LOCAL_BUSY':
+            guard.failure(exc)
+        raise ValueError(str(exc)) from exc
+    service.check_stop(job)
+    return datetime.now(timezone(timedelta(hours=8))).date().isoformat(), basics
 
 
 def sync_tickflow(service, job, spec):
@@ -25,12 +48,13 @@ def sync_tickflow(service, job, spec):
         raise ValueError('同步开始日期不能晚于已完成行情日期')
     extend_exchange_calendar(service.store,start,end,job,source='tickflow')
     end=expected_day(service.store,end,'tickflow')
+    retirement_receipt = dict(confirmed={})
     provider=TickFlow(); provider.cancel_event=service.cancel_flags[job]
     with provider:
         if 'boards' in spec:
             if not spec['boards']:
                 raise ValueError('请至少勾选一个板块')
-            service.progress(job,0,1,'TickFlow 核对股票目录；不访问 BaoStock')
+            service.progress(job,0,1,'TickFlow 核对股票目录')
             from .premarket_resume import certified_scope
             if spec.get('resume_scope') and certified_scope(service.store,'tickflow',end):
                 from .sources import directory_file
@@ -40,8 +64,11 @@ def sync_tickflow(service, job, spec):
             else:
                 directory=provider.universe(end)
                 report_scope_reused=False
-            directory, retired, excluded, metadata = filter_tickflow_directory(service.store, directory, end, job)
-            save_directory(service.store,directory,end,job,retired_codes=retired,source='tickflow',metadata_codes=metadata)
+            directory, retired, excluded, metadata = filter_tickflow_directory(
+                service.store, directory, end, job, retirement_receipt=retirement_receipt)
+            save_directory(service.store, directory, end, job, retired_codes=retired,
+                           source='tickflow', metadata_codes=metadata, retirement_receipt=retirement_receipt,
+                           refresh_archive=lambda: _refresh_retirement_archive(service, job))
             codes=select_board_codes(directory,spec['boards'])
         else:
             codes=list(dict.fromkeys(spec['codes']))
@@ -66,6 +93,8 @@ def sync_tickflow(service, job, spec):
             confirmed_halts=proven_halts, repair_codes=sorted(repair), processed=0,
             timings=dict(planned_batch_requests=0,planned_batch_seconds=0,stock_processing_seconds=0))
         report['scope_reused']=report_scope_reused if 'boards' in spec else False
+        if 'boards' in spec:
+            report['directory_retirement'] = retirement_receipt
         class RecoveringProvider:
             def fetch(self, code, a, b):
                 cache = getattr(provider, 'cache', {})
