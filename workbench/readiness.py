@@ -48,12 +48,11 @@ def reusable_baostock_basics(store, directory, day):
         return None
 
 
-def _confirmed_retirements(archive, old, missing, day):
+def _confirmed_retirements(archive, old_ipos, missing, day):
     required = {'code', 'ipoDate', 'outDate', 'type', 'status'}
     if not required.issubset(archive.columns) or archive.code.duplicated().any():
         raise ValueError('新证券档案缺字段或有重复代码')
     candidates = archive[archive.code.isin(missing) & archive.type.eq('1') & archive.status.eq('0')]
-    old_ipos = old.set_index('code')['ipoDate'].dropna().to_dict() if 'ipoDate' in old else {}
     confirmed = {}
     for row in candidates.itertuples(index=False):
         try:
@@ -72,14 +71,17 @@ _RETIREMENT_ARCHIVE_NAME = re.compile(
 )
 
 
-def _saved_tickflow_retirements(store, old, missing, day, local_evidence):
+def _saved_tickflow_retirements(store, directory, day, local_evidence):
     # A code alone cannot distinguish a reissued security from its predecessor.
-    if 'ipoDate' not in old:
+    if 'ipoDate' not in directory:
         return {}
-    identities = old.loc[old.code.isin(missing)].fillna('')
+    columns = ['code', 'ipoDate'] + (['outDate'] if 'outDate' in directory else [])
+    identities = directory[columns].fillna('')
     identities = identities.loc[identities.ipoDate.ne('') & ~identities.code.duplicated(keep=False)]
     if identities.empty:
         return {}
+    current = identities.set_index('code')
+    ipos = current.ipoDate.to_dict()
     folder = source_file(store, 'retirement-archives', 'tickflow')
     cutoff = datetime.now(timezone(timedelta(hours=8))).date()
     candidates = {}
@@ -98,7 +100,7 @@ def _saved_tickflow_retirements(store, old, missing, day, local_evidence):
             if digest(raw) != checksum:
                 continue
             archive = pd.read_csv(BytesIO(raw), dtype=str).fillna('')
-            facts = _confirmed_retirements(archive, identities, identities.code, date.max.isoformat())
+            facts = _confirmed_retirements(archive, ipos, current.index, date.max.isoformat())
         except (OSError, ValueError):
             continue
         for code, effective in facts.items():
@@ -110,7 +112,6 @@ def _saved_tickflow_retirements(store, old, missing, day, local_evidence):
     if not candidates:
         return {}
 
-    current = identities.set_index('code')
     local_rows = None
     if local_evidence:
         try:
@@ -145,7 +146,7 @@ def _check_tickflow_retirements(store, old, removed, retired, missing, day, job,
         for code in sorted(removed & retired):
             confirmed[code] = dict(local_evidence)
     if missing:
-        reused = _saved_tickflow_retirements(store, old, missing, day, local_evidence)
+        reused = _saved_tickflow_retirements(store, old.loc[old.code.isin(missing)], day, local_evidence)
         confirmed.update(reused)
         missing = sorted(set(missing) - reused.keys())
     if missing and refresh_archive is not None:
@@ -154,7 +155,8 @@ def _check_tickflow_retirements(store, old, removed, retired, missing, day, job,
             receipt['checked_archive_date'] = archive_day
             receipt['checked_source'] = 'BaoStock query_stock_basic'
             verified_at = datetime.now(timezone.utc)
-            fresh = _confirmed_retirements(archive, old, missing, day)
+            old_ipos = old.set_index('code')['ipoDate'].dropna().to_dict() if 'ipoDate' in old else {}
+            fresh = _confirmed_retirements(archive, old_ipos, missing, day)
             archive_payload = archive.to_csv(index=False).encode('utf-8-sig') if fresh else None
             if archive_payload is not None:
                 stamp = verified_at.strftime('%Y%m%dT%H%M%S%fZ')
@@ -532,13 +534,18 @@ def filter_tickflow_directory(store, directory, day, job=None, *, retirement_rec
     if excluded:
         store.event(job, 'TickFlow 目录排除已确认退市证券', codes=excluded,
                     evidence=files[-1].relative_to(store.root).as_posix(), archive_date=files[-1].name[:10])
+    saved = {}
+    if retirement_receipt is not None:
+        saved = _saved_tickflow_retirements(
+            store, directory.loc[~directory.code.isin(retired)], day, retirement_receipt.get('archive'))
+        retirement_receipt['confirmed'].update(saved)
     metadata = set()
     if 'code_name' in directory:
         metadata.update(directory.loc[directory.code_name.str.contains('退', regex=False, na=False), 'code'])
     if 'total_shares' in directory:
         zero_shares = pd.to_numeric(directory.total_shares, errors='coerce').eq(0)
         metadata.update(directory.loc[zero_shares, 'code'])
-    metadata.difference_update(retired, DIRECTORY_METADATA_ALLOWLIST)
-    if excluded or metadata:
-        directory = directory.loc[~directory.code.isin(retired | metadata)]
-    return directory.reset_index(drop=True), retired, excluded, sorted(metadata)
+    metadata.difference_update(retired, saved, DIRECTORY_METADATA_ALLOWLIST)
+    if excluded or saved or metadata:
+        directory = directory.loc[~directory.code.isin(retired | saved.keys() | metadata)]
+    return directory.reset_index(drop=True), retired, sorted(set(excluded) | saved.keys()), sorted(metadata)

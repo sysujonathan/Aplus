@@ -393,6 +393,7 @@ def test_tickflow_reuses_retirement_after_security_reappears(store, case):
     if case == 'legacy':
         legacy = artifact.with_name(f"2026-12-08-{digest(artifact.read_bytes())}-basics.csv")
         artifact.rename(legacy)
+        artifact = legacy
         original.update(evidence=legacy.relative_to(store.root).as_posix(), verified_at='2026-12-08')
     if case == 'conflicting_archives':
         raw = archive.assign(outDate='2026-12-05').to_csv(index=False).encode()
@@ -405,20 +406,21 @@ def test_tickflow_reuses_retirement_after_security_reappears(store, case):
         current.loc[1, 'ipoDate'] = '2022-01-01'
     if case == 'other_out_date':
         current['outDate'] = ['', '2026-12-08']
-    sync(current)
+    receipt = sync(current)
     path = directory_file(store, 'tickflow')
-    assert pd.read_csv(path).code.tolist() == [main, missing]
-    assert not calls
     before = {p: p.read_bytes() for p in path.parent.rglob('*.csv')}
+    assert not calls
 
     if case in {'reuse', 'legacy'}:
-        receipt = sync(reduced)
+        assert pd.read_csv(path).code.tolist() == [main]
         assert receipt['status'] == '已确认退市'
-        reused = receipt['confirmed'][missing]
-        assert reused == {**original, 'reused': True}
+        assert receipt['confirmed'][missing] == {**original, 'reused': True}
+        sync(reduced)
         assert not calls
         assert pd.read_csv(path).code.tolist() == [main]
+        assert digest(artifact.read_bytes()) in artifact.name
     else:
+        assert pd.read_csv(path).code.tolist() == [main, missing]
         with pytest.raises(ValueError, match='缺股待核对'):
             sync(reduced)
         assert calls == ['offline']
