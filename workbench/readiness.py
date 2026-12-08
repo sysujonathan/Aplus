@@ -1,5 +1,7 @@
 """Daily coverage gate. Counts stocks, never mistakes processing for completeness."""
 import json
+import re
+from io import BytesIO
 from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
@@ -65,6 +67,75 @@ def _confirmed_retirements(archive, old, missing, day):
     return confirmed
 
 
+_RETIREMENT_ARCHIVE_NAME = re.compile(
+    r'(\d{4}-\d{2}-\d{2})(?:_(\d{8}T\d{12}Z))?-([0-9a-f]{64})-basics\.csv'
+)
+
+
+def _saved_tickflow_retirements(store, old, missing, day, local_evidence):
+    # A code alone cannot distinguish a reissued security from its predecessor.
+    if 'ipoDate' not in old:
+        return {}
+    identities = old.loc[old.code.isin(missing)].fillna('')
+    identities = identities.loc[identities.ipoDate.ne('') & ~identities.code.duplicated(keep=False)]
+    if identities.empty:
+        return {}
+    folder = source_file(store, 'retirement-archives', 'tickflow')
+    cutoff = datetime.now(timezone(timedelta(hours=8))).date()
+    candidates = {}
+    conflicting = set()
+    for path in sorted(folder.glob('*-basics.csv')):
+        match = _RETIREMENT_ARCHIVE_NAME.fullmatch(path.name)
+        if not match:
+            continue
+        archive_day, checked_at, checksum = match.groups()
+        try:
+            if date.fromisoformat(archive_day) > cutoff:
+                continue
+            verified_at = (datetime.strptime(checked_at, '%Y%m%dT%H%M%S%fZ')
+                           .replace(tzinfo=timezone.utc).isoformat() if checked_at else archive_day)
+            raw = path.read_bytes()
+            if digest(raw) != checksum:
+                continue
+            archive = pd.read_csv(BytesIO(raw), dtype=str).fillna('')
+            facts = _confirmed_retirements(archive, identities, identities.code, date.max.isoformat())
+        except (OSError, ValueError):
+            continue
+        for code, effective in facts.items():
+            if code in candidates and candidates[code]['out_date'] != effective:
+                conflicting.add(code)
+            candidates[code] = dict(archive_date=archive_day, verified_at=verified_at,
+                                    evidence=path.relative_to(store.root).as_posix(),
+                                    out_date=effective, source='BaoStock query_stock_basic', reused=True)
+    if not candidates:
+        return {}
+
+    current = identities.set_index('code')
+    local_rows = None
+    if local_evidence:
+        try:
+            local_rows = pd.read_csv(store.root / local_evidence['evidence'], dtype=str).fillna('')
+            if not {'code', 'outDate'}.issubset(local_rows.columns) or local_rows.code.duplicated().any():
+                return {}
+            local_rows = local_rows.set_index('code')
+        except (OSError, ValueError):
+            return {}
+    confirmed = {}
+    for code, evidence in candidates.items():
+        effective = evidence['out_date']
+        if code in conflicting or effective > day or current.loc[code].get('outDate', '') not in ('', effective):
+            continue
+        if local_rows is not None and code in local_rows.index:
+            local = local_rows.loc[code]
+            if (local.get('ipoDate', '') not in ('', current.at[code, 'ipoDate'])
+                    or local.outDate not in ('', effective)
+                    or (local_evidence['archive_date'] >= evidence['archive_date']
+                        and (local.outDate != effective or local.get('status', '0') != '0'))):
+                continue
+        confirmed[code] = evidence
+    return confirmed
+
+
 def _check_tickflow_retirements(store, old, removed, retired, missing, day, job, receipt, refresh_archive):
     archive_payload = None
     evidence = None
@@ -73,18 +144,24 @@ def _check_tickflow_retirements(store, old, removed, retired, missing, day, job,
     if local_evidence:
         for code in sorted(removed & retired):
             confirmed[code] = dict(local_evidence)
+    if missing:
+        reused = _saved_tickflow_retirements(store, old, missing, day, local_evidence)
+        confirmed.update(reused)
+        missing = sorted(set(missing) - reused.keys())
     if missing and refresh_archive is not None:
         try:
             archive_day, archive = refresh_archive()
             receipt['checked_archive_date'] = archive_day
             receipt['checked_source'] = 'BaoStock query_stock_basic'
+            verified_at = datetime.now(timezone.utc)
             fresh = _confirmed_retirements(archive, old, missing, day)
             archive_payload = archive.to_csv(index=False).encode('utf-8-sig') if fresh else None
             if archive_payload is not None:
-                name = f'retirement-archives/{archive_day}-{digest(archive_payload)}-basics.csv'
+                stamp = verified_at.strftime('%Y%m%dT%H%M%S%fZ')
+                name = f'retirement-archives/{archive_day}_{stamp}-{digest(archive_payload)}-basics.csv'
                 evidence = source_file(store, name, 'tickflow').relative_to(store.root).as_posix()
             for code, effective in fresh.items():
-                confirmed[code] = dict(archive_date=archive_day, evidence=evidence,
+                confirmed[code] = dict(archive_date=archive_day, verified_at=verified_at.isoformat(), evidence=evidence,
                                        out_date=effective, source='BaoStock query_stock_basic')
             missing = sorted(set(missing) - fresh.keys())
         except InterruptedError:
