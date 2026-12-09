@@ -21,7 +21,7 @@ from workbench.store import Store
 
 
 def git(root, *args):
-    p = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True)
+    p = subprocess.run(['git', '-C', str(root), *args], capture_output=True, encoding='utf-8')
     assert p.returncode == 0, p.stderr
     return p.stdout.strip()
 
@@ -49,6 +49,29 @@ def repo(tmp_path):
     git(root, 'switch', '-c', 'main', old)
     git(root, 'update-ref', 'refs/aplus-update/main', target)
     return root, old, target
+
+
+@pytest.mark.filterwarnings('error::pytest.PytestUnhandledThreadExceptionWarning')
+def test_git_reads_detached_checkout_advice_as_utf8(repo, monkeypatch):
+    root, old, _ = repo
+    subject = 'Aplus：问题修复'
+    git(root, 'switch', '--detach', old)
+    git(root, 'commit', '--quiet', '--allow-empty', '-m', subject)
+    detached = git(root, 'rev-parse', 'HEAD')
+
+    # Model the Windows runner's ANSI fallback even on UTF-8 hosts.
+    run = subprocess.run
+
+    def ansi_default(*args, **kwargs):
+        if kwargs.get('text'):
+            kwargs.setdefault('encoding', 'cp1252')
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', ansi_default)
+
+    # Real Git writes the abandoned commit's UTF-8 subject to stderr here.
+    git(root, '-c', 'advice.detachedHead=true', 'switch', 'main')
+    assert git(root, 'log', '-1', '--format=%s', detached) == subject
 
 
 def api_for(target, conclusion='success', extra=()):

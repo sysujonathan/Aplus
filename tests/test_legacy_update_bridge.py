@@ -381,6 +381,7 @@ def test_double_click_transition_launcher_routes_selected_install(tmp_path):
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows VBS and native desktop update workflow')
+@pytest.mark.filterwarnings('error::pytest.PytestUnhandledThreadExceptionWarning')
 def test_real_a192_transition_and_followup_update(tmp_path, monkeypatch, short_bridge_root, request):
     """a192 -> declared schema-eight release -> committed schema-nine candidate.
 
