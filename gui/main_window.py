@@ -666,7 +666,12 @@ class AplusMainWindow(ttk.Window):
                 self._finish_exit()
             return
         for host in live:
-            host.request_close()
+            # Updates may replace the binaries that a finishing child holds
+            # open. Only a normal application exit allows the handoff.
+            ordinary = (getattr(self, '_update_flush_completion', None) is None
+                        and getattr(self, '_exit_completion', None) is None)
+            request = getattr(host, 'request_application_exit', None) if ordinary else None
+            (request or host.request_close)()
         self._exit_started = time.monotonic()
         self._exit_deadline = self._exit_started + 15
         self._exit_poll_id = self.after(50, self._poll_exit_flush)
@@ -680,8 +685,12 @@ class AplusMainWindow(ttk.Window):
         finish = self._end_update_flush if updating else None
         hosts = self._exit_hosts or []
         live = [host for host in hosts if not host.closed()]
-        if not live:
-            cleaned = _cleanup_chart_hosts(hosts)
+        ordinary = not updating and getattr(self, '_exit_completion', None) is None
+        pending = [host for host in live if not (
+            ordinary and getattr(host, 'exit_handoff_ready', lambda: False)())]
+        if not pending:
+            # A live host with a receipt already cleaned its own transport.
+            cleaned = _cleanup_chart_hosts([host for host in hosts if host not in live])
             if updating:
                 finish(cleaned)
             elif cleaned:
@@ -690,7 +699,7 @@ class AplusMainWindow(ttk.Window):
                 self._abort_exit()
             return
         now = time.monotonic()
-        refused = any(not host.closing for host in live)
+        refused = any(not host.closing for host in pending)
         if refused and now - self._exit_started > .3:
             # A chart declined to close (unsaved work or fault): restore
             # the session exactly like the synchronous guard did.

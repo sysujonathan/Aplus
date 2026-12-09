@@ -65,6 +65,37 @@ def read_notification(path):
     return value if isinstance(value, dict) else None
 
 
+_EMBEDDED_IPC_SUFFIXES = (
+    '.control.json', '.status.json', '.actions.json', '.navigation.json',
+    '.live.json', '.history.json', '.history-status.json', '.focus.json',
+    '.json', '.commands.json', '.workspace.json',
+)
+
+
+def cleanup_embedded_ipc(session, *, include_handoff=True):
+    suffixes = _EMBEDDED_IPC_SUFFIXES + (('.exit-handoff.json',) if include_handoff else ())
+    failures = []
+    for suffix in suffixes:
+        path = session.with_suffix(suffix)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            failures.append((path, exc))
+    if failures:
+        details = '; '.join(f'{path}: {exc}' for path, exc in failures)
+        raise OSError(f'图表 IPC 文件清理失败：{details}') from failures[0][1]
+
+
+def _accept_close_request(bridge, request):
+    bridge.pending = None
+    bridge.close_requested = True
+    bridge.close_token = request.get('token')
+    request_id = request.get('id')
+    bridge.exit_handoff = ((bridge.close_token, request_id)
+        if request.get('exitHandoff') is True and type(bridge.close_token) is int
+        and isinstance(request_id, str) and request_id else None)
+
+
 def adopt_parent_dpi(parent):
     """Match DPI before WinForms creates any HWND; avoid cross-process reset."""
     user = ctypes.WinDLL('user32', use_last_error=True)
@@ -89,6 +120,7 @@ class ChartSessionBridge:
         self.failed_token = None
         self.close_requested = False
         self.close_token = None
+        self.exit_handoff = None
         self._lock = threading.RLock()
         self._close_window = self._cancel_close = None
 
@@ -381,6 +413,7 @@ class EmbeddedChartHost:
         self.error = None
         self._timer = None
         self._started = None
+        self._exit_handoff_id = None
         self._queued_context = None
         self._queued_boot = None
 
@@ -525,6 +558,7 @@ class EmbeddedChartHost:
                             self.on_ready()
                 if result.get('closeCancelled') and owns_page:
                     self.closing = False
+                    self._exit_handoff_id = None
             if self.process.poll() is not None and not self.closing:
                 raise RuntimeError('交互图表进程已退出；已保存的分析对象仍在本机')
             if self._started and time.monotonic() - self._started > 30:
@@ -556,13 +590,42 @@ class EmbeddedChartHost:
             self._timer = self.parent.after(100, self._poll)
 
     def request_close(self):
+        self._request_close(False)
+
+    def request_application_exit(self):
+        self._request_close(True)
+
+    def _request_close(self, handoff):
         self._queued_context = None
         self._queued_boot = None
+        # A late chart callback (for example, a just-retired preview) may ask
+        # to close again while the app is exiting. Do not overwrite the
+        # pending handoff request or invalidate its matching receipt.
+        if self.closing and getattr(self, '_exit_handoff_id', None) is not None:
+            return
         if not self.closing:
             self.token += 1
         self.closing = True
+        self._exit_handoff_id = None
         if self.process is not None and self.process.poll() is None:
-            atomic_json(self.control, dict(token=self.token, close=True, id=uuid.uuid4().hex))
+            request_id = uuid.uuid4().hex
+            request = dict(token=self.token, close=True, id=request_id)
+            if handoff:
+                request['exitHandoff'] = True
+            atomic_json(self.control, request)
+            if handoff:
+                self._exit_handoff_id = request_id
+
+    def exit_handoff_ready(self):
+        expected_id = getattr(self, '_exit_handoff_id', None)
+        if not self.closing or expected_id is None:
+            return False
+        try:
+            receipt = read_notification(self.session.with_suffix('.exit-handoff.json'))
+        except OSError:
+            return False
+        return (receipt is not None and type(receipt.get('token')) is int
+                and receipt['token'] == self.token and receipt.get('id') == expected_id)
 
     def closed(self):
         return self.process is None or self.process.poll() is not None
@@ -572,17 +635,7 @@ class EmbeddedChartHost:
             self.parent.after_cancel(self._timer)
             self._timer = None
         if self.closed():
-            failures = []
-            for path in (self.control, self.status, self.actions, self.navigation,
-                         self.live, self.history, self.history_status, self.focus, self.session,
-                         self.session.with_suffix('.commands.json'), self.session.with_suffix('.workspace.json')):
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError as exc:
-                    failures.append((path, exc))
-            if failures:
-                details = '; '.join(f'{path}: {exc}' for path, exc in failures)
-                raise OSError(f'图表 IPC 文件清理失败：{details}') from failures[0][1]
+            cleanup_embedded_ipc(self.session)
 
 
 def run_embedded_transport(window, bridge, session, parent_hwnd, native=None):
@@ -614,9 +667,7 @@ def run_embedded_transport(window, bridge, session, parent_hwnd, native=None):
             if request is not None:
                 last_mtime = modified
                 if request.get('close'):
-                    bridge.pending = None
-                    bridge.close_requested = True
-                    bridge.close_token = request.get('token')
+                    _accept_close_request(bridge, request)
                     window.destroy()  # ChartCloseGuard waits for the last Store save
                 else:
                     bridge.pending = request
@@ -744,8 +795,6 @@ def run_embedded_close_recovery(window, bridge, session):
             identity = (request.get('token'), request.get('id'))
             if identity != last_close:
                 last_close = identity
-                bridge.pending = None
-                bridge.close_requested = True
-                bridge.close_token = request.get('token')
+                _accept_close_request(bridge, request)
                 window.destroy()
         time.sleep(.1)
