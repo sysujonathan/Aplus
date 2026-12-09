@@ -117,3 +117,42 @@ def test_timeout_warns_and_restores_session(window, monkeypatch):
     assert window._closing is False
     window._resume_embedded_charts.assert_called_once()
     window.destroy.assert_not_called()
+
+
+def test_tray_exit_waits_for_every_chart_handoff_but_not_pythonnet(window):
+    first, last = Host(), Host()
+    for host in (first, last):
+        host.request_application_exit = Mock(side_effect=host.request_close)
+        host.exit_handoff_ready = Mock(return_value=False)
+    _begin(window, [first, last])
+    first.request_application_exit.assert_called_once()
+    last.request_application_exit.assert_called_once()
+    first.exit_handoff_ready.return_value = True
+    _tick(window)
+    window.destroy.assert_not_called()
+    last.exit_handoff_ready.return_value = True
+    _tick(window)
+    window.destroy.assert_called_once()
+    assert first.cleaned == last.cleaned == 0  # Live workers own their IPC teardown.
+
+
+@pytest.mark.parametrize('callback_attr', ['_update_flush_completion', '_exit_completion'])
+def test_update_flows_never_accept_handoff_in_place_of_process_exit(window, callback_attr):
+    host = Host()
+    host.request_application_exit = Mock()
+    host.exit_handoff_ready = Mock(return_value=True)
+    completion = Mock()
+    setattr(window, callback_attr, completion)
+    window.chart = SimpleNamespace(embedded_hosts=lambda: [host])
+    window._closing = callback_attr == '_exit_completion'
+    window._end_update_flush = completion
+    window._begin_exit_flush()
+    host.request_application_exit.assert_not_called()
+    assert host.requested == 1
+    _tick(window)
+    completion.assert_not_called()
+    host.exit_handoff_ready.assert_not_called()
+    host._closed = True
+    _tick(window)
+    completion.assert_called_once()
+    assert host.cleaned == 1

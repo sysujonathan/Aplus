@@ -1,9 +1,11 @@
 """Launch the production chart in an isolated native WebView window."""
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import hashlib
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -30,8 +32,9 @@ class ChartCloseGuard:
         self.flushing = False
         self.bridge = bridge
         self.request_token = None
+        self.handoff_request = self.confirmed_handoff = None
         self._lock = threading.Lock()
-        bridge._close_window = self.finish
+        bridge._close_window = self.confirmed_finish
         bridge._cancel_close = self.failed
 
     def request(self):
@@ -43,6 +46,8 @@ class ChartCloseGuard:
                 self.request_token = (getattr(self.bridge, 'close_token', None)
                                       if getattr(self.bridge, 'close_requested', False)
                                       else getattr(self.bridge, 'active_token', None))
+                self.handoff_request = getattr(self.bridge, 'exit_handoff', None)
+                self.confirmed_handoff = None
                 threading.Thread(target=self._flush, daemon=True).start()
         return False
 
@@ -70,9 +75,48 @@ class ChartCloseGuard:
             self.allow_close = True
         self.window.destroy()
 
+    def confirmed_finish(self):
+        # Only the page's successful flush callback can certify a handoff.
+        # Missing JS and explicit discard may still close normally, but the
+        # parent then waits for process exit as before.
+        with self._lock:
+            if (self.flushing and self.handoff_request is not None
+                    and self.handoff_request == getattr(self.bridge, 'exit_handoff', None)):
+                self.confirmed_handoff = self.handoff_request
+        self.finish()
+
     def cancel(self):
         with self._lock:
             self.flushing = False
+            self.handoff_request = self.confirmed_handoff = None
+
+
+def _remove_exit_handoff(session):
+    try:
+        session.with_suffix('.exit-handoff.json').unlink(missing_ok=True)
+    except OSError:
+        logging.getLogger(__name__).warning('退出回执清理失败', exc_info=True)
+
+
+def _publish_exit_handoff(session, handoff):
+    from .chart_embed import cleanup_embedded_ipc
+    try:
+        cleanup_embedded_ipc(session, include_handoff=False)
+        token, request_id = handoff
+        _write_json(session.with_suffix('.exit-handoff.json'), dict(token=token, id=request_id))
+    except OSError:
+        # Fail closed: the parent still has its original process-exit path.
+        logging.getLogger(__name__).warning('无法交接图表退出清理', exc_info=True)
+
+
+def _register_exit_handoff(session, window, guard, bridge):
+    handoff = guard.confirmed_handoff
+    if (handoff is not None and handoff == bridge.exit_handoff and guard.allow_close
+            and guard.request_token == handoff[0] and window.events.closed.is_set()):
+        # atexit runs after the remaining Python transport threads exit. This
+        # callback is registered after WebView returns, so it precedes the
+        # earlier Python.NET unload callback; no session writes follow it.
+        atexit.register(_publish_exit_handoff, session, handoff)
 
 
 def webview_available():
@@ -192,6 +236,9 @@ def run_session(session_path):
         embedded = bool(payload.get('parent_hwnd'))
         if embedded:
             from .chart_embed import ChartSessionBridge, run_embedded_transport, run_embedded_close_recovery
+            # Register before WebView initializes Python.NET, so removal comes
+            # after its unload. The token/nonce protects against stale receipts.
+            atexit.register(_remove_exit_handoff, session)
             bridge = ChartSessionBridge(store, payload['boot'], lambda boot: _materialize_page(session, boot))
             bridge.active_token = payload.get('token', 0)
         else:
@@ -266,6 +313,8 @@ def run_session(session_path):
         webview.start(start_embedded if embedded else None, gui="edgechromium", debug=False, private_mode=True,
                       storage_path=str(session.with_suffix('.webview')),
                       icon=str(application_icon()))
+        if embedded:
+            _register_exit_handoff(session, window, close_guard, bridge)
     except Exception as exc:
         _write_json(status, {'scope': 'process', 'token': token, "ready": False, "error": str(exc)})
         raise
