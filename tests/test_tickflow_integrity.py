@@ -11,7 +11,7 @@ from workbench.sources import source_file, directory_file, directory_date, cover
 from workbench.tickflow_integrity import integrity_report
 from workbench.provider_guard import ProviderError, ProviderGuard
 from workbench.service import Service
-from workbench.market import load_dataset
+from workbench.market import load_dataset, save_dataset
 from workbench.suspensions import announcement_evidence
 from workbench.history_quality import quality_for
 
@@ -264,3 +264,164 @@ def test_directory_metadata_removes_old_members_before_request_and_lists_receipt
         assert pd.read_csv(directory_file(store, 'tickflow')).code.tolist() == ['sh.600000']
     finally:
         service.pool.shutdown()
+
+
+@pytest.mark.parametrize('case', ['retired', 'active', 'unknown', 'future', 'unchanged', 'unavailable',
+                                 'duplicate', 'mixed', 'newer_local'])
+def test_premarket_directory_refresh_before_main_board_daily_update(store, monkeypatch, case):
+    from workbench.store import digest
+
+    start, day = '2026-12-04', '2026-12-07'
+    old_day = '2026-10-27'
+    missing, main = 'sh.688121', 'sh.600000'
+    data = bars(2).assign(date=[start, day])
+    missing_codes = [missing, 'sh.688122'] if case == 'mixed' else [missing]
+    old = pd.DataFrame({'code': [main, *missing_codes], 'tradeStatus': 'unknown'})
+    old_path = directory_file(store, 'tickflow')
+    save_directory(store, old, old_day, source='tickflow')
+    old_archive = f'directories/{old_day}-basics.csv'
+    store.write_artifact(old_archive,
+                         f'code,ipoDate,outDate,type,status\n{missing},2021-09-06,,1,1\n'.encode())
+    if case == 'newer_local':
+        store.write_artifact('directories/2026-12-08-basics.csv',
+                             f'code,ipoDate,outDate,type,status\n{missing},2021-09-06,{start},1,0\n'.encode())
+    historical = save_dataset(store, missing, data.iloc[:1], 'tickflow', '前复权')
+    store.execute("INSERT INTO watchlist(code, observation_id, created, updated) VALUES(?,?,?,?)",
+                  (missing, 'fixture', old_day, old_day))
+    watch_before = store.rows('SELECT * FROM watchlist')
+    paths = {path.relative_to(store.root): path.read_bytes()
+             for path in old_path.parent.rglob('*.csv')}
+    provider = provider_for(monkeypatch, data)
+    new = old if case == 'unchanged' else pd.DataFrame({
+        'code': [main, 'sh.688123', 'sh.688124', 'sh.688125'], 'tradeStatus': 'unknown',
+    })
+    monkeypatch.setattr(provider, 'universe', lambda self, end: new)
+    monkeypatch.setattr('workbench.premarket.completed_date', lambda: day)
+    monkeypatch.setattr('workbench.tickflow_service.completed_date', lambda: day)
+
+    class ArchiveProvider:
+        calls = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def basics(self):
+            ArchiveProvider.calls += 1
+            if case == 'unavailable':
+                raise ProviderError('baostock', 'basics', 'fixture transport error', '503')
+            effective = {'retired': start, 'future': '2026-12-08', 'duplicate': start,
+                         'mixed': start}.get(case, '')
+            row = dict(code=missing if case != 'unknown' else 'sh.688999', ipoDate='2021-09-06',
+                       outDate=effective, type='1', status='0' if effective else '1')
+            return pd.DataFrame([row, row] if case == 'duplicate' else [row])
+
+    monkeypatch.setattr('workbench.provider_process.BaoStock', ArchiveProvider)
+    monkeypatch.setattr(Service, '_scan', lambda *args: dict(success=1))
+    service = Service(store)
+    try:
+        row = wait_for(store, service.submit('premarket', dict(
+            sources=['tickflow'], boards=['沪深主板'], strategies=['STRATEGY_3K'],
+            timeframe='daily', start=start, end=day)))
+    finally:
+        service.pool.shutdown()
+    child = store.rows("SELECT * FROM jobs WHERE kind='sync'")[0]
+    result = json.loads(child['result'])
+    if case in {'retired', 'unchanged', 'newer_local'}:
+        assert provider.calls == [[main]]
+        assert store.rows("SELECT id FROM datasets WHERE code=? AND end=?", (main, day))
+        assert set(pd.read_csv(old_path).code) == set(new.code)
+        assert child['status'] in {'completed', 'partial'}, child['message']
+        assert ArchiveProvider.calls == (case == 'retired')
+        if case == 'retired':
+            receipt = result['directory_retirement']
+            assert receipt['status'] == '已确认退市'
+            assert receipt['archive']['archive_date'] == old_day
+            evidence = receipt['confirmed'][missing]
+            assert evidence['out_date'] == start and evidence['archive_date'] > old_day
+            raw = (store.root / evidence['evidence']).read_bytes()
+            assert digest(raw) in evidence['evidence']
+            assert pd.read_csv(store.root / evidence['evidence']).code.tolist() == [missing]
+        if case == 'newer_local':
+            evidence = result['directory_retirement']['confirmed'][missing]
+            assert evidence['archive_date'] == '2026-12-08'
+            assert evidence['evidence'] == 'directories/2026-12-08-basics.csv'
+    else:
+        assert child['status'] == 'failed' and row['status'] == 'partial'
+        assert '缺股待核对' in child['message'] and old_day in child['message']
+        assert not provider.calls and ArchiveProvider.calls == 1
+        assert {path.relative_to(store.root): path.read_bytes()
+                for path in old_path.parent.rglob('*.csv')} == paths
+        assert directory_date(store, 'tickflow') == old_day
+    assert store.rows('SELECT * FROM watchlist') == watch_before
+    assert load_dataset(store, historical)[0].date.tolist() == [start]
+
+
+@pytest.mark.parametrize('case', ['reuse', 'legacy', 'no_archive', 'other_ipo', 'other_out_date',
+                                 'conflicting_archives', 'corrupt'])
+def test_tickflow_reuses_retirement_after_security_reappears(store, case):
+    from workbench.readiness import filter_tickflow_directory
+    from workbench.store import digest
+
+    day, old_day, effective = '2026-12-07', '2026-10-27', '2026-12-04'
+    main, missing = 'sh.600000', 'sh.688121'
+    current = pd.DataFrame({'code': [main, missing], 'ipoDate': ['1999-11-10', '2021-09-06']})
+    reduced = current.iloc[:1]
+    archive = pd.DataFrame([dict(code=missing, ipoDate='2021-09-06', outDate=effective,
+                                 type='1', status='0')])
+    store.write_artifact(f'directories/{old_day}-basics.csv',
+                         archive.assign(outDate='', status='1').to_csv(index=False).encode())
+    save_directory(store, current, old_day, source='tickflow')
+    calls = []
+
+    def unavailable():
+        calls.append('offline')
+        raise TimeoutError('fixture timeout')
+
+    def sync(directory, refresh=unavailable):
+        receipt = dict(confirmed={})
+        filtered, retired, _, metadata = filter_tickflow_directory(
+            store, directory, day, retirement_receipt=receipt)
+        save_directory(store, filtered, day, source='tickflow', retired_codes=retired,
+                       metadata_codes=metadata, retirement_receipt=receipt, refresh_archive=refresh)
+        return receipt
+
+    original = sync(reduced, lambda: ('2026-12-08', archive))['confirmed'][missing]
+    artifact = store.root / original['evidence']
+    if case == 'legacy':
+        legacy = artifact.with_name(f"2026-12-08-{digest(artifact.read_bytes())}-basics.csv")
+        artifact.rename(legacy)
+        artifact = legacy
+        original.update(evidence=legacy.relative_to(store.root).as_posix(), verified_at='2026-12-08')
+    if case == 'conflicting_archives':
+        raw = archive.assign(outDate='2026-12-05').to_csv(index=False).encode()
+        artifact.with_name(f'2026-12-08-{digest(raw)}-basics.csv').write_bytes(raw)
+    if case == 'no_archive':
+        artifact.unlink()
+    if case == 'corrupt':
+        artifact.write_bytes(archive.assign(outDate='2026-12-03').to_csv(index=False).encode())
+    if case == 'other_ipo':
+        current.loc[1, 'ipoDate'] = '2022-01-01'
+    if case == 'other_out_date':
+        current['outDate'] = ['', '2026-12-08']
+    receipt = sync(current)
+    path = directory_file(store, 'tickflow')
+    before = {p: p.read_bytes() for p in path.parent.rglob('*.csv')}
+    assert not calls
+
+    if case in {'reuse', 'legacy'}:
+        assert pd.read_csv(path).code.tolist() == [main]
+        assert receipt['status'] == '已确认退市'
+        assert receipt['confirmed'][missing] == {**original, 'reused': True}
+        sync(reduced)
+        assert not calls
+        assert pd.read_csv(path).code.tolist() == [main]
+        assert digest(artifact.read_bytes()) in artifact.name
+    else:
+        assert pd.read_csv(path).code.tolist() == [main, missing]
+        with pytest.raises(ValueError, match='缺股待核对'):
+            sync(reduced)
+        assert calls == ['offline']
+        assert {p: p.read_bytes() for p in path.parent.rglob('*.csv')} == before
