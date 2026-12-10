@@ -95,6 +95,39 @@ def run(folder, live=False):
                 check("document.querySelector('[data-fp-export]').disabled && !document.querySelector('[data-public-footprint] table')")
                 script("closeWorkspaceModal();setLinkedReplayClock(null);openSessionProfileSettings();true")
                 wait("document.querySelector('[data-public-footprint] [role=status]').textContent.includes('6 笔')")
+                # A real document reload must restore only this pane's display options.
+                # The anonymous tape is not a chart setting and must never cross a reload.
+                script("""(()=>{const f=document.querySelector('[data-public-footprint] form');
+                    for(const [k,v] of Object.entries({ticks:4,ratio:450,stacks:3}))f.elements[k].value=v;
+                    f.requestSubmit();savePrototypeState(true).then(()=>window.__footprintSaved=true);return true})()""")
+                wait('window.__footprintSaved===true')
+                current=store.chart_document(bridge.current.identity)['settings']['pane_states']
+                opts={'ticks':4,'ratio':450,'stacks':3}
+                assert current['isolated-footprint:0']['indicators']['btc_footprint']==opts
+                def reopen(ctx, token):
+                    pending=workspace_boot(store,ctx);pending['embedded']=True
+                    bridge.pending={'boot':pending,'token':token}
+                    script('window.aplusSwitchContext();true')
+                    wait("typeof chartBoot!=='undefined' && chartBoot.sessionToken==="+str(token)+
+                         " && typeof window.pywebview?.api?.read_public_footprint==='function'")
+                def options(expected):
+                    check("openSessionProfileSettings(); !!document.querySelector('[data-public-footprint] form')")
+                    values=script("(()=>{const f=document.querySelector('[data-public-footprint] form');"+
+                        "return ['ticks','ratio','stacks'].map(k=>f.elements[k].valueAsNumber)})()")
+                    assert values==expected,('重新打开后的逐笔显示设置',values,expected)
+                    check("document.querySelector('[data-fp-export]').disabled")
+                    assert bridge.read_public_footprint(False,'m1',session_token=bridge.active_token)['state']=='unread'
+                reopen(context,18);options([4,450,3])
+                sibling={**context,'workspace':{**context['workspace'],'pane':'1'}}
+                reopen(sibling,19);options([1,300,0])
+                unrelated={**context,'code':'sh.600000','name':'测试证券','external_series':None,
+                           'record':{'source':'离线测试样本','adjustment':'不复权'},'minute_source':'离线测试样本'}
+                reopen(unrelated,20)
+                check("!window.aplusOfficialFootprint.available() && !indicatorSettings.btc_footprint")
+                try:bridge.read_public_footprint(False,'m1',session_token=20)
+                except ValueError as exc:assert '仅 Binance' in str(exc)
+                else:raise AssertionError('other instrument accepted BTC window')
+                reopen(context,21);options([4,450,3])
             print(json.dumps(dict(source=snap['source'],count=snap['count'],firstId=snap['firstId'],lastId=snap['lastId'],
                 firstUTC=snap['firstUTC'],lastUTC=snap['lastUTC'],fetchedUTC=snap['fetchedUTC'],tick=snap['tick'],
                 priceLevels=len(snap['levels']),exportRows=len(rows),complete=sum(b['complete'] for b in snap['bars']),
