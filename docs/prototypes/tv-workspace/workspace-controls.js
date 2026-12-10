@@ -62,16 +62,17 @@
       comparisonIdentity = chartBoot.identity;
     }
   }
-  window.aplusComparisonCloses = date => {
+  const comparisonReplay = () => replayActive || (typeof linkedReplayCutoff !== 'undefined' && Boolean(linkedReplayCutoff));
+  window.aplusComparisonColumns = () => {
     refreshComparisonIdentity();
-    if (replayActive) return [];
-    return [...comparisons.values()].filter(compatibleComparison)
-      .map(item => [item.symbol, item.series[activeTimeframeUnit]?.get(date)]);
+    if (comparisonReplay()) return [];
+    return [...comparisons.values()].map(item => ({label:`${item.symbol} 收盘`,
+      closes:compatibleComparison(item) ? item.series[activeTimeframeUnit] : null}));
   };
   const priceAxisWidth = 62;
   window.aplusComparisonScales = (rows, width, right = 61) => {
     refreshComparisonIdentity();
-    if (replayActive) return [];
+    if (comparisonReplay()) return [];
     const limit = Math.max(0, Math.floor((width - right - 151) / priceAxisWidth));
     const axes = [];
     for (const item of comparisons.values()) {
@@ -94,7 +95,7 @@
   };
   function comparisonReturns(rows, mode) {
     refreshComparisonIdentity();
-    if (replayActive) return null;
+    if (comparisonReplay()) return null;
     const eligible = [...comparisons.values()].filter(item => item.mode === mode && compatibleComparison(item) &&
       item.series[activeTimeframeUnit]?.size);
     if (!eligible.length) return null;
@@ -135,7 +136,7 @@
   window.aplusSharedComparison = rows => comparisonReturns(rows, 'shared');
   window.aplusComparisonPane = (rows, top, bottom, axes = [], left = 8, shared = null, formatShared) => {
     refreshComparisonIdentity();
-    comparisonLegend.hidden = !comparisons.size || replayActive;
+    comparisonLegend.hidden = !comparisons.size || comparisonReplay();
     if (comparisonLegend.hidden) return null;
     const pane = bottom - top >= 130 ? comparisonReturns(rows, 'percent') : null;
     const height = pane ? Math.min(110, Math.round((bottom - top) * .27)) : 0;
@@ -254,8 +255,12 @@
     }
     if (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff &&
         !document.querySelector('#linkedReplayCurtain').hidden) return false;
+    if (kind === 'floatingDataWindow' && typeof value === 'boolean') {
+      window.aplusChartDataWindow.setFloating(value);
+      return true;
+    }
     if(kind==='compare') {
-      if (!value?.series || !value.symbol || !compatibleComparison(value) || replayActive) return false;
+      if (!value?.series || !value.symbol || !compatibleComparison(value) || comparisonReplay()) return false;
       if (!comparisons.has(value.symbol) && comparisons.size === comparisonColors.length) {
         showToast('最多同时比较五个标的，请先移除一个');
         return false;
@@ -298,7 +303,7 @@
     }
     if (kind === 'compareLive') {
       const item = comparisons.get(value?.symbol);
-      if (!item || value.unit !== activeTimeframeUnit || !minutePeriod() || replayActive ||
+      if (!item || value.unit !== activeTimeframeUnit || !minutePeriod() || comparisonReplay() ||
           !compatibleComparison(item)) return true;
       const current = item.live[value.unit];
       if (value.unavailable) {
@@ -437,6 +442,7 @@
       tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
       locked:Boolean(indicatorSettings.lock_drawings),hidden,
       removeLocked:Boolean(indicatorSettings.remove_locked),
+      floatingDataWindow:indicatorSettings.floating_data_window !== false,
       drawingCount:userObjects.length,indicatorCount:Number(Boolean(indicatorSettings.ema))+
         Number(Boolean(indicatorSettings.auto_vwap?.enabled))+
         Number(Boolean(indicatorSettings.volume))+(indicatorSettings.extra_emas?.length||0)+

@@ -266,12 +266,21 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .chart-data-window h2 { margin: 0; font-size: 13px; }
 .chart-data-window p { margin: 10px 12px; color: #acb4c0; font-size: 12px; }
 .chart-data-window dl { display: contents; }
-.chart-data-window dl > div {
+.floating-chart-data {
+  position: absolute; z-index: 10; box-sizing: border-box; width: min(260px, calc(100% - 8px));
+  max-height: calc(100% - 48px); overflow: hidden; pointer-events: none;
+  background: #20252e; color: #e6ebf2; border: 1px solid #596473; border-radius: 7px;
+  box-shadow: 0 4px 12px #0007;
+}
+.floating-chart-data p { margin: 7px 9px 5px; font-size: 12px; overflow-wrap: anywhere; }
+.floating-chart-data dl { margin: 0 0 4px; }
+.chart-data-window dl > div, .floating-chart-data dl > div {
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px;
   padding: 6px 12px; margin: 0; border-bottom: 1px solid #292d35; font-size: 12px;
 }
-.chart-data-window dt { color: #acb4c0; overflow-wrap: anywhere; }
-.chart-data-window dd { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.floating-chart-data dl > div { padding: 2px 9px; }
+:is(.chart-data-window,.floating-chart-data) dt { color: #acb4c0; overflow-wrap: anywhere; }
+:is(.chart-data-window,.floating-chart-data) dd { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .right-panel { width: 312px; flex: 0 0 312px; display: flex; flex-direction: column; border-left: 1px solid #303030; background: var(--panel); transition: width .18s, flex-basis .18s; }
 .right-panel.collapsed { width: 0; flex-basis: 0; overflow: hidden; border-left: 0; }
 .right-panel { overflow-y: auto; min-height: 0; }

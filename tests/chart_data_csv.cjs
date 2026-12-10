@@ -22,7 +22,11 @@ const context = vm.createContext({bars,indicatorSettings:settings,activeTimefram
   barCloseCountdown:()=>'',heikinAshiAt:index=>makeRow(bars[index].date,bars[index].close+.1,0),
   autoVwapOptions:()=>({offset:0,source:'hlc3',bands:[2],bandMode:'percentage'}),
   autoVwapAnchor:()=>1,
-  anchoredVwapPoints:(_bars,_anchor,end)=>end>2 ? [{index:2,value:10,deviation:1}] : []
+  anchoredVwapPoints:(_bars,_anchor,end)=>end>2 ? [{index:2,value:10,deviation:1}] : [],
+  aplusComparisonColumns:() => [
+    {label:'sh.513000 收盘', closes:new Map([['2026-12-01',2.135123456], ['2026-12-04',9]])},
+    {label:'sz.159570 收盘', closes:null},
+  ]
 });
 vm.runInContext(control,context);
 const snapshot = () => JSON.parse(JSON.stringify(vm.runInContext('collectChartData()',context)));
@@ -38,6 +42,8 @@ assert.equal(data.rows[3][8],'实时参考');
 assert.equal(data.rows[0][13],1.334567);
 assert.equal(data.rows[0][14],2);
 assert.equal(data.rows[2][data.indicators.indexOf('VWAP 上轨 2')+10],10.2);
+assert.deepEqual(data.indicators.slice(-2),['sh.513000 收盘','sz.159570 收盘']);
+assert.deepEqual(data.rows.map(row=>row.slice(-2)),[[2.135123456,null],[null,null],[null,null],[9,null]]);
 
 // The replay still retains future coordinate slots. Positive or negative
 // plot shifts only use source values at or before the replay watermark.
@@ -50,10 +56,15 @@ assert.deepEqual(data.rows.map(row=>row[0]),['2026-12-01','2026-12-02']);
 assert.equal(data.rows[1][14],null);
 assert.equal(data.rows[1][8],'回放形成中');
 assert.equal(data.rows[1][6],'tickflow');
+assert.ok(!data.indicators.includes('sh.513000 收盘'));
 
 context.replayActive = false;
 context.linkedReplayCutoff = '2026-12-02';
 assert.equal(snapshot().rows.length,2);
+assert.ok(!snapshot().indicators.includes('sh.513000 收盘'));
+context.document = {body:{classList:{contains: name => name === 'linked-replay-pending'}}};
+assert.deepEqual(snapshot().rows,[]);
+context.document = undefined;
 context.activeTimeframeUnit = 'm1';
 context.chartBoot.live = {source:'腾讯分钟行情'};
 settings.indicators_visible = false;
