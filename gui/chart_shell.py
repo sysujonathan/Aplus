@@ -251,6 +251,15 @@ def run_session(session_path):
                                        background_color="#0b0b0b")
         close_guard = ChartCloseGuard(window, bridge)
         from .chart_snapshot import copy_chart_png, copy_snapshot_link, local_chart_png, open_snapshot_in_browser, save_chart_png
+        from .chart_share import SnapshotUI
+        def choose_share_file(kind, filename):
+            if kind == 'open':
+                return window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=False,
+                                                  file_types=('Aplus 固定快照 (*.apchart)',))
+            return window.create_file_dialog(webview.FileDialog.SAVE, save_filename=filename,
+                      file_types=(('只读网页 (*.html)' if kind == 'html' else 'Aplus 固定快照 (*.apchart)'),))
+        share_ui = SnapshotUI(bridge, embedded, choose_share_file)
+        window.expose(share_ui.preview_chart_share, share_ui.open_chart_share, share_ui.save_chart_share)
         bridge._copy_snapshot = lambda data: copy_chart_png(data, int(window.native.Handle.ToInt64()))
         def save_snapshot(data, filename, session_token=None):
             if embedded:
