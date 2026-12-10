@@ -23,7 +23,7 @@ from workbench.market_explorer import (
     screen,
 )
 from workbench.market_explorer_sources import fetch_treasury, local_snapshot, sec_companyfacts, treasury_csv
-from workbench.market_explorer_feeds import fetch_cpi, news_file
+from workbench.market_explorer_feeds import fetch_cpi, fetch_ecb, news_file
 from .background_status import LatestRefresh, display_store
 
 PAGE = 120
@@ -194,6 +194,8 @@ class MarketDesk(tk.Toplevel):
                 raise ValueError("当前客户端没有本机行情库，可导入授权研究快照")
             return local_snapshot(view, check)
         check()
+        if kind == "ecb_online":
+            return fetch_ecb()
         if kind in ("ust_online", "cpi_online"):
             return (fetch_treasury if kind == "ust_online" else fetch_cpi)(path)
         return {"json": Snapshot.read, "sec": sec_companyfacts, "treasury": treasury_csv, "news": news_file}[
@@ -215,7 +217,7 @@ class MarketDesk(tk.Toplevel):
             )
             if path is None:
                 return
-        if kind != "local" and path is None:
+        if kind not in ("local", "ecb_online") and path is None:
             path = filedialog.askopenfilename(
                 parent=self,
                 title="选择有权在本机使用的数据",
@@ -264,6 +266,7 @@ class MarketDesk(tk.Toplevel):
             ("导入美债收益率", lambda: self.start("treasury")),
             ("取官方美债", lambda: self.start("ust_online")),
             ("取官方 CPI", lambda: self.start("cpi_online")),
+            ("取欧元参考汇率", lambda: self.start("ecb_online")),
             ("重读", lambda: self.start(self.loaded_source or "local", self.source_path)),
         ]:
             ttk.Button(row, text=name, command=fn).pack(side="left", padx=2)

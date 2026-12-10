@@ -160,3 +160,99 @@ def news_file(path, *, received=None):
             records=list(byid.values()),
         )
     )
+
+
+ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml"
+
+
+def ecb_fx(raw, received):
+    """ECB daily reference, not tradable spot. Do not invent a per-fix time; default vintage is retrieval."""
+    import re
+    from .market_explorer import day, number
+
+    if len(raw) > MAX_BYTES:
+        raise ValueError("ECB 文件过大")
+    text = raw.decode("utf-8-sig")
+    if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+        raise ValueError("不接受带有实体声明的汇率数据")
+    root = ET.fromstring(text)
+    ges = "{http://www.gesmes.org/xml/2002-08-01}"
+    tag = "{http://www.ecb.int/vocabulary/2002-08-01/eurofxref}Cube"
+    if root.tag != ges + "Envelope":
+        raise ValueError("不是 ECB 参考汇率数据")
+    cubes = root.findall(f"./{tag}/{tag}")
+    rates = {}
+    if not 1 <= len(cubes) <= 100:
+        raise ValueError("ECB 数据不在预期区间内")
+    for period in cubes:
+        observed = day(period.get("time"))
+        for point in period.findall(tag):
+            symbol = point.get("currency") or ""
+            if not re.fullmatch("[A-Z]{3}", symbol) or symbol == "EUR":
+                raise ValueError("ECB 币种无效")
+            value = number(float(point.get("rate", "")), "参考价", required=True)
+            if value <= 0 or (symbol, observed) in rates:
+                raise ValueError("重复或无效汇率")
+            rates[symbol, observed] = value
+    if not rates:
+        raise ValueError("无实际 ECB 汇率")
+    source = "欧洲中央银行 ECB · 欧元官方参考汇率"
+    ref = hashlib.sha256(raw).hexdigest()
+    assets = []
+    quotes = []
+    for sym in sorted({s for s, _ in rates}):
+        identity = "ECB:EUR/" + sym
+        assets.append(
+            dict(
+                id=identity,
+                symbol="EUR/" + sym,
+                name="EUR/" + sym + " 参考汇率",
+                asset="fx",
+                currency=sym,
+                exchange="ECB",
+                market="欧元参考汇率",
+                timezone="Europe/Berlin",
+                sector="以欧元为基准",
+                session="ECB 官方历日参考值；非交易所、非连续可成交价",
+                known_at=received,
+            )
+        )
+        data = sorted((d, v) for (s, d), v in rates.items() if s == sym)
+        for i, (d, val) in enumerate(data):
+            q = dict(
+                id=identity,
+                trade_date=d,
+                time_precision="day",
+                known_at=received,
+                status="官方参考",
+                basis="每 1 EUR 对应报价币数量；非成交价",
+                close=val,
+                reference=ref,
+            )
+            for lag, k in [(1, "change_pct"), (5, "change5_pct"), (20, "change20_pct")]:
+                if i >= lag:
+                    q[k] = (val / data[i - lag][1] - 1) * 100
+            if i >= 19:
+                q["sma20"] = sum(v for _, v in data[i - 19 : i + 1]) / 20
+                q["above_sma20_pct"] = (val / q["sma20"] - 1) * 100
+            quotes.append(q)
+    snap = Snapshot.from_doc(
+        dict(
+            schema=1,
+            source=source,
+            rights="© European Central Bank；仅作参考，不作交易报价",
+            asof=received,
+            instruments=assets,
+            quotes=quotes,
+        )
+    )
+    snap.notes = ("ECB 近90个自然日，不补节假日；逐笔时刻缺失保留为空，历史资料最早可见时点取本次读取。",)
+    return snap
+
+
+def fetch_ecb():
+    with urlopen(Request(ECB_URL, headers={"Accept": "application/xml"}), timeout=12) as resp:
+        if resp.url != ECB_URL:
+            raise ValueError("ECB 官方地址发生变化，未读取")
+        raw = resp.read(MAX_BYTES + 1)
+    return ecb_fx(raw, datetime.now(timezone.utc).isoformat())

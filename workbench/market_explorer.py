@@ -157,7 +157,9 @@ def _quote(raw, source):
     out = dict(
         id=_symbol(raw.get("id")),
         source=string(raw.get("source", source), "来源"),
-        observed_at=stamp(raw.get("observed_at")),
+        observed_at=""
+        if raw.get("time_precision") == "day" and raw.get("observed_at") is None
+        else stamp(raw.get("observed_at")),
         known_at=stamp(raw.get("known_at")),
         trade_date=day(raw.get("trade_date")),
         basis=string(raw.get("basis"), "价格口径"),
@@ -168,6 +170,7 @@ def _quote(raw, source):
         "收盘",
         "延迟",
         "盘中参考",
+        "官方参考",
         "停牌",
         "缺失",
     }:
@@ -283,7 +286,7 @@ class Snapshot:
         quotes = [_quote(r, source) for r in _collection(doc, "quotes")]
         records = [_record(r, source) for r in _collection(doc, "records")]
         for rows, keys in (
-            (quotes, ("id", "observed_at", "known_at")),
+            (quotes, ("id", "trade_date", "observed_at", "known_at")),
             (records, ("kind", "id", "source", "key", "known_at")),
         ):
             seen = set()
@@ -291,6 +294,15 @@ class Snapshot:
                 identity = tuple(r[k] for k in keys)
                 if identity in seen or (r["id"] and r["id"] not in assets) or r["known_at"] > asof:
                     raise ValueError("快照含重复版本、未知标的或越过截止时点的资料")
+                if rows is quotes and not r["observed_at"]:
+                    local_day = (
+                        datetime.fromisoformat(r["known_at"])
+                        .astimezone(ZoneInfo(assets[r["id"]]["timezone"]))
+                        .date()
+                        .isoformat()
+                    )
+                    if r["trade_date"] > local_day:
+                        raise ValueError("日期粒度报价不能早于实际观察日期可见")
                 seen.add(identity)
         return cls(source, rights, asof, assets, quotes, records)
 
@@ -318,8 +330,8 @@ class Snapshot:
             key = quote["id"]
             if quote["known_at"] <= when and (
                 key not in latest
-                or (quote["observed_at"], quote["known_at"])
-                > (latest[key]["observed_at"], latest[key]["known_at"])
+                or (quote["trade_date"], quote["observed_at"], quote["known_at"])
+                > (latest[key]["trade_date"], latest[key]["observed_at"], latest[key]["known_at"])
             ):
                 latest[key] = quote
         return [
@@ -564,9 +576,10 @@ def known_series(snapshot, identity, cutoff):
         return []
     for r in snapshot.quotes:
         if r["id"] == identity and r["known_at"] <= when:
-            old = latest.get(r["observed_at"])
+            key = (r["trade_date"], r["observed_at"])
+            old = latest.get(key)
             if old is None or old["known_at"] < r["known_at"]:
-                latest[r["observed_at"]] = r
+                latest[key] = r
     return [latest[t] for t in sorted(latest)]
 
 

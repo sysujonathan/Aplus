@@ -423,3 +423,19 @@ def test_cross_currency_sort_and_future_numbers_do_not_leak():
         Snapshot.from_doc(dict(base(), records=[dict(r, value=None, estimate=12)])).records[0]["estimate"]
         == 12
     )
+
+
+def test_ecb_daily_reference_quotes_never_labeled_tradable_or_fabricated_intraday():
+    from workbench.market_explorer_feeds import ecb_fx
+
+    raw = b"""<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-06-26"><Cube currency="USD" rate="1.00"/><Cube currency="JPY" rate="180"/></Cube><Cube time="2026-06-29"><Cube currency="USD" rate="1.10"/></Cube></Cube></gesmes:Envelope>"""
+    s = ecb_fx(raw, ASOF)
+    assert not s.universe(FILING)
+    fx = next(r for r in s.universe() if r["id"] == "ECB:EUR/USD")
+    assert fx["change_pct"] == pytest.approx(10) and fx["status"] == "官方参考" and fx["observed_at"] == ""
+    assert fx["currency"] == "USD" and fx["volume"] is None and native_as_code(fx) is None
+    assert [r["trade_date"] for r in known_series(s, fx["id"], s.asof)] == ["2026-06-26", "2026-06-29"]
+    with pytest.raises(ValueError):
+        ecb_fx(raw.replace(b"2026-06-29", b"2026-07-29"), ASOF)
+    with pytest.raises(ValueError):
+        ecb_fx(raw.replace(b'currency="JPY"', b'currency="USD"'), ASOF)
