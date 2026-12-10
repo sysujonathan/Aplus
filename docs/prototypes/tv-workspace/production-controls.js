@@ -635,9 +635,9 @@ let editingAlertDrawingId = null;
 let editingStudyAlert = null;
 const studyAlertPlots = {
   rsi:{value:'RSI'},macd:{main:'MACD 主线',signal:'信号线',histogram:'柱值'},
-  atr:{value:'ATR'},stochastic:{k:'%K',d:'%D'}
+  atr:{value:'ATR'},stochastic:{k:'%K',d:'%D'},cci:{value:'CCI'}
 };
-const studyAlertThreshold = {rsi:70,macd:0,atr:1,stochastic:80};
+const studyAlertThreshold = {rsi:70,macd:0,atr:1,stochastic:80,cci:100};
 const studyAlertConditions = ['cross','cross_up','cross_down','above','below'];
 const rsiDivergenceLabels={rsi_bullish_divergence:'确认底背离',rsi_bearish_divergence:'确认顶背离'};
 for (const [value,label] of Object.entries(rsiDivergenceLabels)) {

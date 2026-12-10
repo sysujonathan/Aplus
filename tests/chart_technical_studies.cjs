@@ -111,6 +111,14 @@ const coarse = [
 const lowerAtr=normalize('atr',{timeframe:'m1',length:1});
 assert.deepEqual(values(project('atr',coarse,lowerAtr,{unit:'m5',series:{m1:closes},now:market.now}),'ATR'),[5,6,null]);
 
+const cciRows=rows([1,2,3,2,1,null,3,3,3,4]);
+const cciLine=items=>values(study('cci',items,{length:3}),'CCI');
+assert.deepEqual(rounded(cciLine(cciRows)),[null,null,100,-50,-100,null,null,null,null,100]);
+assert.deepEqual(cciLine(cciRows.slice(0,5)),cciLine(cciRows).slice(0,5));
+assert.deepEqual(cciLine(rows([.1,.1,.1])),[null,null,null]);
+assert.equal(normalize('cci',{}).length,20);
+assert.equal(normalize('cci',{}).source,'close');
+
 const parityRows=rows([10,11,10,12,12,9,10,13,11,10,10,13]).map((row,i)=>({
   ...row,open:row.close+(i%2 ? .35 : -.2),high:row.high+i*.15
 }));
@@ -122,6 +130,7 @@ const parity = [
   ...['rma','ema','sma','wma'].map(method=>['atr','value','ATR',{length:3,method}]),
   ['stochastic','k','%K',{length:4,smooth:2,signal:2}],
   ['stochastic','d','%D',{length:4,smooth:2,signal:2}],
+  ['cci','value','CCI',{length:3,source:'hlc3'}],
 ].map(([kind,plot,label,options])=>({
   study:{kind,plot,settings:normalize(kind,options)},
   values:values(study(kind,parityRows,options),label)

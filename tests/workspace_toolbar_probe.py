@@ -136,7 +136,8 @@ def child(session):
                           try {
                             for (const [name,key,value] of [
                               ['RSI 相对强弱','length','9'],['MACD','fast','10'],
-                              ['ATR 平均真实波幅','method','wma'],['随机指标 %K / %D','smooth','2']
+                              ['ATR 平均真实波幅','method','wma'],['随机指标 %K / %D','smooth','2'],
+                              ['CCI 商品通道指数','length','3']
                             ]) {
                               document.querySelector('[title="技术指标"]').click();
                               const button=[...document.querySelectorAll('#chartControlBody button')]
@@ -154,7 +155,7 @@ def child(session):
                             indicatorSettings.volume=true;
                             renderWorkspace();
                             let view=canvas._view;
-                            if (view.technicalPanes?.map(pane=>pane.id).join(',')!=='rsi,macd,atr,stochastic'
+                            if (view.technicalPanes?.map(pane=>pane.id).join(',')!=='rsi,macd,atr,cci,stochastic'
                                 || view.technicalPanes.at(-1).bottom!==view.volumePane.top) return 'pane stack';
                             const rsi=view.technicalPanes[0];
                             const rsiValues=rsi.plots[0].values;
@@ -168,7 +169,7 @@ def child(session):
                             updateCrosshair({x,y,index,value:view.priceAtY(y)});
                             if (document.querySelector('#crossPrice').textContent!==aplusTechnicalPanes.primary(rsi,index)
                                 || aplusTechnicalPanes.primary(rsi,index)==='—') return 'study crosshair';
-                            if (document.querySelector('.object-tree').querySelectorAll('[data-technical-study]').length!==4)
+                            if (document.querySelector('.object-tree').querySelectorAll('[data-technical-study]').length!==5)
                               return 'study object tree';
                             const rect=canvas.getBoundingClientRect();
                             canvas.dispatchEvent(new MouseEvent('contextmenu',{clientX:rect.left+x,clientY:rect.top+y,
@@ -183,17 +184,17 @@ def child(session):
                             const rows=Object.fromEntries([...document.querySelectorAll('#chartDataValues>div')]
                               .map(row=>[row.firstElementChild.textContent,row.lastElementChild.textContent]));
                             const exported=collectChartData();
-                            if (readouts.length!==7 || readouts.some(({label,values})=>
+                            if (readouts.length!==8 || readouts.some(({label,values})=>
                               rows[label] !== (Number.isFinite(values[index]) ? String(values[index]) : '—')
                               || exported.indicators.indexOf(label)<0
                               || exported.rows[index][10+exported.indicators.indexOf(label)] !== (values[index] ?? null)))
                               return 'indicator readout and CSV diverged';
                             document.querySelector('#closeChartDataWindow').click();
                             remove.click();
-                            if (canvas._view.technicalPanes.length!==3) return 'remove';
+                            if (canvas._view.technicalPanes.length!==4) return 'remove';
                             document.querySelector('#undoAction').click();
-                            if (canvas._view.technicalPanes.length!==4) return 'undo';
-                            if (!switchProductionTimeframe('weekly',false) || canvas._view.technicalPanes.length!==4 ||
+                            if (canvas._view.technicalPanes.length!==5) return 'undo';
+                            if (!switchProductionTimeframe('weekly',false) || canvas._view.technicalPanes.length!==5 ||
                                 !switchProductionTimeframe('daily',false)) return 'timeframe';
                             enterReplay(35);
                             view=canvas._view;
@@ -228,7 +229,8 @@ def child(session):
                             row.click();
                             const config=indicatorSettings.technical_studies?.rsi;
                             return config?.timeframe==='weekly' && config?.waitClose===true &&
-                              config?.length===9 && canvas._view.technicalPanes.length===4;
+                              config?.length===9 && indicatorSettings.technical_studies?.cci?.length===3 &&
+                              canvas._view.technicalPanes.length===5;
                           })().then(value=>window.studyTemplateResult=value,error=>window.studyTemplateResult=String(error));""")
                         deadline=time.monotonic()+15
                         while (template := window.evaluate_js('window.studyTemplateResult')) is None:

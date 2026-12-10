@@ -27,6 +27,9 @@
       ['length','周期',14,lengths],['method','平滑类型','rma',{rma:'RMA',sma:'SMA',ema:'EMA',wma:'WMA'}],
       ['color','线色','#d8898d'],
     ]},
+    cci:{label:'CCI 商品通道指数',fields:[
+      ['length','周期',20,lengths],['source','价格来源','close',sourceNames],['color','线色','#72a7fc'],
+    ]},
     stochastic:{label:'随机指标 %K / %D',fields:[
       ['length','%K 回看长度',14,lengths],['smooth','%K 平滑长度',3,lengths],['signal','%D 周期',3,lengths],
       ['upper','上轨',80,band],['lower','下轨',20,band],['color','%K 线色','#72a7fc'],['signalColor','%D 线色','#f4ab62'],
@@ -96,6 +99,24 @@
     return [k,moving(k,signal,'sma')];
   }
 
+  function cci(prices,length) {
+    return prices.map((value,i)=>{
+      const start=i+1-length;
+      if (start<0 || !Number.isFinite(value)) return null;
+      const first=prices[start];
+      let total=0;
+      for (let j=start;j<=i;j++) {
+        if (!Number.isFinite(prices[j])) return null;
+        total+=prices[j]-first;
+      }
+      const mean=total/length;
+      let deviation=0;
+      for (let j=start;j<=i;j++) deviation+=Math.abs((prices[j]-first)-mean);
+      const denominator=.015*(deviation/length);
+      return denominator>0 ? ((value-first)-mean)/denominator : null;
+    });
+  }
+
   function divergences(rows,values,config,closed=rows.length) {
     const {pivotLeft:left,pivotRight:right,pivotMin,pivotMax}=config;
     const previous={};
@@ -141,6 +162,8 @@
       return {bounds:[0,100],levels:[config.lower,config.upper],plots:[line('RSI',values,config.color)],
         ...(config.divergence ? {divergences:divergences(rows,values,config,closed)} : {})};
     }
+    if (kind==='cci') return {levels:[-100,0,100],includeLevels:true,
+      plots:[line('CCI',cci(prices,config.length),config.color)]};
     const fast=moving(prices,config.fast,config.method);
     const slow=moving(prices,config.slow,config.method);
     const subtract=(left,right)=>left.map((value,i)=>value===null || right[i]===null ? null : value-right[i]);

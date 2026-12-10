@@ -12,12 +12,14 @@ STUDY_INPUTS = {
     'rsi': dict(length=14, source='close', divergence=False, pivotLeft=5, pivotRight=5, pivotMin=5, pivotMax=60),
     'macd': dict(fast=12, slow=26, signal=9, source='close', method='ema', signalMethod='ema'),
     'atr': dict(length=14, method='rma'),
+    'cci': dict(length=20, source='close'),
     'stochastic': dict(length=14, smooth=3, signal=3),
 }
 STUDY_STYLE = {
     'rsi': frozenset(('lower', 'upper')),
     'macd': frozenset(('signalColor',)),
     'atr': frozenset(),
+    'cci': frozenset(),
     'stochastic': frozenset(('lower', 'upper', 'signalColor')),
 }
 STUDY_COMMON = frozenset(('enabled', 'color', 'timeframe', 'waitClose'))
@@ -26,6 +28,7 @@ STUDY_PLOTS = {
     'rsi': ('value', 'divergence'),
     'macd': ('main', 'signal', 'histogram'),
     'atr': ('value',),
+    'cci': ('value',),
     'stochastic': ('k', 'd'),
 }
 RSI_DIVERGENCE_CONDITIONS = {'rsi_bullish_divergence': 'bullish', 'rsi_bearish_divergence': 'bearish'}
@@ -93,7 +96,7 @@ def valid_study_threshold(kind, value):
         return False
     if kind in ('rsi', 'stochastic'):
         return 0 <= value <= 100
-    return kind == 'macd' or value >= 0
+    return kind in ('macd', 'cci') or value >= 0
 
 
 def _moving(values, length, method):
@@ -120,6 +123,14 @@ def _moving(values, length, method):
     return pd.Series(result, index=values.index, dtype=float)
 
 
+def _cci_window(values):
+    first = values[0]
+    offsets = values-first
+    mean = offsets.mean()
+    denominator = .015*abs(offsets-mean).mean()
+    return (offsets[-1]-mean)/denominator if denominator > 0 else math.nan
+
+
 def technical_alert_values(frame, study):
     """Match the chart's display calculations on a verified, exposed OHLC prefix."""
     kind, plot, settings = (study[key] for key in ('kind', 'plot', 'settings'))
@@ -141,6 +152,8 @@ def technical_alert_values(frame, study):
         gain = _moving(change.clip(lower=0), settings['length'], 'rma')
         loss = _moving(-change.clip(upper=0), settings['length'], 'rma')
         return (100-100/(1+gain/loss)).mask((gain==0) & (loss==0), 50)
+    if kind == 'cci':
+        return prices.rolling(settings['length']).apply(_cci_window, raw=True)
     fast = _moving(prices, settings['fast'], settings['method'])
     slow = _moving(prices, settings['slow'], settings['method'])
     difference = fast-slow

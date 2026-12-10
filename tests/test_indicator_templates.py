@@ -24,6 +24,7 @@ def test_template_preserves_technical_studies_and_confirmation(tmp_path):
         'rsi': {'enabled': True, 'length': 9, 'timeframe': 'weekly', 'waitClose': True,
                 'divergence': True, 'pivotRight': 3, 'pivotMin': 4, 'pivotMax': 40},
         'macd': {'enabled': False, 'fast': 5, 'slow': 10, 'signalColor': '#dedede'},
+        'cci': {'length': 20, 'source': 'hlc3', 'color': '#72a7fc'},
         'atr': {'method': 'wma', 'timeframe': 'm240', 'waitClose': False},
         'stochastic': {'smooth': 2, 'lower': 15, 'upper': 85},
     }}

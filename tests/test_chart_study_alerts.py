@@ -79,6 +79,22 @@ def test_rsi_alert_ignores_replay_forming_and_already_checked_bars():
     assert evaluate_alert(checked, rows, now=now) == (checked, None)
 
 
+def test_cci_negative_threshold_fires_once_at_close():
+    rows = sample_frame(minutes=True)
+    rows.loc[:, 'close'] = [1.0, 2.0, 3.0, 1.0]
+    alert = create_alert(name='CCI -50', code='sh.600000', source='腾讯分钟行情', adjustment='不复权',
+                         timeframe='1m', target='technical', condition='cross_down', value=-50,
+                         frame=rows.iloc[:3], active_after='2026-11-17T10:03:01+08:00',
+                         study={'kind':'cci', 'plot':'value', 'settings':{'length':3}})
+    early = '2026-11-17T10:03:59+08:00'
+    now = '2026-11-17T10:04:00+08:00'
+    assert evaluate_alert(alert, rows, now=early) == (alert, None)
+    assert evaluate_alert(alert, rows, now=now, replay=True) == (alert, None)
+    checked, event = evaluate_alert(alert, rows, now=now)
+    assert event['study_value'] == pytest.approx(-100)
+    assert evaluate_alert(checked, rows, now=now) == (checked, None)
+
+
 def test_bridge_saves_immutable_parameters_and_reseeds_on_edit(tmp_path):
     store = Store(tmp_path)
     code = 'sh.600000'

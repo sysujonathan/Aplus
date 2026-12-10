@@ -39,6 +39,10 @@
         high=Math.max(high,value);
       }
     }
+    if (study.includeLevels && study.levels?.length) {
+      low=Math.min(low,...study.levels);
+      high=Math.max(high,...study.levels);
+    }
     if (!Number.isFinite(low)) return [0,1];
     if (study.levels?.includes(0)) {low=Math.min(low,0);high=Math.max(high,0);}
     const pad=Math.max(high-low,Math.abs(high)*.1,.00001)*.09;
