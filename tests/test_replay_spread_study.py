@@ -28,8 +28,7 @@ def sample(day):
 def test_parsing_rejects_unsupported_language_and_keeps_stock_identity():
     p = parse_formula(' (' + A + ' - 2.0 * ' + B.upper() + ') / ' + A)
     assert p.legs == (A,B)
-    for x in [A+' // '+B,'sh.900001', A+'(x)', 'sh. 600000', A+' ', '0','1/0','math.nan','[]', A+' * (',A+' + 1e4', '('*17+A+')'*17, A+'+'+'7'*221]:
-        if x.strip()==A: continue
+    for x in [A+' // '+B,'sh.900001', A+'(x)', 'sh. 600000', '0','1/0','math.nan','[]', A+' * (',A+' + 1e4', '('*17+A+')'*17, A+'+'+'7'*221]:
         with pytest.raises(ValueError):
             parse_formula(x)
 
@@ -75,6 +74,7 @@ def test_adjusted_vintages_and_observable_available_prefix(tmp_path):
         read_spread(st,A,'tickflow','前复权',sample(2)+' 15:00',replay=True)
     r = read_spread(st,A,'tickflow','前复权',sample(2)+' 15:01',replay=True)
     assert r.rows[0][1]==10.
+    assert r.input_clock==sample(2)+' 15:01'
     register(st,A,[(sample(2),20),(sample(3),25)],adj='前复权',created=sample(2)+'T06:00:00+00:00')
     assert read_spread(st,A,'tickflow','前复权',sample(2)+' 15:01',replay=True).rows==r.rows
     register(st,B,[(sample(2),20)],adj='后复权')
@@ -90,7 +90,14 @@ def test_pane_bookmarks_restore_after_store_reopen_and_remain_layout_scoped(tmp_
              workspace=dict(layout='L1',pane='0',defaultScope='pane'))
     boot=workspace_boot(st,ctx)
     mark=dict(name='十一月',unit='daily',clock=sample(3))
+    stale = ChartBridge(st,boot)
     ChartBridge(st,boot).save_state(dict(timeframe='daily',objects=[],replayMarks=[mark]))
+    with pytest.raises(ValueError,match='另一窗口'):
+        stale.save_state(dict(timeframe='daily',objects=[],replayMarks=[dict(mark,name='另一项')]))
+    with pytest.raises(ValueError,match='格式'):
+        stale.save_state(dict(timeframe='daily',objects=[],replayMarks=[dict(mark,name='x'*41)]))
+    # A writer without named-bookmark support preserves the on-disk list.
+    stale.save_state(dict(timeframe='daily',objects=[]))
     s2=Store(tmp_path)
     assert workspace_boot(s2,ctx)['state']['replayMarks']==[mark]
     assert refresh_workspace_boot(s2,boot)['state']['replayMarks']==[mark]

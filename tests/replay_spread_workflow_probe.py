@@ -128,12 +128,14 @@ def native_tk(path):
     grid.pack(fill='both',expand=True)
     controls=grid.controls
     # Exercise the actual native menu callbacks with an isolated ready pane.
-    host=SimpleNamespace(token=1,ready=lambda:True)
+    host=SimpleNamespace(token=1,ready=lambda:True,command=lambda _kind,_value:True)
     slot=grid._slots[0]
     old_host=slot._embedded
     slot._embedded=host
     controls.states[0]=dict(identity=boot['identity'],token=1,symbol=ctx['code'],timeframe='daily',
-                             replay=True,researchClock=days[12],dataSource='test-spread',dataAdjustment='不复权')
+                             replay=True,researchClock=days[12]+' 15:01',dataSource='test-spread',dataAdjustment='不复权')
+    callback_errors=[]
+    root.report_callback_exception=lambda *error:callback_errors.append(str(error[1]))
     created=[]
     real=lab.SpreadDialog
     lab.SpreadDialog=lambda *a,**kw: created.append(real(*a,**kw))
@@ -151,19 +153,30 @@ def native_tk(path):
         assert len(dlg.table.get_children())==13 and dlg.canvas.find_all()
         lab.filedialog.asksaveasfilename=lambda **kw:str(path/('saved'+kw['defaultextension']))
         dlg.export();dlg.pin()
-        assert (path/'saved.csv').exists() and (path/'saved.json').exists()
+        assert (path/'saved.csv').exists() and json.loads((path/'saved.json').read_text(encoding='utf-8'))['clock']==days[12]+' 15:01'
         lab.filedialog.askopenfilename=lambda **kw:str(path/'saved.json')
         dlg.reopen()
         limit=time.monotonic()+12
         while time.monotonic()<limit and dlg.study is None:
             root.update();time.sleep(.02)
         assert dlg.study and dlg.study.rows[-1][1]==-24.0,dlg.status.get()
+        newer=json.loads((path/'saved.json').read_text(encoding='utf-8'))
+        newer['clock']=days[12]+' 15:02'
+        (path/'saved.json').write_text(json.dumps(newer),encoding='utf-8')
+        dlg.reopen()
+        assert '无法复现' in dlg.status.get()
         controls.states[0]['researchClock']=days[8]
         assert not dlg.valid() # old plot cannot leak across an earlier replay point
+        root.update_idletasks()
+        assert not callback_errors,callback_errors
         print(json.dumps({'nativeMenu':True,'history':13,'last':-24.,'csv':True,'pinned':True,'clockGuard':True}))
     finally:
         lab.SpreadDialog=real
         slot._embedded=old_host
+        # Destroy only this withdrawn test root after its queued layout work is drained.
+        for w in (controls.top,controls.left_actions,controls.right):
+            w.unbind('<Configure>')
+        root.update_idletasks()
         root.destroy()
 
 

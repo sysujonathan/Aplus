@@ -12,6 +12,13 @@ from .background_status import LatestRefresh, display_store
 from workbench.spread_study import export_spread, last_close_day, parse_formula, read_spread
 
 
+def research_instant(value):
+    raw = datetime.fromisoformat(value)
+    if len(value) == 10:
+        raw = raw.replace(hour=15)
+    return raw if raw.tzinfo is not None else raw.replace(tzinfo=ZoneInfo('Asia/Shanghai'))
+
+
 def active_context(controls):
     idx = controls.grid._active_slot
     if not 0 <= idx < len(controls.grid._slots):
@@ -40,7 +47,7 @@ def pane_clocks(controls):
         s = controls.states.get(idx, {})
         host = slot._embedded
         if not host or not host.ready() or s.get('token') != host.token:
-            rows.append((idx+1,'','','图格未就绪',''))
+            rows.append((idx+1,'','','图格未就绪','',''))
             continue
         role = ('联动跟随' if s.get('replayFollower') else '主图回放' if s.get('replay') else '非回放')
         value = ('此时点无可用柱' if s.get('replayUnavailable') else
@@ -227,7 +234,7 @@ class SpreadDialog:
         s = self.study
         try:
             Path(path).write_text(json.dumps(dict(version=1, formula=s.formula.label, source=s.source,
-                adjustment=s.adjustment, cutoff=s.cutoff, snapshots={sym:k for sym,k,_ in s.snapshots}),
+                adjustment=s.adjustment, cutoff=s.cutoff, clock=s.input_clock, snapshots={sym:k for sym,k,_ in s.snapshots}),
                 ensure_ascii=False,indent=2), encoding='utf-8')
             self.status.set('已保存公式和精确快照编号，不含行情或账户数据')
         except OSError as exc:
@@ -249,11 +256,18 @@ class SpreadDialog:
                 raise ValueError('配方版本或行情口径与当前图格不一致')
             if not isinstance(p.get('cutoff'),str) or len(p['cutoff']) != 10 or last_close_day(p['cutoff']) > last_close_day(self.ctx[6]):
                 raise ValueError('配方截止日超出当前时钟')
+            clock = p.get('clock',p['cutoff'])
+            if not isinstance(clock,str) or len(clock)>35 or last_close_day(clock).isoformat()!=p['cutoff']:
+                raise ValueError('配方的行情时钟与截止交易日不一致')
+            # An earlier intraday replay cannot import a recipe created later on the
+            # same day. Comparing dates alone could admit a subsequently obtained vintage.
+            if self.ctx[7] and research_instant(clock)>research_instant(self.ctx[6]):
+                raise ValueError('配方时钟晚于当前回放点')
             f = parse_formula(p['formula'])
             ids = p['snapshots']
             if not isinstance(ids,dict) or set(ids)!=set(f.legs) or not all(isinstance(k,str) and len(k)==64 for k in ids.values()):
                 raise ValueError('快照编号无效')
             self.text.set(f.label)
-            self.run(pinned=ids,cutoff=p['cutoff'])
+            self.run(pinned=ids,cutoff=clock)
         except (OSError,TypeError,KeyError,ValueError,RecursionError) as exc:
             self.status.set(f'无法复现：{exc}')

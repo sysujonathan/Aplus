@@ -16,7 +16,7 @@ from .market import board_of, load_dataset
 
 
 # Deliberately a closed grammar, not Python, JS or any executable language.
-_TOKEN = re.compile(r'(?:[sb][hjz]\.\d{6}|\d+(?:\.\d+)?|[()+*/-])', re.ASCII)
+_TOKEN = re.compile(r'(?:(?:sh|sz|bj)\.\d{6}|\d+(?:\.\d+)?|[()+*/-])', re.ASCII)
 _SYMBOL = re.compile(r'(?:sh|sz|bj)\.\d{6}', re.ASCII)
 _CN = ZoneInfo('Asia/Shanghai')
 
@@ -129,6 +129,7 @@ class Study:
     cutoff: str
     snapshots: tuple
     rows: tuple
+    input_clock: str
 
 
 def read_spread(store, text, source, adjustment, cutoff, check=lambda: None, *, pinned=None, replay=False):
@@ -193,7 +194,8 @@ def read_spread(store, text, source, adjustment, cutoff, check=lambda: None, *, 
         rows.append((d, result, status, *(values[s] for s in f.legs)))
     metadata = [1, f.tree, source, adjustment, 'CN-CNY', 'daily-close-only']
     ident = hashlib.sha256(json.dumps(metadata, ensure_ascii=False).encode()).hexdigest()[:24]
-    return Study('spread:' + ident, f, source, adjustment, day, tuple(snapshots), tuple(rows))
+    return Study('spread:' + ident, f, source, adjustment, day, tuple(snapshots), tuple(rows),
+                 cutoff.isoformat() if isinstance(cutoff,datetime) else str(cutoff))
 
 
 def export_spread(study, path):
