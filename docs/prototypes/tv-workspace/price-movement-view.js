@@ -9,18 +9,20 @@
 
   function prepare(dataSource) {
     const {type,settings,rows,unit,lastIndex,dailyEnd,replayAt,closeDates,identity} = dataSource;
-    const closed = movement.eligibleCount(rows,unit,lastIndex,closeDates,replayAt,Date.now(),dailyEnd);
+    const evidence = movement.closeEvidence(chartBoot,unit);
+    const closed = movement.eligibleCount(rows,unit,lastIndex,closeDates,replayAt,Date.now(),dailyEnd,evidence);
     const first = rows[0];
     const box = Number(settings[type+'_box']) || movement.defaultBox(rows,Number(dataSource.tick));
     const lines = clamp(Math.round(Number(settings.lineBreak_lines) || 3),1,20);
     const reversal = clamp(Math.round(Number(settings.pointFigure_reversal) || 3),1,20);
     const key = [identity,unit,type,box,lines,reversal].join(':');
     const tail = rows[closed-1];
-    if (cache?.key === key && cache.first === first && cache.tail === tail && cache.closed === closed) return false;
+    if (cache?.key === key && cache.first === first && cache.tail === tail && cache.closed === closed &&
+        cache.evidence?.date === evidence?.date && cache.evidence?.close === evidence?.close) return false;
     if (cache?.key !== key || cache.closed > closed) {offset = 0; hover = null; drag = null;}
-    cache = {key,first,tail,closed,box};
+    cache = {key,first,tail,closed,box,evidence};
     try {
-      data = movement.build(type,rows,closed,{box,lines,reversal});
+      data = movement.build(type,rows,closed,{box,lines,reversal},evidence);
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
       data = [];

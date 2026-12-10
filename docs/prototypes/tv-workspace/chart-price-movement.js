@@ -13,12 +13,34 @@
     return Date.parse(date + 'T00:00:00+08:00') + end * 60000;
   }
 
-  function eligibleCount(rows, unit, index, closeDates, replayAt, now, end = 900) {
+  // The normal chart deliberately overlays the live quote. Its final domestic
+  // day/week/month is confirmed only by history covering the actual close day,
+  // not by the scheduled wall clock or by a synthetic aggregate's OHLC.
+  function closeEvidence(boot, unit) {
+    if (boot.externalMarket || !['daily','weekly','monthly'].includes(unit)) return null;
+    if (unit === 'daily' && !boot.dailyReference) return null;
+    const tail = boot.series?.[unit]?.at(-1);
+    const history = (boot.baseDailySeries || boot.series?.daily)?.at(-1);
+    if (!tail || !history) return null;
+    const day = boot.seriesCloseDates?.[unit]?.[tail.date] || tail.date;
+    if (history.date > day) return null;
+    return {date:tail.date, close:history.date === day && !history.forming ? history.close : null};
+  }
+
+  function eventRow(row, evidence) {
+    if (evidence?.date === row.date) {
+      if (!Number.isFinite(evidence.close)) return null;
+      return row.close === evidence.close ? row : {...row,close:evidence.close};
+    }
+    return row.forming || row.closeIsReference ? null : row;
+  }
+
+  function eligibleCount(rows, unit, index, closeDates, replayAt, now, end = 900, evidence = null) {
     const minute = minutePattern.test(unit);
     const deadline = replayAt ? Math.min(now,closeTime(replayAt,replayAt.length>10,end)) : now;
     for (let i = Math.min(index, rows.length-1); i >= 0; i--) {
       const row = rows[i];
-      if (closeTime(row.closeDate || closeDates?.[row.date] || row.date,minute,end) <= deadline) return i+1;
+      if (eventRow(row,evidence) && closeTime(row.closeDate || closeDates?.[row.date] || row.date,minute,end) <= deadline) return i+1;
     }
     return 0;
   }
@@ -113,8 +135,12 @@
     return columns;
   }
 
-  function build(type, rows, count, settings) {
-    const source = rows.slice(0,count).filter(row => Number.isFinite(row.close) && row.close > 0);
+  function build(type, rows, count, settings, evidence = null) {
+    const source = [];
+    for (let i=0; i<Math.min(count,rows.length); i++) {
+      const row = eventRow(rows[i],evidence);
+      if (row && Number.isFinite(row.close) && row.close>0) source.push(row);
+    }
     if (source.length < 2 || !Object.hasOwn(names,type)) return [];
     const size = settings.box;
     if (type !== 'lineBreak' && (!Number.isFinite(size) || size <= 0 ||
@@ -127,5 +153,5 @@
     return lineBreak(source,settings.lines);
   }
 
-  globalThis.AplusPriceMovement = {names,eligibleCount,defaultBox,build};
+  globalThis.AplusPriceMovement = {names,closeEvidence,eligibleCount,defaultBox,build};
 })();
