@@ -77,6 +77,9 @@ def validate_document(value):
             expected = 3
         if count != expected and not (kind == 'path' and count >= 2):
             raise ValueError('绘图锚点数量不正确')
+        if 'fibTimeKind' in web:
+            from .fib_time_drawing import validate_fib_time
+            validate_fib_time(obj)
         if not 1 <= int(obj.get('width', 2)) <= 8:
             raise ValueError('线宽必须为 1～8')
         if kind in ('long', 'short'):
