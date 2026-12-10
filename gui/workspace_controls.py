@@ -788,6 +788,7 @@ class WorkspaceControls:
         menu.add_command(label='保存布局', command=self.save)
         from .layout_exchange import exchange_dialog
         menu.add_command(label='导出当前个人布局包…', command=lambda:exchange_dialog(self, 'export'))
+        menu.add_command(label='另存布局包（含布局内简单几何）…', command=lambda:exchange_dialog(self, 'export-geometry'))
         menu.add_command(label='预览并导入个人布局包…', command=lambda:exchange_dialog(self, 'import'))
         menu.add_command(label='导出图表数据…', command=lambda: self.command('action', 'exportChartData'))
         favorite = self.current['id'] in self.favorite_layouts

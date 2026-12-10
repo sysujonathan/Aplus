@@ -17,6 +17,7 @@ from .workspace_layouts import DEFAULT_PERIOD_FAVORITES, LINK_GROUPS, PERIODS, S
 
 NAMES = ('chart_layouts', 'chart_periods', 'chart_indicator_templates')
 FORMAT = 'aplus.personal-layout/1'
+GEOMETRY_FORMAT = 'aplus.personal-layout/2'
 CHART_TYPES = set(
     'candles hollowCandles heikinAshi volumeCandles footprint ohlcBars hlcBars highLow line stepLine markedLine area hlcArea baseline columns renko lineBreak kagi pointFigure'.split()
 )
@@ -352,10 +353,12 @@ def _layout(lay):
 
 
 def _checked(value):
+    fields = {'format', 'layout', 'star', 'toolbar', 'periods', 'templates', 'revisions'}
+    drawings = type(value) is dict and value.get('format') == GEOMETRY_FORMAT
     _require(
         type(value) is dict
-        and set(value) == {'format', 'layout', 'star', 'toolbar', 'periods', 'templates', 'revisions'}
-        and value['format'] == FORMAT
+        and set(value) == (fields | {'geometry'} if drawings else fields)
+        and value['format'] in (FORMAT, GEOMETRY_FORMAT)
         and type(value['star']) is bool
     )
     _layout(value['layout'])
@@ -371,6 +374,10 @@ def _checked(value):
     for n, v in value['templates'].items():
         _name(n)
         indicator_template_settings(v)
+    if drawings:
+        from .layout_geometry import validate
+
+        validate(value['geometry'], value['layout'])
     return value
 
 
@@ -378,7 +385,7 @@ def read_docs(store):
     return [store.load_ui_preferences(n) for n in NAMES]
 
 
-def export(store, layout_id, current=None, expected_revision=None):
+def export(store, layout_id, current=None, expected_revision=None, *, include_geometry=False):
     docs = read_docs(store)
     ld, periods, templates = [d['data'] for d in docs]
     if current is not None:
@@ -398,6 +405,11 @@ def export(store, layout_id, current=None, expected_revision=None):
             revisions=[d['revision'] for d in docs],
         )
     )
+    if include_geometry is True:
+        from .layout_geometry import collect
+
+        value.update(format=GEOMETRY_FORMAT, geometry=collect(store, value['layout']))
+        _checked(value)
     raw = _json({'value': value, 'sha256': _hash(value)})
     _require(len(raw) <= LIMIT, '布局包过大')
     return raw
@@ -454,7 +466,7 @@ def _copy_name(name, num):
     return name[: 40 - len(suffix)] + suffix
 
 
-def plan(store, value, pristine=None):
+def plan(store, value, pristine=None, *, include_geometry=False):
     """Dry run. Only local, current, reversible UI changes appear in writes."""
     _checked(value)
     docs = read_docs(store)
@@ -592,7 +604,13 @@ def plan(store, value, pristine=None):
     payload = [ld, per, templates]
     expected = [d['revision'] for d in docs]
     _require(all(len(_json(x)) <= 1024 * 1024 for x in payload), '本机界面设置过大，没有更改')
+    geometry = None
+    if include_geometry is True and 'geometry' in value:
+        from .layout_geometry import plan as geometry_plan
+
+        geometry = geometry_plan(store, original, lay['id'], value['geometry'])
     return {
+        'geometry': geometry,
         'expected': expected,
         'payload': payload,
         'id': lay['id'],
@@ -600,5 +618,5 @@ def plan(store, value, pristine=None):
         'notices': list(dict.fromkeys(notices)),
         'pending': pending,
         'templates': template_names,
-        'digest': _hash([expected, payload]),
+        'digest': _hash([expected, payload, geometry]),
     }
