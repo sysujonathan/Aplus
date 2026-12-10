@@ -1,5 +1,6 @@
 """Isolated day-bar fixtures; never read a real account."""
 import csv
+import json
 from datetime import date,timedelta
 from pathlib import Path
 import tempfile
@@ -9,7 +10,7 @@ import pandas as pd
 
 from workbench.market import save_dataset
 from workbench.research_lab import (Assumptions, Formula, PaperAccount, Practice, backtest, daily_snapshot,
-                                    get_document, run_research, save_document, write_report_csv)
+                                    get_document, run_research, save_document, write_report_csv, completed_trades, export_receipt, rerun_receipt)
 from workbench.research_lab_formula import MAX_WORK
 from workbench.store import Store
 
@@ -170,6 +171,41 @@ class Lab(unittest.TestCase):
             self.assertTrue(rows and len(rows[0])==len(rows[1]))
             self.assertEqual(rows[1][1],r['id'])
         self.assertEqual(before,[self.store.rows('SELECT * FROM '+k) for k in ('accounts','positions','plans','observations','closed_trades')])
+
+    def test_original_receipt_replays_old_snapshot_not_newest_and_rejects_tampering(self):
+        result,_=run_research(self.store,'600000',self.source,'2021-01-01','2021-01-08',self.terms,1)
+        path=Path(self.tmp.name)/'receipt.json'
+        export_receipt(path,result)
+        revised=series(16)
+        revised[3]=bar(3)
+        save_dataset(self.store,'600000',pd.DataFrame(revised),'baostock','qfq')
+        again,errors=rerun_receipt(self.store,path)
+        self.assertFalse(errors)
+        self.assertEqual(result,again)
+        d=json.loads(path.read_text(encoding='utf-8'))
+        d['symbols']['sh.600000']['metrics']['close_equity']=666.
+        path.write_text(json.dumps(d))
+        result,errors=rerun_receipt(self.store,path)
+        self.assertFalse(result);self.assertIn('复算',errors['sh.600000'])
+        d['symbols']['sh.600000']['spec']['units']=100
+        path.write_text(json.dumps(d))
+        self.assertIn('摘要',rerun_receipt(self.store,path)[1]['sh.600000'])
+
+    def test_roundtrip_and_prorated_reversal_fees(self):
+        a=PaperAccount('sh.600000',Assumptions(cash=1000,lot=1,cap=100,fee_bps=100,short=True))
+        a.advance(bar(0))
+        a.submit('buy','market',2);a.advance(bar(1))
+        a.submit('sell','market',1);a.advance(bar(2,11,12,9,11))
+        self.assertFalse(completed_trades(a.fills))
+        a.submit('sell','market',3);a.advance(bar(3,12,13,10,12))
+        a.submit('buy','market',2);a.advance(bar(4,11,12,9,11))
+        long,short=completed_trades(a.fills)
+        self.assertEqual(long['closed_units'],2)
+        self.assertAlmostEqual(long['fees'],.2+.11+.12)
+        self.assertAlmostEqual(long['pnl_net'],3-.43)
+        self.assertAlmostEqual(short['pnl_net'],2-.46)
+        self.assertAlmostEqual(long['pnl_net']+short['pnl_net'],a.equity-1000)
+        self.assertEqual((long['side'],short['side']),('long','short'))
 
     def test_warmup_oos_flat_reproducible_and_conflict(self):
         rows,meta=daily_snapshot(self.store,'600000');f=Formula(self.source)

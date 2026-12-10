@@ -110,12 +110,14 @@ def backtest(bars, meta, formula, start, end, terms, units, *, out_of_sample=Non
     if formula.periods:
         from .research_lab_periods import calendar_proof
         specification['calendar_sha256'] = calendar_proof()[3]
+    trades = completed_trades(account.fills)
     return dict(id=_hash(specification), spec=specification, metrics=dict(
         first=curve[0]['date'], last=curve[-1]['date'], bars=len(curve), return_pct=100*(account.equity/terms.cash-1),
         max_drawdown_pct=100*max_dd, sharpe252=mean/stdev*math.sqrt(252) if stdev else None,
         pnl_gross=account.realized, fees=account.fees, close_equity=account.equity, open_position=account.quantity,
-        pending=len(account._active), conflicts=skipped, fills=len(account.fills)),
-        curve=curve, fills=account.fills, orders=account.orders, order_events=account.history)
+        pending=len(account._active), conflicts=skipped, fills=len(account.fills), closed_trades=len(trades),
+        win_rate_pct=100*sum(t['pnl_net']>0 for t in trades)/len(trades) if trades else None),
+        curve=curve, fills=account.fills, trades=trades, orders=account.orders, order_events=account.history)
 
 
 def run_research(store, codes, source, start, end, terms, units, out_of_sample=None):
@@ -137,9 +139,10 @@ def run_research(store, codes, source, start, end, terms, units, out_of_sample=N
 
 def write_report_csv(path, results, section):
     """One consistent table per file, one independent ledger per symbol."""
-    if section not in ('curve','fills','orders','metrics','order_events') or not results:
+    if section not in ('curve','fills','orders','trades','metrics','order_events') or not results:
         raise ValueError('先完成研究并选择报告')
     fixed = {'curve':['date','close','equity','drawdown','position','signal'],
+             'trades':['entry','exit','side','peak_units','closed_units','realized_gross','fees','pnl_net'],
              'fills':['date','id','side','quantity','price','fee','closed','realized','position'],
              'orders':['id','date','side','kind','quantity','remaining','price','state','triggered'],
              'order_events':['date','id','event'], 'metrics':list(next(iter(results.values()))['metrics'])}
@@ -265,3 +268,90 @@ class Practice:
             raise ValueError('没有新确认的日线，不成交')
         self.bars,self.meta,self.first,self.index = bars,meta,i,i+seen
         self._advance_to(len(bars)-1)
+
+
+def completed_trades(fills):
+    """A trade is flat→position→flat/flip. Allocate reversal fees to each leg."""
+    out = []
+    active = None
+    prev = 0
+    for fill in fills:
+        pos, qty = fill['position'], fill['quantity']
+        closed, fee = fill['closed'], fill['fee']
+        if closed:
+            active['closed_units'] += closed
+            active['realized_gross'] += fill['realized']
+            active['fees'] += fee*closed/qty
+            if pos*prev <= 0:
+                active['exit'] = fill['date']
+                active['pnl_net'] = active['realized_gross']-active['fees']
+                out.append(active)
+                active = None
+        if qty > closed:
+            if active is None:
+                active = dict(entry=fill['date'], side='long' if pos>0 else 'short', peak_units=0,
+                              closed_units=0, realized_gross=0., fees=0.)
+            active['fees'] += fee*(qty-closed)/qty
+        if active is not None:
+            active['peak_units'] = max(active['peak_units'], abs(pos))
+        prev = pos
+    return out
+
+
+def export_receipt(path, results):
+    if not results:
+        raise ValueError('没有可导出的已完成研究')
+    payload = {k:{'id':v['id'], 'spec':v['spec'], 'metrics':v['metrics']} for k,v in results.items()}
+    with Path(path).open('w', encoding='utf-8') as f:
+        json.dump({'format':'aplus-local-research-1', 'symbols':payload}, f,
+                  ensure_ascii=False, indent=2, allow_nan=False)
+
+
+def rerun_receipt(store, path):
+    """Resolve only existing local catalog identifiers. Ignore no missing/latest substitute."""
+    with Path(path).open('rb') as f:
+        payload = f.read(512_001)
+    if len(payload) > 512_000:
+        raise ValueError('研究回执过大')
+    try:
+        doc = json.loads(payload)
+        symbols = doc['symbols']
+        if (doc.get('format')!='aplus-local-research-1' or not isinstance(symbols,dict)
+                or not 0 < len(symbols) <= MAX_SYMBOLS):
+            raise ValueError
+    except (KeyError, ValueError, TypeError, RecursionError):
+        raise ValueError('不是支持的本地研究回执') from None
+    results, errors = {}, {}
+    for code, expected in symbols.items():
+        try:
+            spec = expected['spec']
+            if (not re.fullmatch(r'(?:sh|sz|bj)\.[0-9]{6}',code)
+                    or not isinstance(spec,dict) or _hash(spec) != expected['id']
+                    or spec['engine'] != ENGINE or spec['simulation'] != PAPER_VERSION
+                    or (spec['snapshot'].get('code') != code)
+                    or not re.fullmatch(r'[a-f0-9]{64}',spec['snapshot']['id'])):
+                raise ValueError('版本、摘要或标的与回执不符')
+            bars, meta = daily_snapshot(store, code, spec['snapshot']['id'])
+            if meta != spec['snapshot']:
+                raise ValueError('本机没有匹配原回执的快照，不使用最新快照替代')
+            r = backtest(bars, meta, Formula(spec['expression']), spec['start'], spec['end'],
+                         Assumptions(**spec['terms']), spec['units'], out_of_sample=spec.get('out_of_sample'))
+            if r['id'] != expected['id'] or not _same_metrics(r['metrics'],expected['metrics']):
+                raise ValueError('复算的口径或指标与回执不一致，不标记为复现')
+            results[code] = r
+        except (KeyError, TypeError, ValueError, OSError, AttributeError, RecursionError, OverflowError) as exc:
+            errors[code] = str(exc) or '回执内容无效'
+    return results, errors
+
+
+def _same_metrics(values, expected):
+    if not isinstance(expected,dict) or expected.keys() != values.keys():
+        return False
+    for k,v in values.items():
+        w = expected[k]
+        if type(v) is float and type(w) in (int,float):
+            if not math.isfinite(w) or not math.isclose(v,w,rel_tol=1e-12,abs_tol=1e-12):
+                return False
+        elif type(v) is not type(w) or v!=w:
+            return False
+    return True

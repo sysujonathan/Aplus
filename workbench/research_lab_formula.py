@@ -70,12 +70,16 @@ class Formula:
                     raise ValueError('名称重复、保留或不合法')
                 expr = ast.parse(rhs, mode='eval').body
                 if kind == 'param':
+                    multiplier = 1
+                    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op,(ast.UAdd,ast.USub)):
+                        multiplier = -1 if isinstance(expr.op,ast.USub) else 1
+                        expr = expr.operand
                     if not isinstance(expr, ast.Constant) or type(expr.value) not in (int, float) or _finite(expr.value) is None:
                         raise ValueError('参数必须是有限数值常量')
-                    self.params[name] = expr.value
+                    self.params[name] = multiplier*expr.value
                 elif kind == 'band':
                     columns = [name+'_low', name+'_high']
-                    if any(col in names for col in columns) or not isinstance(expr, ast.Tuple) or len(expr.elts)!=2:
+                    if any(col in names or any(v[1]==col for v in self.visuals) for col in columns) or not isinstance(expr, ast.Tuple) or len(expr.elts)!=2:
                         raise ValueError('区间写法：band 名称 = 下界, 上界（名称不能冲突）')
                     for column,node in zip(columns,expr.elts):
                         self._validate(node, names, 0)

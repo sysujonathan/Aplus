@@ -49,6 +49,14 @@ def test_desktop_afterhours_to_research_to_replay_and_reopen(tmp_path):
         with patch('gui.research_lab.filedialog.asksaveasfilename',return_value=str(tmp_path/'r.csv')):
             lab.export()
         assert 'snapshot_sha256' in (tmp_path/'r.csv').read_text(encoding='utf-8-sig')
+        with patch('gui.research_lab.filedialog.asksaveasfilename',return_value=str(tmp_path/'original.json')):
+            lab.export_receipt()
+        with patch('gui.research_lab.filedialog.askopenfilename',return_value=str(tmp_path/'original.json')):
+            lab.rerun_button.invoke()
+        deadline=time.monotonic()+8
+        while lab.running and time.monotonic()<deadline:
+            root.update();time.sleep(.015)
+        assert lab.results['sh.600000']['id']==result['id']
         # Blank/cancel must not create a second output and must preserve prior report.
         with patch('gui.research_lab.filedialog.asksaveasfilename',return_value=''):
             lab.export()

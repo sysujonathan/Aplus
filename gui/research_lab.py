@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from datetime import date, timedelta
 import json
 import sqlite3
@@ -11,12 +12,12 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from workbench.research_lab import (Assumptions, Formula, Practice, daily_snapshot, get_document,
-                                    run_research, save_document, write_report_csv)
+                                    rerun_receipt, run_research, save_document, write_report_csv, export_receipt)
 from workbench.research_lab_formula import DEFAULT
 from workbench.market import completed_date, parse_codes
 from .theme import CHART_BG
 
-SECTIONS = {'逐柱指标／权益':'curve','成交清单':'fills','委托列表':'orders','订单轨迹':'order_events','汇总指标':'metrics'}
+SECTIONS = {'逐柱指标／权益':'curve','成交明细':'fills','完整交易':'trades','跨标的比较':'compare','委托列表':'orders','订单轨迹':'order_events','汇总指标':'metrics'}
 
 
 def open_lab(parent, store):
@@ -107,6 +108,7 @@ class ResearchLab(tk.Toplevel):
         self.run_button=self._button(row,'运行研究',self.run)
         self._button(row,'导出 CSV',self.export)
         self._button(row,'导出参数回执',self.export_receipt)
+        self.rerun_button=self._button(row,'按原回执复算',self.rerun)
         self.scripts_doc = get_document(self.store,'scripts')
         self._refresh_scripts()
         select = ttk.Frame(tab);select.pack(fill='x',pady=3)
@@ -163,7 +165,15 @@ class ResearchLab(tk.Toplevel):
             return
         text=self._formula().source
         s=lambda k:self.vars[k].get().strip()
-        args=(self.store,s('codes'),text,s('start'),s('end'),self._terms(),int(s('units')),s('oos') or None)
+        args=(self.store,s('codes'),text,s('start'),s('end'),replace(self._terms(),short=False,margin=1.),int(s('units')),s('oos') or None)
+        self._start(lambda: run_research(*args))
+
+    def rerun(self):
+        if self.running:return
+        path=filedialog.askopenfilename(parent=self,filetypes=[('研究回执 JSON','*.json')])
+        if path:self._start(lambda: rerun_receipt(self.store,path))
+
+    def _start(self,operation):
         self.results = {}
         self.symbol_box['values']=(); self.symbol.set('');self.readout.set('')
         self.chart.delete('all');self._show(self.report,'')
@@ -172,7 +182,7 @@ class ResearchLab(tk.Toplevel):
         queue=Queue()
         def work():
             try:
-                queue.put((True,run_research(*args)))
+                queue.put((True,operation()))
             except Exception as exc:
                 queue.put((False,str(exc)))
         Thread(target=work,daemon=True).start()
@@ -206,7 +216,10 @@ class ResearchLab(tk.Toplevel):
         r=self.results.get(self.symbol.get())
         if not r:return
         op=SECTIONS[self.section.get()]
-        arr=[r['metrics']] if op=='metrics' else r[op]
+        if op=='compare':
+            arr=[dict(symbol=k,**v['metrics']) for k,v in self.results.items()]
+        else:
+            arr=[r['metrics']] if op=='metrics' else r[op]
         m=r['metrics']; sp=r['spec']; meta=sp['snapshot']
         summary=(f"{meta['code']} · {meta['source']} · {meta['adjustment']} · 快照 {meta['sha256'][:12]} · "
                  f"预热 {sp['warmup']} · 收益 {m['return_pct']:.2f}% · 最大回撤 {m['max_drawdown_pct']:.2f}%\n")
@@ -281,15 +294,13 @@ class ResearchLab(tk.Toplevel):
         if not self.results:raise ValueError('先运行研究')
         path=filedialog.asksaveasfilename(parent=self,defaultextension='.csv',filetypes=[('CSV','*.csv')])
         if path:
-            write_report_csv(path,self.results,SECTIONS[self.section.get()]);self.status.set('已导出本次研究完整区间的数据。')
+            write_report_csv(path,self.results,('metrics' if SECTIONS[self.section.get()]=='compare' else SECTIONS[self.section.get()]));self.status.set('已导出本次研究完整区间的数据。')
 
     def export_receipt(self):
         if not self.results:raise ValueError('先运行研究')
         path=filedialog.asksaveasfilename(parent=self,defaultextension='.json',filetypes=[('JSON','*.json')])
         if path:
-            with open(path,'w',encoding='utf-8') as f:
-                json.dump({k:{'id':v['id'],'spec':v['spec'],'metrics':v['metrics']} for k,v in self.results.items()},
-                          f,ensure_ascii=False,indent=2,allow_nan=False)
+            export_receipt(path,self.results)
             self.status.set('已导出公式、成本与快照标识，可用于复核。')
 
     def _practice_tab(self,tab):
