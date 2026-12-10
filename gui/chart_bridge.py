@@ -366,6 +366,10 @@ def workspace_boot(store, context):
         if external_series:
             live.update(adjustment=adjustment, stale=True)
     from workbench.holding_quotes import china_now
+    from workbench.minute_chart_calendar import calendar_evidence
+    code = str(context['code'])
+    minute_calendar = (deepcopy(calendar_evidence()) if not external_series and code.startswith(('sh.', 'sz.'))
+                       and context_kind in ('candidate','watch','holding','closed') else None)
     bar_clock = (_bar_close_calendar(store.root, china_now().date())
                  if not external_series and context_kind in ('candidate', 'watch', 'holding') else None)
     try:
@@ -388,6 +392,7 @@ def workspace_boot(store, context):
         "minuteHistory": minute_history,
         "seriesCloseDates": close_dates,
         "barClock": bar_clock,
+        "minuteCalendar": minute_calendar,
         "axisDates": {} if external_series else {unit: _coordinate_dates(data, unit) for unit, data in series.items()},
         "externalMarket": bool(external_series),
         "contextKind": context_kind, "contextTitle": title,

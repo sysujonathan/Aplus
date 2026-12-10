@@ -42,6 +42,11 @@ AFTERNOON_OPEN, AFTERNOON_CLOSE = 13 * 60, 15 * 60
 AUCTION = MORNING_OPEN      # 09:30 opening call auction prints as its own 1-minute bar
 
 
+def _china_time(moment):
+    # Legacy naive callers provide an exchange-local clock, never the host zone.
+    return moment.replace(tzinfo=CHINA) if moment.tzinfo is None else moment.astimezone(CHINA)
+
+
 def session_closes(minutes=5):
     """Every valid bar-closing minute of one A-share session."""
     minutes = int(minutes)
@@ -82,6 +87,7 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def parse_minute_bars(text, code, moment, *, period='m5', count=DEFAULT_BARS):
     """Validate every row; Tencent labels each bar with its closing time."""
     code = code_of(code)
+    moment = _china_time(moment)
     minutes = PERIODS.get(str(period))
     if minutes is None:
         raise MinuteSourceError(f'不支持的分钟周期：{period}')
@@ -194,11 +200,7 @@ def minute_rows(frame):
 
 # ---- composition ---------------------------------------------------------
 
-def _has_auction(value, day):
-    return bool(((value['_day'] == day) & (value['_slot'] == AUCTION)).any())
-
-
-def aggregate_minute_bars(frame, minutes, *, source_minutes=1):
+def aggregate_minute_bars(frame, minutes, *, source_minutes=1, asof=None, allow_open_tail=True):
     """Collapse closing-labelled minute rows into a coarser unit.
 
     A window truncated by the provider's row ceiling is dropped, because its
@@ -211,22 +213,31 @@ def aggregate_minute_bars(frame, minutes, *, source_minutes=1):
         raise ValueError('分钟聚合仅支持 5、15、30、60 分钟')
     value = pd.DataFrame(frame, copy=True)
     stamp = pd.to_datetime(value['date'])
-    value['_slot'] = [bar_close_of(int(t.hour) * 60 + int(t.minute), minutes) for t in stamp]
+    value['_raw_minute'] = stamp.dt.hour*60+stamp.dt.minute
+    value['_slot'] = [bar_close_of(raw, minutes) for raw in value['_raw_minute']]
     value['_day'] = stamp.dt.strftime('%Y-%m-%d')
     groups = list(value.groupby(['_day', '_slot'], sort=True))
     if not groups:
         raise ValueError('分钟行情为空')
     (newest_day, newest_slot) = groups[-1][0]
-    rows = []
+    rows, partial = [], set()
+    asof = _china_time(asof).strftime('%Y-%m-%d %H:%M') if asof is not None else None
     for (day, slot), group in groups:
         # m1 can omit the 13:00 print included by native m5: keep native OHLC.
         if source_minutes == 1 and slot == AFTERNOON_OPEN + minutes:
             continue
-        # 09:35 carries the opening call auction on top of five minutes.
-        auction = source_minutes == 1 and slot == MORNING_OPEN + minutes and _has_auction(value, day)
+        # Tencent's optional *raw* 09:30 print belongs to the first m5 bucket.
+        # Its absence does not mean zero auction volume. Keep the native bar
+        # (or no bar), rather than replacing it with a falsely complete open.
+        auction = source_minutes == 1 and slot == MORNING_OPEN + minutes
+        if auction and int(group['_raw_minute'].iloc[0]) != AUCTION:
+            continue
         expected = minutes // source_minutes + int(auction)
-        if len(group) < expected and (day, slot) != (newest_day, newest_slot):
-            continue          # truncated head or a hole: never repaired
+        label = f'{day} {slot // 60:02d}:{slot % 60:02d}'
+        incomplete = len(group) != expected
+        if incomplete and (len(group) > expected or not allow_open_tail or
+                           (day, slot) != (newest_day, newest_slot) or (asof and label <= asof)):
+            continue          # a closed or historical window must be complete
         first = pd.Timestamp(group.date.iloc[0])
         required_start = AUCTION if auction else slot - minutes + source_minutes
         stamps = pd.to_datetime(group.date)
@@ -237,16 +248,36 @@ def aggregate_minute_bars(frame, minutes, *, source_minutes=1):
         # last: a window that is still forming must be dated where it will end,
         # or it stops replacing the skeleton bar it belongs to and shows up as a
         # second candle with a timestamp off the five-minute grid.
-        rows.append(dict(date=f'{day} {slot // 60:02d}:{slot % 60:02d}',
+        if incomplete:
+            partial.add(label)
+        rows.append(dict(date=label,
                          open=float(group.open.iloc[0]),
                          high=float(group.high.max()), low=float(group.low.min()),
                          close=float(group.close.iloc[-1]), volume=float(group.volume.sum())))
-    if not rows:
+    if not rows and allow_open_tail:
         raise ValueError(f'没有完整的 {minutes} 分钟窗口；不会用缺失分钟线拼接')
-    return pd.DataFrame(rows)
+    out = pd.DataFrame(rows, columns=['date','open','high','low','close','volume'])
+    out.attrs['partial_closes'] = tuple(sorted(partial))
+    return out
 
 
-def merge_live_tail(skeleton, minutes_frame, *, minutes=5):
+def _overlay_derived(native, derived):
+    if native is None or native.empty:
+        return derived
+    stamped = pd.to_datetime(native['date'])
+    latest = stamped.max()
+    partial = {pd.Timestamp(t) for t in derived.attrs.get('partial_closes', ())}
+    # A later observed native candle proves older windows closed, even on an
+    # offline read lacking a wall clock. Never overwrite with a truncated tail.
+    if partial:
+        derived = derived.loc[~pd.to_datetime(derived['date']).isin([t for t in partial if t < latest])]
+    if derived.empty:
+        return native
+    keep = native.loc[~stamped.isin(pd.to_datetime(derived['date']))]
+    return pd.concat([keep,derived],ignore_index=True).sort_values('date').reset_index(drop=True)
+
+
+def merge_live_tail(skeleton, minutes_frame, *, minutes=5, asof=None):
     """Overlay bars built from verified one-minute rows onto the skeleton.
 
     The provider caps every request at 640 rows, so one-minute data reaches
@@ -257,18 +288,12 @@ def merge_live_tail(skeleton, minutes_frame, *, minutes=5):
     if minutes_frame is None or skeleton is None or len(minutes_frame) < 2:
         return skeleton
     try:
-        derived = aggregate_minute_bars(minutes_frame, minutes)
+        derived = aggregate_minute_bars(minutes_frame, minutes, asof=asof)
     except ValueError:
         return skeleton
     if derived is None or derived.empty:
         return skeleton
-    # Compare as timestamps, not strings: a skeleton row written as "...14:30:00"
-    # and a derived row written as "...14:30" are the same bar, and a missed
-    # match would show up as two candles for one close.
-    stamped = pd.to_datetime(skeleton['date'])
-    keep = skeleton[~stamped.isin(pd.to_datetime(derived['date']))]
-    merged = pd.concat([keep, derived], ignore_index=True)
-    return merged.sort_values('date').reset_index(drop=True)
+    return _overlay_derived(skeleton, derived)
 
 
 def halfday_from_hourly(history, *, per_half=2):
@@ -302,7 +327,7 @@ def halfday_from_hourly(history, *, per_half=2):
     return pd.DataFrame(rows)
 
 
-def coarse_series(history, live, minutes):
+def coarse_series(history, live, minutes, *, asof=None):
     """Replace the newest bar of a coarse unit with one built from live minutes.
 
     ``history`` is the provider's own 60-minute series (about eight months) and
@@ -318,19 +343,17 @@ def coarse_series(history, live, minutes):
     if live is None or len(live) < 2:
         return history
     try:
-        derived = aggregate_minutes(live, int(minutes), allow_open_tail=True,
-                                    closing_labelled=True)
+        if int(minutes)==60:
+            derived = aggregate_minute_bars(live,60,source_minutes=5,asof=asof)
+        else:
+            derived = aggregate_minutes(live,int(minutes),allow_open_tail=True,closing_labelled=True)
     except ValueError:
         return history
     if derived is None or derived.empty:
         return history
     if history is None or history.empty:
         return derived
-    # Timestamps, not strings, so "...11:30:00" and "...11:30" are one bar.
-    stamped = pd.to_datetime(history['date'])
-    keep = history[~stamped.isin(pd.to_datetime(derived['date']))]
-    merged = pd.concat([keep, derived], ignore_index=True)
-    return merged.sort_values('date').reset_index(drop=True)
+    return _overlay_derived(history,derived)
 
 
 def cached_tencent_period(store, code, unit, *, before=None):
@@ -342,15 +365,16 @@ def cached_tencent_period(store, code, unit, *, before=None):
         raw = [item for item in raw if item['date'] < before]
     if not raw or unit in ('m1', 'm5'):
         return raw
-    # Pass only complete intraday groups into an alert or paged history.
-    from .chart_workspace import aggregate_minutes
-    frame = aggregate_minutes(pd.DataFrame(raw), PERIODS[unit], closing_labelled=True)
-    return minute_rows(frame) if frame is not None and len(frame) else []
+    # Same verified source grid as the chart; history and alerts never accept
+    # forming tails. A missing window is omitted, but later complete rows page.
+    frame = aggregate_minute_bars(pd.DataFrame(raw), PERIODS[unit], source_minutes=5,allow_open_tail=False)
+    return [row for row in minute_rows(frame) if not before or row['date'] < before] if len(frame) else []
 
 
 def chart_minute_series(frame, hourly=None):
     """Offer the available display periods from the existing live transport."""
     series = {'m5': minute_rows(frame)}
+    asof = frame.attrs.get('transport_asof')
     if frame.attrs.get('m1'):
         series['m1'] = frame.attrs['m1']
     frame = pd.DataFrame(frame, copy=False)
@@ -358,8 +382,8 @@ def chart_minute_series(frame, hourly=None):
         hourly = pd.DataFrame(hourly, copy=False)
     for minutes in (15, 30, 60):
         try:
-            bars = (coarse_series(hourly, frame, minutes) if minutes == 60
-                    else aggregate_minute_bars(frame, minutes, source_minutes=5))
+            bars = (coarse_series(hourly, frame, minutes, asof=asof) if minutes == 60
+                    else aggregate_minute_bars(frame, minutes, source_minutes=5, asof=asof))
             if bars is not None and len(bars) >= 2:
                 series[f'm{minutes}'] = minute_rows(bars)
         except ValueError:
@@ -513,15 +537,17 @@ class IntradaySource:
             tail = self.fetch(code, moment, period='m1', count=MAX_BARS)
         except Exception:
             if skeleton is not None and len(skeleton) >= 2:
-                return skeleton
+                held=skeleton.copy(deep=False)
+                held.attrs['transport_asof']=moment
+                return held
             raise
         self._cache_closes(code, 'm1', tail, moment)
-        merged = merge_live_tail(skeleton, tail)
+        merged = merge_live_tail(skeleton, tail, asof=moment)
         if merged is None and tail is not None:
             # The skeleton is blocked but the tail is not: a short five-minute
             # series built from one-minute rows still beats an empty chart.
             try:
-                merged = aggregate_minute_bars(tail, 5)
+                merged = aggregate_minute_bars(tail, 5, asof=moment)
             except ValueError:
                 merged = None
         if merged is None or len(merged) < 2:
@@ -531,11 +557,12 @@ class IntradaySource:
         expected = expected_minute_close(moment)
         if expected and str(merged.date.iloc[-1]) < expected and self._skeleton_attempted_at.get(code) != moment:
             skeleton = self.skeleton(code, moment, force=True)
-            refreshed = merge_live_tail(skeleton, tail)
+            refreshed = merge_live_tail(skeleton, tail, asof=moment)
             if refreshed is not None and len(refreshed) >= 2:
                 merged = refreshed
         quotes = [f.attrs.get('quote') for f in (skeleton, tail) if f is not None and f.attrs.get('quote')]
         merged = merged.copy(deep=False)
+        merged.attrs['transport_asof']=moment
         if quotes:
             merged.attrs['quote'] = max(quotes, key=lambda q:q['quote_time'])
         # The same provider response feeds the 1-minute view, without another
@@ -553,6 +580,7 @@ class IntradaySource:
 
 def expected_minute_close(moment):
     from .exchange_calendar import is_trading_day
+    moment = _china_time(moment)
     trading = is_trading_day(moment.date())
     if trading is None:
         return None
@@ -570,6 +598,7 @@ def expected_minute_close(moment):
 
 def minute_refresh_phase(moment, calendar=None):
     from .exchange_calendar import is_trading_day
+    moment = _china_time(moment)
     clock = moment.hour*60+moment.minute+moment.second/60
     phase = ('pre' if clock<MORNING_OPEN else 'am' if clock<=MORNING_CLOSE else
              'noon' if clock<AFTERNOON_OPEN else 'pm' if clock<=AFTERNOON_CLOSE else 'after')

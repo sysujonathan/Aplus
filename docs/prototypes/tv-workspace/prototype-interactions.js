@@ -342,6 +342,7 @@ function prependChartHistory(unit, rows, closeDates) {
   const dates = /^m\d+$/.test(unit) ? null :
     [...new Set([...(chartBoot.axisDates[unit] || []), ...rows.map(row => row.date)])].sort();
   repaintCurrentSeries({ prepend: true, axisDates: dates });
+  if (/^m\d+$/.test(unit) && typeof refreshSeriesTitle==='function') refreshSeriesTitle(unit);
 }
 
 async function loadOlderHistoryNearEdge(targetDate = null) {
@@ -3509,9 +3510,33 @@ function refreshSeriesTitle(unit = activeTimeframeUnit) {
   const quoteTime = (minute || chartBoot.externalMarket) && chartBoot.live?.quote?.quote_time ?
     ` · 报价 ${chartBoot.live.quote.quote_time}` : '';
   const title = document.querySelector('.instrument-title b');
+  const blind=minute && ((typeof replayActive!=='undefined' && replayActive) ||
+    (typeof linkedReplayCutoff!=='undefined' && Boolean(linkedReplayCutoff)));
+  if(blind){
+    // Never report the ultimate live range/quote (or its number of missing bars) in blind replay.
+    title.textContent=`${chartBoot.name} · ${periodLabel(unit)} · ${source} / ${adjustment} · 回放中，隐藏实时覆盖`;
+    title.title=title.textContent;return;
+  }
+  const coverage=minute && !chartBoot.externalMarket && /^腾讯/.test(source) &&
+    window.AplusMinuteCoverage?.summarize(rows,unit,chartBoot.minuteCalendar);
   title.textContent =
-    `${chartBoot.name} · ${periodLabel(unit)} · ${source} / ${adjustment} · ${label} ${asof || '未知'}${quoteTime}${lag}${blocked}`;
-  title.title = title.textContent;
+    `${chartBoot.name} · ${periodLabel(unit)} · ${source} / ${adjustment} · ${label} ${asof || '未知'}${quoteTime}${lag}${blocked}`
+    +(coverage?' · '+coverage.label:'');
+  title.title = title.textContent+(coverage?'\n'+coverage.detail:'');
+}
+
+// Replay entry/exit and linked-pending states can change without a timeframe switch.
+if (chartBoot.production && typeof MutationObserver!=='undefined') {
+  let previousBlind=false;
+  const observeTitle=new MutationObserver(()=>{
+    const blind=Boolean(replayActive||linkedReplayCutoff);
+    if (blind===previousBlind) return;
+    previousBlind=blind;
+    if (/^m\d+$/.test(activeTimeframeUnit)) refreshSeriesTitle();
+  });
+  const replayBadge=document.querySelector('#replayModeBadge');
+  if (replayBadge) observeTitle.observe(replayBadge,{attributes:true,attributeFilter:['class']});
+  observeTitle.observe(document.body,{attributes:true,attributeFilter:['class']});
 }
 
 function applyDailyReference(quote) {
