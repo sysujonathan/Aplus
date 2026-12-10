@@ -176,7 +176,7 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
     for name in ("prototype.css", "historical-bars-v2.js", "prototype.js",
                  "chart-session-profile.js", "session-profile-view.js",
                  "chart-coordinates.js", "chart-indicators.js", "chart-position.js", "chart-range.js", "chart-volume-profile.js",
-                 "drawing-settings.js", "drawing-quickbar.js", "chart-price-movement.js", "price-movement-view.js",
+                 "chart-annotation-export.js", "drawing-settings.js", "drawing-quickbar.js", "chart-price-movement.js", "price-movement-view.js",
                  "prototype-interactions.js", "production-controls.js", "chart-palette.js", "workspace-controls.js"):
         shutil.copyfile(ASSETS / name, target / name)
     for name in ("chart-technical-studies.js", "technical-study-panes.js"):
@@ -274,7 +274,21 @@ def run_session(session_path):
             return save_chart_csv(data, lambda name: window.create_file_dialog(
                 webview.FileDialog.SAVE, save_filename=name, file_types=('CSV 数据 (*.csv)',)))
 
-        window.expose(save_snapshot, local_snapshot, save_chart_data)
+        def save_chart_annotations(data, session_token=None):
+            from .chart_annotation_export import save_chart_annotations as save_annotations
+
+            def choose(name):
+                if embedded:
+                    bridge._check_token(session_token)
+                path = window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
+                                                 file_types=('标注 CSV (*.csv)',))
+                if embedded and path:
+                    bridge._check_token(session_token)
+                return path
+
+            return save_annotations(data, choose)
+
+        window.expose(save_snapshot, local_snapshot, save_chart_data, save_chart_annotations)
         if embedded:
             def cancelled():
                 request_token = close_guard.request_token
