@@ -121,16 +121,30 @@ def _event_period(alert, event):
     return PERIODS.get(timeframe, timeframe)
 
 
+def open_watchlist_alert(parent, store, *, list_id=None):
+    """One local rule editor for the global manager and named-list menu."""
+    try:
+        WatchlistAlertDialog(parent, store, list_id=list_id)
+    except (OSError, DatabaseError, ValueError, TypeError) as error:
+        messagebox.showerror('无法打开自选表', str(error), parent=parent)
+
+
 class WatchlistAlertDialog(simpledialog.Dialog):
-    def __init__(self, parent, store):
+    def __init__(self, parent, store, *, list_id=None):
         self.store = store
+        self.list_id = list_id
         self.lists = list_names(store)
+        if list_id is not None:
+            if list_id not in self.lists:
+                raise ValueError('当前自选表已删除，请刷新后重试')
+            self.lists = {list_id: self.lists[list_id]}
         self.fields = {}
         super().__init__(parent, '新建自选表批量提醒')
 
     def body(self, parent):
-        saved = self.store.load_ui_preferences('watch_views')['data']
-        active = saved.get('active', 'all')
+        active = self.list_id
+        if active is None:
+            active = self.store.load_ui_preferences('watch_views')['data'].get('active', 'all')
         source = market_source(self.store)
         source_labels = {key: SOURCES[key] for key in UPDATE_SOURCES}
         frequencies = {'bar_close': '每根收盘', 'once': '每只仅触发一次'}
@@ -362,10 +376,7 @@ class ChartAlertManager(tk.Toplevel):
         self.refresh()
 
     def _new_watchlist_alert(self):
-        try:
-            WatchlistAlertDialog(self, self.store)
-        except (OSError, DatabaseError, ValueError, TypeError) as error:
-            messagebox.showerror('无法打开自选表', str(error), parent=self)
+        open_watchlist_alert(self, self.store)
         self.refresh()
 
     def _export(self):

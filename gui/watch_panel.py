@@ -449,6 +449,8 @@ class WatchPanel(ttk.Frame):
                          command=lambda: self._view_action(self.views.toggle_favorite),
                          state=tk.NORMAL if self.store is not None and active != 'all' else tk.DISABLED)
         menu.add_command(label='管理自选表…', command=self._manage_lists)
+        menu.add_command(label='为当前自选表添加提醒…', command=lambda: self._open_list_alert(active),
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
         menu.add_command(label='新建分组…', command=self._create_section,
                          state=tk.NORMAL if self.store is not None else tk.DISABLED)
         menu.add_separator()
@@ -458,6 +460,10 @@ class WatchPanel(ttk.Frame):
                          state=tk.NORMAL if self.store is not None else tk.DISABLED)
         self.list_button.configure(menu=menu)
         self.list_name.set(dict(values).get(self.views.data['active'], '全部关注'))
+
+    def _open_list_alert(self, identity):
+        from .chart_alert_manager import open_watchlist_alert
+        open_watchlist_alert(self, self.store, list_id=identity)
 
     def _choose_list(self, identity):
         self.views.data['active'] = identity
