@@ -211,6 +211,22 @@ def aggregate_minute_bars(frame, minutes, *, source_minutes=1, asof=None, allow_
     minutes = int(minutes)
     if minutes not in PERIODS.values() or minutes == 1:
         raise ValueError('分钟聚合仅支持 5、15、30、60 分钟')
+    return _verified_minute_windows(frame, minutes, source_minutes=source_minutes,
+                                    asof=asof, allow_open_tail=allow_open_tail)
+
+
+# Display capability only. Never add these to provider PERIODS, layout, or alert periods.
+CUSTOM_MINUTE_WINDOWS = (2, 3, 4, 6, 8, 10, 12, 20, 24, 40, 120)
+
+
+def confirmed_custom_minutes(frame, minutes):
+    if type(minutes) is not int or minutes not in CUSTOM_MINUTE_WINDOWS:
+        raise ValueError('请选择受支持的整数分钟周期')
+    return _verified_minute_windows(frame, minutes, source_minutes=1, asof=None,
+                                    allow_open_tail=False)
+
+
+def _verified_minute_windows(frame, minutes, *, source_minutes, asof, allow_open_tail):
     value = pd.DataFrame(frame, copy=True)
     stamp = pd.to_datetime(value['date'])
     value['_raw_minute'] = stamp.dt.hour*60+stamp.dt.minute

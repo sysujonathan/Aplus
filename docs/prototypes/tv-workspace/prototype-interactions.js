@@ -3830,6 +3830,7 @@ function setPeriodPicker(open) {
     row.append(choice, star);
     periodPicker.append(row);
   }
+  window.AplusCustomMinuteView?.addChoice(periodPicker, () => setPeriodPicker(false));
   refreshPeriodChoices();
   const rect = periodPickerButton.getBoundingClientRect();
   periodPicker.style.left = `${Math.max(0, Math.min(rect.left, innerWidth - periodPicker.offsetWidth - 4))}px`;
