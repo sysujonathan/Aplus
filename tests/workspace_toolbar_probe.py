@@ -455,6 +455,7 @@ def child(session):
                           }
                         })()""")
                         assert result is True,result
+                        assert window.evaluate_js((ROOT/'tests/footprint_stack_workspace.js').read_text(encoding='utf-8')) is True
                     elif operation=='normalize-shared-comparison':
                         assert window.evaluate_js("""(() => {
                           const check=(value,message)=>{if(!value)throw Error(message);};

@@ -14,8 +14,14 @@
     return Math.min(lastClosed,replayEnd);
   }
 
-  function sources(series,history) {
-    return [1,5].map(size => ({size, index:indexProfileMinutes(history?.['m'+size] || series?.['m'+size])}));
+  function sources(series,history,cutoff=Infinity) {
+    return [1,5].map(size => {
+      const data=history?.['m'+size] || series?.['m'+size];
+      // A duplicate in a not-yet-exposed minute must not invalidate an earlier replay sample.
+      // Keep malformed dates: the existing validation must still reject ambiguous source data.
+      const exposed=Number.isFinite(cutoff) ? data?.filter(row=>!(minuteStamp(row.date)>cutoff)) : data;
+      return {size,index:indexProfileMinutes(exposed)};
+    });
   }
 
   function bestFiner(rows, size, candidates, auctionTime) {
@@ -104,6 +110,37 @@
       poc:(levels[peak].low+levels[peak].high)/2,val:levels[first].low,vah:levels[last].high};
   }
 
+  function stackSize(value) {
+    return Number.isInteger(value) && value >= 2 && value <= 96 ? value : 3;
+  }
+
+  // Only price rows of THIS footprint participate. Opposite directions are independent.
+  function stackedImbalances(levels,minimum) {
+    const stacks=[], size=stackSize(minimum);
+    for (const side of ['up','down']) {
+      let first=-1;
+      const flush=end=>{
+        if (first>=0 && end-first>=size) {
+          stacks.push({side,first,last:end-1,low:levels[first].low,high:levels[end-1].high});
+        }
+        first=-1;
+      };
+      for (let i=0;i<levels.length;i++) {
+        const level=levels[i];
+        if (!level || !Number.isFinite(level.low) || !Number.isFinite(level.high) ||
+            !(level.low>0 && level.high>level.low) ||
+            !Number.isFinite(level.up) || !Number.isFinite(level.down) || level.up<0 || level.down<0 ||
+            !Number.isFinite(level.total) || !(level.total>0) || level[side+'Imbalance']!==true) {
+          flush(i);continue;
+        }
+        if (first>=0 && levels[i-1].high!==level.low) flush(i);
+        if (first<0) first=i;
+      }
+      flush(levels.length);
+    }
+    return stacks;
+  }
+
   function footprint(rows,bins,area,threshold) {
     let previous, direction='up';
     const directions = new Map(rows.map(row => {
@@ -124,5 +161,5 @@
     return profile;
   }
 
-  globalThis.AplusSessionProfile = {cutoffMinute,sources,bestFiner,sessionIndex,sessionGroups,tpo,footprint,letters};
+  globalThis.AplusSessionProfile = {cutoffMinute,sources,bestFiner,sessionIndex,sessionGroups,tpo,footprint,stackSize,stackedImbalances,letters};
 })();

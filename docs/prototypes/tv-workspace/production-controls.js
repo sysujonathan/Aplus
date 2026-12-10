@@ -957,6 +957,7 @@ function openSessionProfileSettings() {
     ['block','TPO 区块分钟','30',{'5':'5 分钟','15':'15 分钟','30':'30 分钟','60':'60 分钟'}],
     ['bins','价格分层行数',24,[8,96]], ['area','价值区（%）',70,[1,100]],
     ['imbalance','足迹对角失衡阈值（%）',300,[100,1000]],
+    ['stacked','标记本柱同侧连续失衡',false], ['stack_levels','连续失衡最少档数',3,[2,96]],
   ];
   for (const [key,title,fallback,choices] of fields) {
     const label=document.createElement('label');
@@ -965,7 +966,8 @@ function openSessionProfileSettings() {
     const select=choices && !Array.isArray(choices);
     const control=document.createElement(select ? 'select' : 'input');
     control.name=key;
-    const value=options[key] ?? fallback;
+    const value=key==='stack_levels' ? AplusSessionProfile.stackSize(options[key])
+      : key==='stacked' ? options[key]===true : options[key] ?? fallback;
     if (select) {
       for (const [code,name] of Object.entries(choices)) control.add(new Option(name,code));
       control.value=Object.hasOwn(choices,value) ? value : fallback;
@@ -983,7 +985,7 @@ function openSessionProfileSettings() {
     controls.set(key,control);
   }
   const note=document.createElement('p');
-  note.textContent='A 股腾讯分钟行情。足迹按已核对的低周期涨跌方向估算，放大可读分层数值。';
+  note.textContent='A 股腾讯分钟行情。足迹按已核对的低周期涨跌方向估算，不是逐笔买卖量。连续失衡色带仅标记本柱，左跌右涨，不向右延伸。';
   const apply=document.createElement('button');
   apply.type='submit';
   apply.textContent='应用';
