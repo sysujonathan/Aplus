@@ -577,6 +577,32 @@ class ChartBridge:
                         "alerts": _native(document["alerts"])}
             raise ValueError("提醒状态持续更新，请稍后重试保存；本窗口修改仍保留")
 
+    def read_public_footprint(self, reload, unit, cutoff=None, ticks=1, ratio=300, stacks=0, session_token=None):
+        from time import monotonic
+        from workbench.public_trade_footprint import CODE, SOURCE, load_window, project
+        if not self.boot.get('externalMarket') or self.boot.get('symbol') != CODE or self.boot.get('source') != 'Binance':
+            raise ValueError('仅 Binance BTC/USDT 现货图支持此公共逐笔来源')
+        if type(reload) is not bool or (reload and cutoff is not None):
+            raise ValueError('盲回放不能读取新的实时逐笔；只能裁切已读窗口')
+        if reload:
+            with self._write_lock:
+                if getattr(self, '_public_busy', False) or monotonic() < getattr(self, '_public_next', 0):
+                    raise ValueError('正在读取或请求间隔不足；请在 15 秒后重试')
+                self._public_next = monotonic() + 15
+                self._public_busy = True
+            try:
+                window = load_window()
+                with self._write_lock:
+                    self._public_window = window
+            finally:
+                with self._write_lock:
+                    self._public_busy = False
+        with self._write_lock:
+            window = getattr(self, '_public_window', None)
+        if window is None:
+            return {'state': 'unread', 'source': SOURCE, 'symbol': CODE, 'count': 0, 'bars': [], 'levels': []}
+        return project(window, unit, cutoff, ticks, ratio, stacks)
+
     def read_older_minutes(self, unit, before, session_token=None):
         from workbench.live_minutes import cached_tencent_period
         from .chart_embed import HISTORY_PAGE

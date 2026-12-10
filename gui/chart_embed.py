@@ -207,6 +207,19 @@ class ChartSessionBridge:
                 return {'rows': []}
         return result
 
+    def read_public_footprint(self, reload, unit, cutoff=None, ticks=1, ratio=300, stacks=0, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            current = self.current
+            if current is None:
+                raise ValueError('没有当前图格')
+        result = current.read_public_footprint(reload, unit, cutoff, ticks, ratio, stacks)
+        with self._lock:
+            self._check_token(session_token)
+            if current is not self.current:
+                raise ValueError('图格已切换，不接收旧逐笔响应')
+            return result
+
     def create_price_alert(self, value, condition='cross_up', name='', target='price',
                            timeframe=None, ema_length=20, frequency='bar_close', expires=None,
                            upper=None, lower=None, bars=1, session_token=None):

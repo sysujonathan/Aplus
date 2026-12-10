@@ -944,6 +944,7 @@ const chartTypeLabels = {
 };
 
 function openSessionProfileSettings() {
+  if(window.aplusOfficialFootprint?.available()){window.aplusOfficialFootprint.settings();return;}
   const body=document.querySelector('#chartControlBody');
   body.replaceChildren();
   document.querySelector('#chartControlTitle').textContent='会话成交量分布、TPO 与成交量足迹';

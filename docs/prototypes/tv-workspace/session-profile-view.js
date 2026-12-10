@@ -126,6 +126,10 @@
       ctx.fillText(names+' · '+text,view.left+4,view.height-view.bottom+13,Math.max(1,view.plotWidth-8));
       ctx.restore();
     };
+    if(showFootprint && window.aplusOfficialFootprint?.available()){
+      window.aplusOfficialFootprint.draw(ctx,view,options,notice);
+      return;
+    }
     if (!sessions?.length || !/^腾讯/.test(source || '')) {
       notice('需要 A 股腾讯分钟行情');
       return;
