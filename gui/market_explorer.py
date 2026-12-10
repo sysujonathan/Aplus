@@ -23,6 +23,7 @@ from workbench.market_explorer import (
     screen,
 )
 from workbench.market_explorer_sources import fetch_treasury, local_snapshot, sec_companyfacts, treasury_csv
+from workbench.market_explorer_feeds import fetch_cpi, news_file
 from .background_status import LatestRefresh, display_store
 
 PAGE = 120
@@ -41,6 +42,7 @@ BASIC = (
 )
 ASSET = {
     "stock": "股票",
+    "issuer": "申报主体",
     "etf": "ETF",
     "bond": "债券",
     "index": "指数",
@@ -85,7 +87,8 @@ RECORD_COL = (
     ("country", "国家"),
     ("importance", "重要性"),
     ("revision", "修订/披露"),
-    ("known_at", "可见时间 UTC"),
+    ("published_at", "发布时间"),
+    ("known_at", "版本可见时间"),
     ("source", "来源"),
 )
 CHAIN = (
@@ -138,7 +141,8 @@ class MarketDesk(tk.Toplevel):
         self.detail_rows = []
         self.sample = self.record_page = self.chain_page = 0
         self.selected = self.loaded_source = ""
-        self.attach_kind = ""
+        self.watch_only = tk.BooleanVar(self, False)
+        self.event_timezone = tk.StringVar(self, "UTC")
         self.source_path = None
         self.vars = {
             k: tk.StringVar(self, "")
@@ -190,19 +194,22 @@ class MarketDesk(tk.Toplevel):
                 raise ValueError("当前客户端没有本机行情库，可导入授权研究快照")
             return local_snapshot(view, check)
         check()
-        if kind == "ust_online":
-            return fetch_treasury(path)
-        return {"json": Snapshot.read, "sec": sec_companyfacts, "treasury": treasury_csv}[kind](path)
+        if kind in ("ust_online", "cpi_online"):
+            return (fetch_treasury if kind == "ust_online" else fetch_cpi)(path)
+        return {"json": Snapshot.read, "sec": sec_companyfacts, "treasury": treasury_csv, "news": news_file}[
+            kind
+        ](path)
 
     def start(self, kind, path=None):
-        if kind == "ust_online" and path is None:
+        if kind in ("ust_online", "cpi_online") and path is None:
             from datetime import date
 
             path = simpledialog.askinteger(
-                "从美国财政部读取",
-                "只向美国财政部请求指定年份，不发送个人数据。年份：",
+                "读取官方政府数据",
+                ("只向美国财政部读取平价收益率" if kind == "ust_online" else "只向美国劳工统计局读取 CPI-U")
+                + "。不发送个人数据。年份：",
                 initialvalue=date.today().year,
-                minvalue=1990,
+                minvalue=1990 if kind == "ust_online" else 1913,
                 maxvalue=date.today().year,
                 parent=self,
             )
@@ -214,6 +221,8 @@ class MarketDesk(tk.Toplevel):
                 title="选择有权在本机使用的数据",
                 filetypes=[("美国财政部 CSV / XML", "*.csv *.xml")]
                 if kind == "treasury"
+                else [("本机订阅文件", "*.xml *.rss *.atom")]
+                if kind == "news"
                 else [("JSON 文件", "*.json")],
             )
             if not path:
@@ -231,6 +240,11 @@ class MarketDesk(tk.Toplevel):
             else:
                 self.loaded_source, self.source_path, self.snapshot = kind, path, data
                 self.selected = ""
+                # Each input is an independent snapshot; never relabel old rows with new metadata.
+                self.filters = dict(DEFAULT)
+                for key in ("query", "currency", "market", "asset", "rec_kind", "rec_text"):
+                    self.vars[key].set("")
+                self.watch_only.set(False)
                 self.clear_legs()
                 for key in ("rec_id", "exp"):
                     self.vars[key].set("")
@@ -244,10 +258,12 @@ class MarketDesk(tk.Toplevel):
         row.pack(fill="x")
         for name, fn in [
             ("本机行情", lambda: self.start("local")),
+            ("导入资讯", lambda: self.start("news")),
             ("导入研究快照", lambda: self.start("json")),
             ("导入 SEC 财务", lambda: self.start("sec")),
             ("导入美债收益率", lambda: self.start("treasury")),
             ("取官方美债", lambda: self.start("ust_online")),
+            ("取官方 CPI", lambda: self.start("cpi_online")),
             ("重读", lambda: self.start(self.loaded_source or "local", self.source_path)),
         ]:
             ttk.Button(row, text=name, command=fn).pack(side="left", padx=2)
@@ -372,6 +388,21 @@ class MarketDesk(tk.Toplevel):
                 w.bind("<Return>", lambda _: self.show_records())
             w.pack(side="left", padx=4)
         ttk.Button(bar, text="应用", command=self.show_records).pack(side="left")
+        options = ttk.Frame(e)
+        options.pack(fill="x")
+        ttk.Checkbutton(
+            options, text="仅本机全部关注", variable=self.watch_only, command=self.show_records
+        ).pack(side="left")
+        ttk.Label(options, text="公布/可见时间显示：").pack(side="left")
+        z = ttk.Combobox(
+            options,
+            textvariable=self.event_timezone,
+            values=["UTC", "Asia/Shanghai", "America/New_York", "Europe/London"],
+            state="readonly",
+            width=20,
+        )
+        z.pack(side="left")
+        z.bind("<<ComboboxSelected>>", lambda _: self.show_records())
         self.events_tree = self._table(e, RECORD_COL)
         self.events_tree.bind("<Double-Button-1>", lambda _: self.record_detail())
         self._pager(e, "record_page", self.record_detail)
@@ -551,10 +582,10 @@ class MarketDesk(tk.Toplevel):
         self.apply()
 
     def sort(self, key):
-        self.filters.update(
-            sort=key, desc=not self.filters["desc"] if self.filters["sort"] == key else key in NUMBERS
-        )
-        self.apply()
+        old = self.filters
+        self.filters = dict(old, sort=key, desc=not old["desc"] if old["sort"] == key else key in NUMBERS)
+        if not self.apply():
+            self.filters = old
 
     def _select(self, event=None):
         s = self.list_tree.selection()
@@ -703,8 +734,32 @@ class MarketDesk(tk.Toplevel):
         self.record_rows = self.snapshot.visible_records(
             self.when, (kind,) if kind else (), self.vars["rec_id"].get().strip(), self.vars["rec_text"].get()
         )
+        if self.watch_only.get():
+            view = display_store(self.store) if self.store is not None else None
+            codes = (
+                {r["code"] for r in view.rows("SELECT code FROM watchlist WHERE active=1")} if view else set()
+            )
+            ids = {a["id"] for a in self.all_rows if native_as_code(a) in codes}
+            self.record_rows = [r for r in self.record_rows if r["id"] in ids]
         self.record_page = min(self.record_page, max(0, (len(self.record_rows) - 1) // PAGE))
-        self._fill(self.events_tree, self.record_rows, self.record_page, [k for k, _ in RECORD_COL])
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        z = ZoneInfo(self.event_timezone.get())
+        page = self.record_page
+        # Convert only the displayed page; retain UTC provenance and stable row indices.
+        table = self.events_tree
+        old = table.get_children()
+        if old:
+            table.delete(*old)
+        for i, r in enumerate(self.record_rows[page * PAGE : (page + 1) * PAGE], page * PAGE):
+            vals = []
+            for k, _ in RECORD_COL:
+                v = r.get(k)
+                if k in ("known_at", "published_at") and v:
+                    v = datetime.fromisoformat(v).astimezone(z).isoformat(timespec="seconds")
+                vals.append(fnum(LABEL.get(v, v) if k == "kind" else v))
+            table.insert("", "end", iid=str(i), values=vals)
         self.book.tab(self.tabs["events"], text=f"日历・新闻・财务 ({len(self.record_rows)})")
 
     def record_detail(self):

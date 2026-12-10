@@ -331,4 +331,95 @@ def test_companyfacts_revisions_and_financial_ttm_require_four_contiguous_quarte
     assert financial_series(early, early[0], "ttm") == [("2024-12-31", 22)]
     assert financial_series(late, late[0], "ttm") == [("2024-12-31", 26)]
     assert not financial_series(late[1:], late[1], "ttm")
+    nonadd = [dict(r, aggregation="nonadditive") for r in late]
+    assert not financial_series(nonadd, nonadd[0], "ttm")
     assert len(financial_series(late, late[0])) == 4
+
+
+def test_bls_monthly_vintage_and_official_request(monkeypatch):
+    from workbench import market_explorer_feeds as feeds
+
+    doc = dict(
+        status="REQUEST_SUCCEEDED",
+        Results={
+            "series": [
+                dict(
+                    seriesID="CUUR0000SA0",
+                    data=[
+                        dict(year="2024", period="M02", value="123.45"),
+                        dict(year="2024", period="M13", value="120"),
+                        dict(year="2024", period="M12", value="0"),
+                    ],
+                )
+            ]
+        },
+    )
+    raw = json.dumps(doc).encode()
+    s = feeds.cpi_snapshot(raw, 2024, ASOF)
+    assert [(r["date"], r["value"]) for r in s.records] == [("2024-02-29", 123.45), ("2024-12-31", 0)]
+    assert s.visible_records("2025-01-01T00:00:00Z") == []
+
+    class Response(io.BytesIO):
+        url = "https://api.bls.gov/publicAPI/v2/timeseries/data/CUUR0000SA0?startyear=2024&endyear=2024"
+
+    def get(req, *, timeout):
+        assert req.full_url == Response.url and timeout == 12 and req.data is None
+        return Response(raw)
+
+    monkeypatch.setattr(feeds, "urlopen", get)
+    assert len(feeds.fetch_cpi(2024).records) == 2
+    with pytest.raises(ValueError):
+        feeds.fetch_cpi("2024&other")
+    doc["Results"]["series"][0]["seriesID"] = "other"
+    with pytest.raises(ValueError):
+        feeds.cpi_snapshot(json.dumps(doc).encode(), 2024, ASOF)
+
+
+def test_authorized_rss_atom_observed_versions_and_entities(tmp_path):
+    from workbench.market_explorer_feeds import news_file
+
+    p = tmp_path / "feed.xml"
+    item = "<item><title> Test   headline </title><guid>one</guid><link>https://example.test/a</link><category>local</category><pubDate>Fri, 01 May 2026 08:00:00 GMT</pubDate></item>"
+    p.write_text("<rss><channel><title>Example</title>" + item + item + "</channel></rss>")
+    s = news_file(p, received=ASOF)
+    assert len(s.records) == 1 and s.records[0]["title"] == "Test headline"
+    assert s.records[0]["published_at"] < s.records[0]["known_at"] and not s.visible_records(FILING)
+    p.write_text(
+        "<rss><channel><title>X</title>" + item + item.replace("headline", "conflict") + "</channel></rss>"
+    )
+    with pytest.raises(ValueError, match="冲突"):
+        news_file(p, received=ASOF)
+    p.write_text(
+        '<feed xmlns="http://www.w3.org/2005/Atom"><title>A</title><entry><id>one</id><title>headline</title><published>2026-04-30T18:00:00Z</published><updated>2026-05-02T01:00:00Z</updated><link href="javascript:print(1)"/></entry></feed>'
+    )
+    s = news_file(p, received=ASOF)
+    assert not s.visible_records(FILING) and s.visible_records("2026-05-03T00:00:00Z")[0]["reference"] == ""
+    p.write_text('<!DOCTYPE rss [<!ENTITY x "fake">]><rss/>')
+    with pytest.raises(ValueError, match="实体"):
+        news_file(p, received=ASOF)
+
+
+def test_cross_currency_sort_and_future_numbers_do_not_leak():
+    d = Snapshot.from_doc(base())
+    with pytest.raises(ValueError, match="币种"):
+        screen(d.universe(), sort="market_cap")
+    r = dict(
+        kind="economic",
+        key="eco",
+        title="未来",
+        known_at=FILING,
+        date="2026-05-05",
+        value=1,
+        observed_at=FILING,
+    )
+    with pytest.raises(ValueError, match="未来"):
+        Snapshot.from_doc(dict(base(), records=[r]))
+    # Already 01 July locally although it is 30 June in UTC.
+    local = dict(
+        r, date="2026-07-01", known_at="2026-06-30T15:05:00Z", observed_at="2026-07-01T00:00:00+09:00"
+    )
+    assert Snapshot.from_doc(dict(base(), records=[local])).records[0]["value"] == 1
+    assert (
+        Snapshot.from_doc(dict(base(), records=[dict(r, value=None, estimate=12)])).records[0]["estimate"]
+        == 12
+    )

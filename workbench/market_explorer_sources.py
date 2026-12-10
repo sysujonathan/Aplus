@@ -20,7 +20,15 @@ def local_snapshot(view, check=lambda: None):
 
     source = market_source(view)
     catalog = directory_file(view, source)
-    asof = datetime.now(timezone.utc).isoformat()
+
+    def marker(path):
+        try:
+            st = path.stat()
+            return (path, st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            return (path, None, None)
+
+    initial = marker(catalog), directory_date(view, source)
     directory = {}
     notes = []
     if catalog.is_file():
@@ -31,7 +39,7 @@ def local_snapshot(view, check=lambda: None):
             for r in rows:
                 if board_of(r["code"]):
                     directory[r["code"]] = r.get("code_name") or r["code"]
-        notes.append("目录日期：" + (directory_date(view, source) or "未登记"))
+        notes.append("目录日期：" + (initial[1] or "未登记"))
     else:
         notes.append("缺当前目录：只列已登记的本地日线样本，不代表在市名单")
     records = {
@@ -39,7 +47,10 @@ def local_snapshot(view, check=lambda: None):
         for r in latest_datasets(view, source)
         if r["timeframe"] == "daily" and board_of(r["code"])
     }
-    active = directory if catalog.is_file() else dict.fromkeys(records, "")
+    if (marker(directory_file(view, source)), directory_date(view, source)) != initial:
+        raise ValueError("登记期间当前目录发生更新，请重读，未采用混合版本")
+    asof = datetime.now(timezone.utc).isoformat()
+    active = directory if initial[0][1] is not None else dict.fromkeys(records, "")
     assets, quotes, failed = [], [], []
     for code, name in sorted(active.items()):
         check()
@@ -271,6 +282,7 @@ def sec_companyfacts(path, *, received=None):
                     revision=accn,
                     unit=unit,
                     period_start=start,
+                    aggregation="sum_flow" if start else "point",
                     reference=accn,
                     currency=unit if re.fullmatch("[A-Z]{3}", unit) else "",
                     value=fact["val"],
@@ -289,7 +301,7 @@ def sec_companyfacts(path, *, received=None):
         id=key,
         symbol=cik,
         name="CIK " + cik,
-        asset="stock",
+        asset="issuer",
         market="美国申报主体",
         exchange="CIK非挂牌标识",
         currency=next(iter(cur)) if len(cur) == 1 else "XXX",

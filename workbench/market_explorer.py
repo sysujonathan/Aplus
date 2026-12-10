@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MAX_BYTES = 24 * 1024 * 1024
 MAX_ROWS = 100_000
-ASSETS = {"stock", "etf", "index", "bond", "crypto", "fx", "future", "option"}
+ASSETS = {"stock", "etf", "index", "bond", "crypto", "fx", "future", "option", "issuer"}
 NUMBERS = (
     "close",
     "change_pct",
@@ -214,15 +214,28 @@ def _record(raw, source):
         out[k] = string(raw.get(k), k, False)
     for k in ("value", "previous", "estimate", "tenor_months"):
         out[k] = number(raw.get(k), k)
+    out["published_at"] = stamp(raw["published_at"]) if raw.get("published_at") else ""
+    out["aggregation"] = raw.get("aggregation", "")
+    if out["published_at"] and out["published_at"] > out["known_at"]:
+        raise ValueError("资料版本不能早于发布")
+    if out["aggregation"] not in ("", "point", "sum_flow", "nonadditive"):
+        raise ValueError("财务聚合口径无效")
     if out["period_start"] and day(out["period_start"]) > out["date"]:
         raise ValueError("报告期起止日期无效")
     if kind in {"macro", "financial", "yield"} and (not out["unit"] or not out["series"]):
         raise ValueError("财务、宏观和收益率数据须标明单位和序列")
-    if kind in {"financial", "macro", "yield", "option"} and out["date"] > out["known_at"][:10]:
-        # A known scheduled event may be future-dated, not a completed financial/market observation.
-        # Prefer an explicit timestamp on the source when local/UTC dates differ.
-        if not raw.get("observed_at") or stamp(raw["observed_at"]) > out["known_at"]:
-            raise ValueError("不能将未来观察结果提前公开")
+    actual = kind in {"financial", "macro", "yield", "option"} or (
+        kind in {"economic", "earnings"} and out["value"] is not None
+    )
+    if actual and out["date"] > out["known_at"][:10]:
+        # A later local date is legitimate only if the timestamp itself identifies that date.
+        observed = raw.get("observed_at")
+        if (
+            not observed
+            or stamp(observed) > out["known_at"]
+            or datetime.fromisoformat(observed).date().isoformat() != out["date"]
+        ):
+            raise ValueError("未来日历或观察期不能提前提供实际值")
     if kind == "yield" and (out["tenor_months"] is None or out["tenor_months"] <= 0):
         raise ValueError("收益率须提供实际期限（月）")
     if kind == "option":
@@ -369,7 +382,8 @@ def screen(
         for k, op, v in bounds
     ):
         raise ValueError("筛选条件无效")
-    if any(k in {"close", "turnover", "market_cap", "sma20"} for k, _, _ in bounds) and not currency:
+    monetary = {"close", "turnover", "market_cap", "sma20"}
+    if (sort in monetary or any(k in monetary for k, _, _ in bounds)) and not currency:
         if (
             len(
                 {
@@ -380,7 +394,7 @@ def screen(
             )
             > 1
         ):
-            raise ValueError("跨币种价格/金额门槛须先选择币种")
+            raise ValueError("跨币种价格/金额门槛和排序须先选择币种")
     query = query.casefold().strip()
     out = [
         r
@@ -580,7 +594,12 @@ def financial_series(rows, selected, mode="comparable"):
 
     label = lambda r: (r["id"], r["source"], r["series"], r["unit"], r["currency"])
     peers = [
-        r for r in rows if r["kind"] == "financial" and label(r) == label(selected) and r["value"] is not None
+        r
+        for r in rows
+        if r["kind"] == "financial"
+        and label(r) == label(selected)
+        and r["value"] is not None
+        and r.get("aggregation", "") == selected.get("aggregation", "")
     ]
 
     def days(r):
@@ -604,6 +623,8 @@ def financial_series(rows, selected, mode="comparable"):
         return sorted((r["date"], r["value"]) for r in peers if bucket(days(r)) == want)
     if mode != "ttm":
         raise ValueError("财务口径无效")
+    if selected.get("aggregation") != "sum_flow":
+        return []
     q = sorted(
         (r for r in peers if bucket(days(r)) == "quarter"), key=lambda v: (v["date"], v["period_start"])
     )

@@ -92,6 +92,12 @@ def test_market_desktop_real_entry_selection_import_filters_export_watch_and_rol
         win.selected_records()
         root.update()
         assert {r["kind"] for r in win.record_rows} == {"option", "dividend"}
+        win.watch_only.set(True)
+        win.vars["rec_id"].set("")
+        win.event_timezone.set("Asia/Shanghai")
+        win.show_records()
+        assert all(r["id"] == "SSE:600001" for r in win.record_rows)
+        assert any("+08:00" in str(win.events_tree.item(i)["values"]) for i in win.events_tree.get_children())
         win.book.select(win.tabs["options"])
         root.update()
         assert len(win.chain_rows) == 1 and win.chain_rows[0]["contract"] == "C1"
@@ -120,6 +126,15 @@ def test_market_desktop_real_entry_selection_import_filters_export_watch_and_rol
         win.vars["cutoff"].set("2026-04-01T12:00:00+08:00")
         win.apply()
         assert not win.record_rows and not win.chain_rows
+        # Switching inputs cannot publish the previous result under a new source/filter label.
+        yaml = tmp_path / "other.json"
+        yaml.write_text(json.dumps(doc), encoding="utf-8")
+        win.vars["currency"].set("")
+        win.filters["bounds"] = [("market_cap", ">=", 0)]
+        win.start("json", str(yaml))
+        wait_ui(root, lambda: win.source_path == str(yaml))
+        assert win.filters["bounds"] == [] and not win.watch_only.get()
+        assert set(win.list_tree.get_children()) == {"BOND:600001", "SSE:600001"}
         assert not errors
     finally:
         root.destroy()
