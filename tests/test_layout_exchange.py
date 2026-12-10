@@ -320,6 +320,7 @@ def test_native_workspace_menu_copies_separate_profiles_without_loading_another_
     try:
         a = ChartGrid(root, src, interactive=True, auto_quotes=lambda: False)
         a.pack()
+        a.restore_saved_layout()
         root.update()
         settled(a.controls)
         before = ex.read_docs(src)
@@ -333,6 +334,7 @@ def test_native_workspace_menu_copies_separate_profiles_without_loading_another_
         a.pack_forget()
         b = ChartGrid(root, dst, interactive=True, auto_quotes=lambda: False)
         b.pack()
+        b.restore_saved_layout()
         root.update()
         settled(b.controls)
         old = ex.read_docs(dst)
