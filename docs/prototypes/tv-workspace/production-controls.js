@@ -994,12 +994,14 @@ function openSessionProfileSettings() {
     const config=Object.fromEntries([...controls].map(([key,control])=>[key,control.type==='checkbox'
       ? control.checked : control.type==='number' ? control.valueAsNumber : control.value]));
     rememberObjects();
+    if(options.advanced)config.advanced=options.advanced;
     indicatorSettings.session_profile=config;
     closeWorkspaceModal();
     savePrototypeState();
     renderWorkspace();
   });
   body.append(form);
+  window.AplusProfileInspector?.attach(body);
   openWorkspaceModal('chartControlModal');
 }
 
