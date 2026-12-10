@@ -11,6 +11,7 @@ from gui.chart_alerts import ChartAlertMonitor
 from workbench.holding_quotes import china_now
 from workbench.live_minutes import IntradaySource, minute_refresh_phase
 from workbench.store import Store
+from workbench.watchlist_alerts import watchlist_minute_symbols
 
 
 class ChartAlertWorker:
@@ -31,6 +32,7 @@ class ChartAlertWorker:
             symbols.update(alert['code'] for alert in doc['alerts']
                            if alert.get('enabled', True) and alert['source'] == '腾讯分钟行情'
                            and alert['adjustment'] == '不复权')
+        symbols.update(watchlist_minute_symbols(self.monitor.store, self.clock()))
         self._refresh_minutes(symbols)
         return chain(self.monitor.check(documents), self.monitor.check_watchlists())
 
