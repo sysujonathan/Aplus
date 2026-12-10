@@ -9,6 +9,7 @@ from workbench.workspace_layouts import (DEFAULT_PERIOD_FAVORITES, LINK_GROUPS, 
                                          load_period_favorites, new_layout, panes_linked,
                                          save_period_favorite, validate_layout)
 from .chart_items import ChartItem
+from workbench.layout_exchange import CHART_TYPES
 from .theme import APP_BG, CONTROL_BG, TEXT, MUTED
 from .workspace_icons import control_icon, icon
 
@@ -580,6 +581,8 @@ class WorkspaceControls:
                 slot._workspace_restore = None
             elif (not sent and not state.get('dirty')
                   and not state.get('replay') and restore.get('timeframe') in state.get('available', [])):
+                if restore.get('chartType') in CHART_TYPES and state.get('chartType') != restore['chartType']:
+                    slot._embedded.command('chartType',restore['chartType'])
                 if slot._embedded.command('sync',
                         {key:restore[key] for key in ('timeframe','range') if restore.get(key)}):
                     slot._workspace_restore_sent = slot._embedded._command_number
@@ -607,7 +610,7 @@ class WorkspaceControls:
                     if changes:
                         slot._embedded.command('sync', changes)
         if not state.get('replay') and not state.get('replayFollower') and any(
-            state.get(key) != old.get(key) for key in ('timeframe','range','time')
+            state.get(key) != old.get(key) for key in ('timeframe','range','time','chartType')
         ):
             self.schedule_save()
 
@@ -618,8 +621,9 @@ class WorkspaceControls:
             self.grid.after_cancel(self._save_timer)
         self._save_timer = self.grid.after(700, self._save_background)
 
-    def _layout_payload(self):
-        self._save_timer = None
+    def _layout_payload(self, *, clear_timer=True):
+        if clear_timer:
+            self._save_timer = None
         if self._load_error:
             self.caption.set('原布局设置未覆盖，请恢复设置备份后重试；图表仍可使用')
             return
@@ -634,6 +638,11 @@ class WorkspaceControls:
             panes.append(dict(item=asdict(item) if item else None,
                 timeframe=restore.get('timeframe', state.get('timeframe','daily')),
                 range=restore.get('range', state.get('range'))))
+            if not item and restore.get('pendingBinding'):
+                panes[-1]['pendingBinding'] = restore['pendingBinding']
+            chart_type=restore.get('chartType') or state.get('chartType')
+            if chart_type in CHART_TYPES:
+                panes[-1]['chartType']=chart_type
         self.current['panes'] = panes
         self.current['rows'], self.current['columns'] = self.grid._shape
         self.current['active'] = self.grid._active_slot
@@ -777,6 +786,9 @@ class WorkspaceControls:
         menu.add_command(label='复制当前布局…', command=lambda:self.new(True))
         menu.add_command(label='重命名…', command=self.rename)
         menu.add_command(label='保存布局', command=self.save)
+        from .layout_exchange import exchange_dialog
+        menu.add_command(label='导出当前个人布局包…', command=lambda:exchange_dialog(self, 'export'))
+        menu.add_command(label='预览并导入个人布局包…', command=lambda:exchange_dialog(self, 'import'))
         menu.add_command(label='导出图表数据…', command=lambda: self.command('action', 'exportChartData'))
         favorite = self.current['id'] in self.favorite_layouts
         menu.add_command(label='从常用布局移除' if favorite else '设为常用布局',
@@ -918,7 +930,9 @@ class WorkspaceControls:
                 self.grid.after(0 if index==layout['active'] else 180+index*80,
                     lambda i=index,value=item,generation=token:
                         self.grid._render_slot(i,value,generation))
-            else:slot.show_placeholder()
+            else:
+                pending=slot._workspace_restore.get('pendingBinding')
+                slot.show_placeholder(f"待绑定 · {pending['code']}（未载入行情）" if pending else '空位')
         self.grid._refresh_active_styles()
         self._restoring=False
         self._layout_menu()
