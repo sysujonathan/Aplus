@@ -1,4 +1,4 @@
-"""Daily close-only spread research. No execution, forward filling or synthetic OHLC."""
+"""Daily formula closes and separately labelled OHLC-derived price bounds; never tradable candles."""
 from __future__ import annotations
 
 import csv
@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
 
 from .market import board_of, load_dataset
+from .spread_envelope import MODEL as BOUNDS_MODEL, NoEnvelope, daily_envelope
 
 
 # Deliberately a closed grammar, not Python, JS or any executable language.
@@ -130,6 +131,7 @@ class Study:
     snapshots: tuple
     rows: tuple
     input_clock: str
+    bounds: tuple
 
 
 def read_spread(store, text, source, adjustment, cutoff, check=lambda: None, *, pinned=None, replay=False):
@@ -149,6 +151,7 @@ def read_spread(store, text, source, adjustment, cutoff, check=lambda: None, *, 
     if pinned is not None and (not isinstance(pinned, dict) or set(pinned) != set(f.legs)):
         raise ValueError('复现快照与公式成分不一致')
     groups, snapshots = {}, []
+    enclose = daily_envelope(f.tree)
     for symbol in f.legs:
         check()
         query = 'SELECT * FROM datasets WHERE code=? AND source=? AND adjustment=? AND timeframe=?'
@@ -169,20 +172,28 @@ def read_spread(store, text, source, adjustment, cutoff, check=lambda: None, *, 
             raise ValueError(f'{symbol} 缺少截至 {day} 可用的同来源同复权日线快照；未借用其他口径')
         row = records[0]
         frame, _ = load_dataset(store, row['id'], record=row)
-        groups[symbol] = {d: float(c) for d, c in zip(frame.date, frame.close) if d <= day}
+        # load_dataset verifies the artifact SHA and checks OHLC envelopes. Reuse
+        # this exact vintage for endpoints and bounds; never look up another leg.
+        groups[symbol] = {d: ((float(o),float(h),float(l),float(c)) if vol > 0 else None)
+                          for d,o,h,l,c,vol in zip(frame.date,frame.open,frame.high,frame.low,frame.close,frame.volume)
+                          if d <= day}
         if not groups[symbol]:
             raise ValueError(f'{symbol} 截至 {day} 没有已收盘数据')
         snapshots.append((symbol, row['id'], row['sha256']))
     dates = sorted(set().union(*(series.keys() for series in groups.values())))
-    rows = []
+    rows, bounds = [], []
     for i, d in enumerate(dates):
-        if i % 512 == 0:
+        if i % 32 == 0:
             check()
-        values = {s: groups[s].get(d) for s in f.legs}
+        bars = {s: groups[s].get(d) for s in f.legs}
+        values = {s: bar[3] if bar is not None else None for s,bar in bars.items()}
         absent = [s for s, v in values.items() if v is None]
         result = None
         if absent:
-            status = '缺收盘：' + ', '.join(absent)
+            absent_bars = [s for s in absent if d not in groups[s]]
+            idle = [s for s in absent if d in groups[s]]
+            status = '；'.join((['缺收盘：' + ', '.join(absent_bars)] if absent_bars else []) +
+                              (['零成交量，无成交确认：' + ', '.join(idle)] if idle else []))
         else:
             try:
                 result = _value(f.tree, values)
@@ -191,11 +202,26 @@ def read_spread(store, text, source, adjustment, cutoff, check=lambda: None, *, 
                 status = '除数为零'
             except ArithmeticError:
                 status = '结果超出范围'
+        opened = low = high = None
+        note = status
+        if not absent:
+            notes = []
+            try:
+                opened = _value(f.tree, {s:bar[0] for s,bar in bars.items()})
+            except ArithmeticError:
+                notes.append('开盘代入未定义')
+            try:
+                low, high = enclose(bars)
+                notes.append('区间包络估算，非实际成交高低')
+            except NoEnvelope as exc:
+                notes.append(str(exc))
+            note = '；'.join(notes)
+        bounds.append((opened, low, high, note))
         rows.append((d, result, status, *(values[s] for s in f.legs)))
     metadata = [1, f.tree, source, adjustment, 'CN-CNY', 'daily-close-only']
     ident = hashlib.sha256(json.dumps(metadata, ensure_ascii=False).encode()).hexdigest()[:24]
     return Study('spread:' + ident, f, source, adjustment, day, tuple(snapshots), tuple(rows),
-                 cutoff.isoformat() if isinstance(cutoff,datetime) else str(cutoff))
+                 cutoff.isoformat() if isinstance(cutoff,datetime) else str(cutoff),tuple(bounds))
 
 
 def export_spread(study, path):
@@ -216,6 +242,31 @@ def export_spread(study, path):
             for row in study.rows:
                 w.writerow([*row,study.id,_spreadsheet_cell(study.formula.label),_spreadsheet_cell(study.source),
                             study.adjustment,'人民币 A 股／已对齐日收盘',study.cutoff,source_ids])
+        tmp.replace(target)
+    finally:
+        if tmp:
+            tmp.unlink(missing_ok=True)
+    return True
+
+def export_envelope(study, path):
+    """Separate provenance-bearing opt-in export; does not change the close-only CSV."""
+    if not path:
+        return False
+    from gui.chart_export import _spreadsheet_cell
+    target, tmp = Path(path), None
+    try:
+        with NamedTemporaryFile('w',newline='',encoding='utf-8-sig',dir=target.parent,
+                                prefix='.spread-box-',delete=False) as stream:
+            tmp = Path(stream.name)
+            w = csv.writer(stream)
+            w.writerow(('交易日','各腿开盘代入','各腿收盘代入','估算下界（非实际最低）','估算上界（非实际最高）',
+                        '收盘状态','包络状态','估算口径','合成标识','公式','行情来源','复权','截止时钟','成分快照与校验'))
+            snaps = json.dumps(study.snapshots,ensure_ascii=False,separators=(',',':'))
+            for row,band in zip(study.rows,study.bounds,strict=True):
+                opened,low,high,note = band
+                w.writerow((row[0],opened,row[1],low,high,row[2],note,BOUNDS_MODEL,study.id,
+                            _spreadsheet_cell(study.formula.label),_spreadsheet_cell(study.source),
+                            study.adjustment,study.input_clock,snaps))
         tmp.replace(target)
     finally:
         if tmp:

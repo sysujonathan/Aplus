@@ -122,3 +122,94 @@ def test_chart_clock_is_failclosed_for_pending_hidden_or_stale_panes():
     with pytest.raises(ValueError):
         active_context(c)
     assert '未就绪' in pane_clocks(c)[0][3]
+
+
+def test_daily_bounds_are_not_traded_highs_and_fail_closed_on_undefined_days(tmp_path):
+    from workbench.spread_envelope import MODEL
+    from workbench.spread_study import export_envelope
+    st=Store(tmp_path/'run')
+    sessions=[sample(2),sample(3),sample(4)]
+    for code,bar,volume in ((A,(12,16,10,14),[50,50,50]),(B,(6,8,4,7),[70,0,70])):
+        o,h,l,c=bar
+        k=save_dataset(st,code,pd.DataFrame(dict(date=sessions,open=o,high=h,low=l,close=c,volume=volume)),
+                       'feed','不复权')
+        st.execute('UPDATE datasets SET created=? WHERE id=?',('2026-01-01T00:00:00+00:00',k))
+    expr=A+'-2*'+B
+    study=read_spread(st,expr,'feed','不复权',sample(4)+' 14:59',replay=True)
+    assert len(study.rows)==2 and study.rows[0][1]==0.
+    assert study.bounds[0][:3]==(0.,-6.,8.) and '非实际' in study.bounds[0][-1]
+    assert study.bounds[1][:3]==(None,None,None) and B in study.bounds[1][-1] and '零成交量' in study.bounds[1][-1]
+    assert study.rows[1][1] is None
+    assert not export_envelope(study,'') and export_envelope(study,tmp_path/'range.csv')
+    records=list(csv.reader((tmp_path/'range.csv').read_text(encoding='utf-8-sig').splitlines()))
+    assert records[1][1:5]==['0.0','0.0','-6.0','8.0']
+    assert records[1][7]==MODEL and records[1][12]==sample(4)+' 14:59'
+    assert study.snapshots[0][1] in records[1][-1] and records[2][1:5]==['']*4
+    ratio=read_spread(st,A+'/('+A+'-12.5)','feed','不复权',sample(2),replay=True)
+    # The open and close denominators are nonzero, but the day's range crosses zero.
+    assert ratio.bounds[0][:3]==(-24.,None,None) and '包含零' in ratio.bounds[0][-1]
+    assert ratio.rows[0][1]==pytest.approx(14/1.5)
+    pinned={s:k for s,k,_ in study.snapshots}
+    assert read_spread(st,expr,'feed','不复权',study.input_clock,pinned=pinned,replay=True).bounds==study.bounds
+
+
+def test_correlated_symbols_negative_weights_and_conservative_rounded_edges():
+    from fractions import Fraction as F
+    from workbench.spread_envelope import daily_envelope,NoEnvelope
+    box={A:(12,16,10,14), B:(6,8,4,7)}
+    def interval(text):
+        return daily_envelope(parse_formula(text).tree)(box)
+    assert interval(A+'-'+A)==(0.,0.)
+    assert interval('2*'+A+'-'+A)==(10.,16.)
+    assert interval(A+'*-2+'+B)==(-28.,-12.)
+    assert interval('('+A+'-12)*('+A+'-12)')==(0.,16.)
+    assert interval(A+'/(2*'+A+')')==(.5,.5)
+    assert interval('('+A+'-'+B+')/('+A+'-'+B+')')==(1.,1.)
+    limits=interval('('+A+'+'+B+')/'+A)
+    assert limits[0]==1.25 and F.from_float(limits[1])>=F(9,5)
+    assert interval('('+A+'-'+B+')*('+A+'-'+B+')')==(4.,144.)
+    for t in [A+'/('+A+'-12)', '0*(1/('+A+'-12))', '('+A+'-12)/('+A+'-12)']:
+        with pytest.raises(NoEnvelope,match='包含零'):
+            interval(t)
+    with pytest.raises(NoEnvelope,match='非线性'):
+        interval(A+'*('+A+'-'+B+')')
+    with pytest.raises(NoEnvelope,match='范围'):
+        daily_envelope(parse_formula(A+'*'+A).tree)({A:(1e180,1e181,1e179,1e180)})
+
+
+def test_ohlc_boxes_enclose_a_grid_without_claiming_that_leg_extrema_coincide():
+    from itertools import product
+    from workbench.spread_envelope import daily_envelope
+    from workbench.spread_study import _value
+    box={A:(12,16,10,14),B:(6,8,4,7),C:(3,6,2,5)}
+    for raw in (A+'-'+B+'*'+C, '('+A+'+'+B+')/('+A+'+'+C+')','('+A+'-13)*('+B+'-6)',
+                '('+A+'-'+B+')/('+C+'-10)'):
+        formula=parse_formula(raw)
+        lo,hi=daily_envelope(formula.tree)(box)
+        grid=[_value(formula.tree,dict(zip((A,B,C),p))) for p in product(range(10,17), range(4,9), range(2,7))]
+        assert lo <= min(grid) and max(grid) <= hi
+    # A and B may reach their intraday highs at different times. This sampled
+    # path fits both OHLC boxes but does NOT attain the component-box extremes.
+    observed=[a-b for a,b in ((12,6),(16,8),(10,4),(14,7))]
+    assert (min(observed),max(observed))!=(2,12)
+    assert daily_envelope(parse_formula(A+'-'+B).tree)(box)==(2.,12.)
+
+
+def test_fractional_extrema_match_exhaustive_vertices_with_reused_legs_of_either_sign():
+    from fractions import Fraction as F
+    from itertools import product
+    from random import Random
+    from workbench.spread_envelope import _fractional_extreme
+    rnd=Random(20261210)
+    for n in (1,2,3,6,10):
+        names=tuple(range(n))
+        box={k:(F(2+rnd.randrange(3)),F(6+rnd.randrange(5))) for k in names}
+        vertices=list(product(*(box[k] for k in names)))
+        for sign in (-1,1):
+            for _ in range(3):
+                a={k:F(rnd.randrange(-8,9)) for k in names}; a[None]=F(rnd.randrange(-10,11))
+                b={k:F(rnd.randrange(-4,5)) for k in names}; b[None]=sign*sum(abs(b[k])*box[k][1] for k in names)+sign
+                values=[(a[None]+sum(a[k]*point[k] for k in names)) /
+                        (b[None]+sum(b[k]*point[k] for k in names)) for point in vertices]
+                assert _fractional_extreme(a,b,box,names,sign,False)==min(values)
+                assert _fractional_extreme(a,b,box,names,sign,True)==max(values)

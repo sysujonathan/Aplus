@@ -15,13 +15,15 @@ from workbench.store import Store
 import pandas as pd
 
 
-def seed(path):
+def seed(path, *, ranges=False):
     store = Store(path/'runtime')
     days = pd.bdate_range('2026-10-06',periods=25).strftime('%Y-%m-%d').tolist()
     records = []
     for i,symbol in enumerate(('sh.600000','sz.000001')):
         v = [float(10+i+n) for n in range(len(days))]
-        frame=pd.DataFrame(dict(date=days,open=v,high=v,low=v,close=v,volume=12000))
+        frame=pd.DataFrame(dict(date=days,open=[x-.5 for x in v] if ranges else v,
+                                high=[x+1 for x in v] if ranges else v,
+                                low=[x-1 for x in v] if ranges else v,close=v,volume=12000))
         if i==1: frame=frame.drop(index=3).reset_index(drop=True)
         k=save_dataset(store,symbol,frame,'test-spread','不复权')
         store.execute("UPDATE datasets SET created='2026-10-01T00:00:00+00:00' WHERE id=?",(k,))
@@ -154,7 +156,7 @@ def native_tk(path):
     from gui.chart_panel import ChartGrid
     from gui.chart_items import ChartItem
     from gui import replay_spread_lab as lab
-    store,ctx,boot,days=seed(path)
+    store,ctx,boot,days=seed(path,ranges=True)
     root=ttk.Window(themename='darkly');root.withdraw()
     grid=ChartGrid(root,store,interactive=True)
     grid.pack(fill='both',expand=True)
@@ -184,10 +186,18 @@ def native_tk(path):
         assert dlg.study is not None,dlg.status.get()
         assert dlg.study.rows[-1][:2]==(days[12],-24.0),dlg.study.rows[-1]
         assert len(dlg.table.get_children())==13 and dlg.canvas.find_all()
+        # Actual UI table separates official fields from an independent OHLC envelope.
+        cells=dlg.table.item(dlg.table.get_children()[0],'values')
+        assert tuple(map(float,cells[1:5]))==(-23.5,-24,-27,-21) and '非实际' in cells[-1],cells
         assert dlg.attach() and sent[-1][0]=='spreadCloseStudy' and sent[-1][1]['rows'][-1][1]==-24.
         lab.filedialog.asksaveasfilename=lambda **kw:str(path/('saved'+kw['defaultextension']))
         dlg.export();dlg.pin()
         assert (path/'saved.csv').exists() and json.loads((path/'saved.json').read_text(encoding='utf-8'))['clock']==days[12]+' 15:01'
+        lab.filedialog.asksaveasfilename=lambda **_:str(path/'envelope.csv')
+        dlg.export(True)
+        import csv
+        exported=list(csv.reader((path/'envelope.csv').read_text(encoding='utf-8-sig').splitlines()))
+        assert '非实际最低' in exported[0][3] and tuple(map(float,exported[-1][1:5]))==(-23.5,-24.,-27.,-21.),exported[-1]
         lab.filedialog.askopenfilename=lambda **kw:str(path/'saved.json')
         dlg.reopen()
         limit=time.monotonic()+12
@@ -203,7 +213,7 @@ def native_tk(path):
         assert not dlg.valid() # old plot cannot leak across an earlier replay point
         root.update_idletasks()
         assert not callback_errors,callback_errors
-        print(json.dumps({'nativeMenu':True,'history':13,'last':-24.,'csv':True,'pinned':True,'clockGuard':True}))
+        print(json.dumps({'nativeMenu':True,'history':13,'last':-24.,'csv':True,'pinned':True,'clockGuard':True,'boundTableAndCSV':[-23.5,-24.,-27.,-21.]}))
     finally:
         lab.SpreadDialog=real
         slot._embedded=old_host

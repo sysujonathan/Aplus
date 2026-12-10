@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from .background_status import LatestRefresh, display_store
-from workbench.spread_study import export_spread, last_close_day, parse_formula, read_spread
+from workbench.spread_study import export_envelope, export_spread, last_close_day, parse_formula, read_spread
 
 
 def research_instant(value):
@@ -96,8 +96,8 @@ class SpreadDialog:
         self.worker = LatestRefresh(self._load)
         self.study = None
         self.top = tk.Toplevel(controls.grid)
-        self.top.title('公式价差研究 · 仅已确认日收盘')
-        self.top.geometry('810x595')
+        self.top.title('公式价差研究 · 已确认收盘与日线包络')
+        self.top.geometry('980x630')
         bar = ttk.Frame(self.top, padding=8)
         bar.pack(fill='x')
         self.text = tk.StringVar(self.top, value=ctx[3])
@@ -105,11 +105,11 @@ class SpreadDialog:
         self.entry = ttk.Entry(bar, textvariable=self.text)
         self.entry.pack(side='left', fill='x', expand=True)
         self.entry.bind('<Return>', lambda _e:self.run())
-        for label, cmd in [('计算',self.run),('附到图格',self.attach),('保存配方',self.pin),('复现配方',self.reopen),('导出 CSV',self.export)]:
+        for label, cmd in [('计算',self.run),('附到图格',self.attach),('保存配方',self.pin),('复现配方',self.reopen),('收盘 CSV',self.export),('估界 CSV',lambda:self.export(True))]:
             ttk.Button(bar, text=label, command=cmd).pack(side='left')
         ttk.Label(self.top, text=f'实际来源：{ctx[4]} · {ctx[5]} · 人民币 · 上界 {ctx[6]} · '
                   + ('盲回放，仅用当时已登记的快照' if ctx[7] else '仅本机正式日线，不含实时参考')).pack(anchor='w', padx=10)
-        ttk.Label(self.top, text='例：(sh.600000 - 2 * sz.000001) / sz.000002。不是逐笔成交或 OHLC；无共同收盘、除零时留空。').pack(anchor='w', padx=10)
+        ttk.Label(self.top, text='例：(sh.600000 - 2 * sz.000001) / sz.000002。下界／上界取自各腿已收盘日线，不是逐笔合成高低或成交价。缺腿／分母跨零不估界。').pack(anchor='w', padx=10)
         self.status = tk.StringVar(self.top, value='输入公式后计算；只有已登记快照的 A 股可用。')
         ttk.Label(self.top, textvariable=self.status, wraplength=780).pack(anchor='w', padx=10)
         self.canvas = tk.Canvas(self.top, bg='#151923', width=760, height=230, highlightthickness=0)
@@ -117,9 +117,11 @@ class SpreadDialog:
         self.canvas.bind('<Configure>', lambda _e:self.plot())
         box = ttk.Frame(self.top)
         box.pack(fill='both', expand=True, padx=10, pady=4)
-        self.table = ttk.Treeview(box, columns=('day','value','status'), show='headings')
-        for key, name in zip(self.table['columns'], ('交易日','合成收盘','状态')):
-            self.table.heading(key, text=name)
+        self.table = ttk.Treeview(box, columns=('day','opened','value','low','high','status'),show='headings')
+        for key,name,width in zip(self.table['columns'],
+                ('交易日','各腿开盘代入','合成收盘','估算下界','估算上界','说明（非实际高低）'),(95,94,94,94,94,280)):
+            self.table.heading(key,text=name)
+            self.table.column(key,width=width,minwidth=55,stretch=(key=='status'))
         scroll = ttk.Scrollbar(box, command=self.table.yview)
         self.table.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
@@ -177,8 +179,13 @@ class SpreadDialog:
                 self.study = study
                 good = sum(row[1] is not None for row in study.rows)
                 self.status.set(f'{study.id} · {good}/{len(study.rows)} 日有共同收盘 · 下表与曲线显示最近 500 条，导出保留全部')
-                for day, value, why, *_ in reversed(study.rows[-500:]):
-                    self.table.insert('', 'end', values=(day, '' if value is None else format(value,'.10g'), why))
+                def display(x):
+                    return '' if x is None else format(x,'.10g')
+                for row,band in reversed(list(zip(study.rows[-500:],study.bounds[-500:],strict=True))):
+                    opened,low,high,note = band
+                    why = row[2] + '；' + note if row[2] != '已对齐收盘' and row[2] != note else note
+                    self.table.insert('', 'end', values=(row[0],display(opened),display(row[1]),
+                                                         display(low),display(high),why))
                 self.plot()
         self.tick = self.top.after(120, self.poll)
 
@@ -225,14 +232,16 @@ class SpreadDialog:
                         if ok else '图格尚未就绪；请稍后再试')
         return ok
 
-    def export(self):
+    def export(self, bounds=False):
         if not self.valid() or not self.study:
             return
-        path = filedialog.asksaveasfilename(parent=self.top, defaultextension='.csv', initialfile='Aplus-公式日收盘.csv')
+        name = 'Aplus-公式日线估界.csv' if bounds else 'Aplus-公式日收盘.csv'
+        path = filedialog.asksaveasfilename(parent=self.top,defaultextension='.csv',initialfile=name)
         if not self.top.winfo_exists() or not self.valid():
             return
         try:
-            if export_spread(self.study,path):
+            writer = export_envelope if bounds else export_spread
+            if writer(self.study,path):
                 self.status.set(f'已导出 {len(self.study.rows)} 行（含缺口与快照标识）')
         except (OSError, ValueError) as exc:
             self.status.set(str(exc))
