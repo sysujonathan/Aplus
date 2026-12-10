@@ -94,6 +94,34 @@ class Paper(unittest.TestCase):
         a.advance(bar(0))
         return a
 
+    def test_preview_is_nonmutating_validated_and_based_only_on_seen_close(self):
+        a=self.account(fee_bps=100,cap=100,cash=100)
+        x=a.preview('submit','buy','market',18,None)
+        self.assertEqual((x['reference'],x['eligible_at_reference'],x['notional']),(11,9,198))
+        self.assertAlmostEqual(x['fee'],1.98)
+        self.assertEqual((a.cash,a.orders,a.history,a.fills),(100,[],[],[]))
+        with self.assertRaises(ValueError):a.preview('submit','buy','market',1,22)
+        j=a.submit('buy','limit',4,10)
+        before=(a.active_orders(),list(a.history))
+        self.assertEqual(a.preview('amend',j,1,9)['old']['remaining'],4)
+        self.assertEqual(a.preview('cancel',j)['quantity'],4)
+        with self.assertRaisesRegex(ValueError,'请选择'):a.preview('cancel',40)
+        with self.assertRaises(ValueError):a.preview('amend',j,0,9)
+        self.assertEqual(before,(a.active_orders(),a.history))
+        self.assertFalse(a.fills)
+
+    def test_active_limit_allows_atomic_replacement_without_losing_old_fill_history(self):
+        a=self.account()
+        for _ in range(100):a.submit('buy','limit',1,1)
+        with self.assertRaisesRegex(ValueError,'上限'):a.submit('buy','limit',1,1)
+        with self.assertRaises(ValueError):a.amend(10,1,-1)
+        self.assertEqual(len(a.active_orders()),100)
+        self.assertEqual(a.preview('amend',10,1,2)['old']['state'],'pending')
+        i=a.amend(10,1,2)
+        self.assertEqual((i,len(a.active_orders()),a.orders[9]['state']),(101,100,'cancelled'))
+        self.assertEqual(a.active_orders()[-1]['id'],101)
+        with self.assertRaisesRegex(ValueError,'请选择'):a.preview('cancel',10)
+
     def test_next_bar_cap_fifo_zero_volume_and_amend(self):
         a=self.account()
         i=a.submit('buy','limit',3,11);j=a.submit('buy','market',1)
@@ -248,6 +276,27 @@ class Lab(unittest.TestCase):
         self.assertEqual(len(p.account.fills),1)
         got=Practice.restore(self.store,p.document(),'forward','sh.600000')
         self.assertEqual(got.account.snapshot(),p.account.snapshot())
+
+    def test_seen_only_equity_reconciles_long_and_short_and_rebuilds_drawdown(self):
+        bars=[bar(0,10,12,9,11),bar(1,10,12,8,8),bar(2,11,12,9,11),bar(3,10,12,9,11)]
+        save_dataset(self.store,'600001',pd.DataFrame(bars),'baostock','qfq')
+        observed,meta=daily_snapshot(self.store,'600001')
+        terms=Assumptions(cash=1000,lot=1,cap=100,fee_bps=100,short=True)
+        p=Practice(observed,meta,terms,bars[0]['date'],'replay')
+        self.assertEqual(len(p.marks),1)
+        p.command('submit','buy','market',2,None);p.advance()
+        # Two shares at 10, close 8, fee .20: 995.80 vs starting 1000.
+        self.assertAlmostEqual(p.marks[-1]['net_pnl'],-4.2)
+        self.assertAlmostEqual(p.max_drawdown,.42)
+        p.command('submit','sell','market',4,None);p.advance()
+        self.assertEqual([v['date'] for v in p.marks],[b['date'] for b in bars[:3]])
+        self.assertEqual(p.account.quantity,-2)
+        p.advance()
+        mark=p.marks[-1]
+        self.assertAlmostEqual(mark['net_pnl'],p.account.realized+mark['unrealized_gross']-p.account.fees)
+        self.assertEqual(p.marks,Practice.restore(self.store,p.document(),'replay','sh.600001').marks)
+        self.assertAlmostEqual(p.max_drawdown,.42)
+        self.assertNotIn('marks',p.document())
 
     def test_invalid_runs_and_prices_explicit(self):
         bars,meta=daily_snapshot(self.store,'600000')

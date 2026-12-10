@@ -16,6 +16,7 @@ from workbench.research_lab import (Assumptions, Formula, Practice, daily_snapsh
 from workbench.research_lab_formula import DEFAULT
 from workbench.market import completed_date, parse_codes
 from .theme import CHART_BG
+from .research_lab_ticket import PracticeRisk, PracticeTicket, event_text
 
 SECTIONS = {'逐柱指标／权益':'curve','成交明细':'fills','完整交易':'trades','跨标的比较':'compare','委托列表':'orders','订单轨迹':'order_events','汇总指标':'metrics'}
 
@@ -313,21 +314,20 @@ class ResearchLab(tk.Toplevel):
         self._button(row,'重置当前练习',self.reset_practice)
         self._field(row,'跳步根数','steps','1',4)
         self.next_button=self._button(row,'推进或刷新',self.step)
-        order=ttk.Frame(tab);order.pack(fill='x',pady=4)
-        self.side=tk.StringVar(self,'买入');self.kind=tk.StringVar(self,'市价')
-        self._combo(order,self.side,['买入','卖出'],width=7)
-        self._combo(order,self.kind,['市价','限价','止损'],width=7)
-        self._field(order,'指定价','price','',9)
-        self.submit_button=self._button(order,'提交模拟单',self.submit)
-        self._field(order,'订单号','oid','',6)
-        self._button(order,'撤单',self.cancel)
-        self._button(order,'改单',self.amend)
-        ttk.Label(tab,text='零成交量不成交；日 OHLC 是估算，不还原逐笔先后。单柱成交量上限为模型假设，并非真实流动性。'
-                  '可成交量按提交先后分配，剩余挂单或因资金／仓位不足被拒；不模拟实际涨跌停、T+1、借券或强平。',wraplength=920).pack(fill='x')
-        self.practice_box=self._output(tab)
+        self.ticket=PracticeTicket(self,tab)
+        ttk.Label(tab,text='确认后最早下一根日线生效。零量不填，无法判定同柱相反触价的先后时顺延。'
+                  '模型容量不是实际流动性；不模拟涨跌停、T+1、借券或强平。',wraplength=920).pack(fill='x')
+        notebook=ttk.Notebook(tab);notebook.pack(fill='both',expand=True)
+        journal,risk=ttk.Frame(notebook),ttk.Frame(notebook)
+        notebook.add(journal,text='账本与订单轨迹');notebook.add(risk,text='收盘权益与回撤')
+        self.practice_box=self._output(journal)
+        self.risk=PracticeRisk(self,risk)
+        self.vars['codes'].trace_add('write',lambda *_:self.detach_practice())
 
     def detach_practice(self):
         self.practice=None
+        self.ticket.refresh()
+        self.risk.draw()
         self._show(self.practice_box,'请选择对应模式的独立练习账户。')
 
     def _mode_code(self):
@@ -340,6 +340,9 @@ class ResearchLab(tk.Toplevel):
         mode,code=self._mode_code()
         key=f'{mode}:{code}'
         doc=get_document(self.store,key)
+        if reset and (self.practice is None or (mode,code)!=(self.practice.mode,self.practice.meta['code'])
+                      or doc['revision']!=self.revision):
+            raise ValueError('账户已变化，先打开／恢复当前版本再决定是否重置')
         if doc['data'] and not reset:
             candidate=Practice.restore(self.store,doc['data'],mode,code)
         else:
@@ -354,6 +357,7 @@ class ResearchLab(tk.Toplevel):
             candidate=Practice(bars,meta,self._terms(),anchor,mode)
             doc=save_document(self.store,key,candidate.document(),doc['revision'])
         self.practice,self.revision=candidate,doc['revision']
+        self.ticket.qty.set(self.vars['units'].get())
         self.render_practice()
         return candidate
 
@@ -369,7 +373,7 @@ class ResearchLab(tk.Toplevel):
             raise ValueError('代码或模式已变化，先打开对应练习账户')
         # The Store version guard may reject a stale write. Keep the displayed
         # account unchanged until the new command and its journal both commit.
-        candidate=deepcopy(old,{id(old.bars):old.bars})
+        candidate=deepcopy(old,{id(old.bars):old.bars,id(old.marks):list(old.marks)})
         fn(candidate)
         doc=save_document(self.store,f'{mode}:{code}',candidate.document(),self.revision)
         self.practice,self.revision=candidate,doc['revision']
@@ -377,22 +381,6 @@ class ResearchLab(tk.Toplevel):
 
     def step(self):
         self._change(lambda p:p.extend(self.store) if p.mode=='forward' else p.advance(int(self.vars['steps'].get())))
-
-    def submit(self):
-        kind={'市价':'market','限价':'limit','止损':'stop'}[self.kind.get()]
-        side='buy' if self.side.get()=='买入' else 'sell'
-        qty=int(self.vars['units'].get())
-        price=None if kind=='market' else float(self.vars['price'].get())
-        self._change(lambda p:p.command('submit',side,kind,qty,price))
-
-    def cancel(self):
-        oid=int(self.vars['oid'].get())
-        self._change(lambda p:p.command('cancel',oid))
-
-    def amend(self):
-        oid,qty=int(self.vars['oid'].get()),int(self.vars['units'].get())
-        raw=self.vars['price'].get().strip()
-        self._change(lambda p:p.command('amend',oid,qty,float(raw) if raw else None))
 
     def render_practice(self):
         p=self.practice; a=p.account; snap=a.snapshot();bar=p.bars[p.index]
@@ -409,7 +397,12 @@ class ResearchLab(tk.Toplevel):
         lines.append('成交：日期　ID　方向　数量　成交价　手续费')
         for fill in a.fills[-80:]:
             lines.append('  '.join(self._fmt(fill[k]) for k in ('date','id','side','quantity','price','fee')))
+        lines.append('最近订单轨迹：日期　订单号　结果')
+        for day, oid, state in a.history[-80:]:
+            lines.append(f'{day}　#{oid}　{event_text(state)}')
         self._show(self.practice_box,'\n'.join(lines))
+        self.ticket.refresh()
+        self.risk.draw()
         self.status.set(f'{a.symbol} 的独立模拟账户已保存，版本 {self.revision}；不影响实盘。')
 
     def _destroyed(self,event):

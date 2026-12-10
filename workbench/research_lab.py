@@ -202,6 +202,9 @@ class Practice:
         except StopIteration:
             raise ValueError('选定起始日没有已确认行情') from None
         self.account = PaperAccount(meta['code'],terms)
+        # Derived marks, rebuilt from immutable bars and the journal on reopen.
+        self.marks = []
+        self.high_water, self.max_drawdown = terms.cash, 0.
         self._advance_to(self.first)
 
     def _advance_to(self, index):
@@ -209,6 +212,13 @@ class Practice:
             raise ValueError('超出可用历史；不可倒退或重复撮合')
         for i in range(max(self.first,self.index+1),index+1):
             self.account.advance(self.bars[i])
+            a = self.account
+            self.high_water = max(self.high_water, a.equity)
+            drawdown = 100*(1-a.equity/self.high_water)
+            self.max_drawdown = max(self.max_drawdown, drawdown)
+            self.marks.append(dict(date=a.date, equity=a.equity, drawdown_pct=drawdown,
+                                   unrealized_gross=a.quantity*(a.last-a.basis),
+                                   net_pnl=a.equity-self.terms.cash))
             self.index = i
 
     def advance(self, count=1):

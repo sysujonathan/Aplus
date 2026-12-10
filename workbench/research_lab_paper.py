@@ -72,7 +72,7 @@ class PaperAccount:
     def equity(self):
         return self.cash + self.quantity * (self.last or 0.)
 
-    def submit(self, side, kind, quantity, price=None):
+    def _checked_price(self, side, kind, quantity, price, *, replace=False):
         if not self.date:
             raise ValueError('先推进至一根已收盘的日线再提交模拟委托')
         if side not in ('buy','sell') or kind not in ('market','limit','stop'):
@@ -84,8 +84,44 @@ class PaperAccount:
             price = number(price, 1e-12, 1e12, '委托价')
         elif price is not None:
             raise ValueError('市价模拟委托不指定价格')
-        if len(self.orders) >= 5000 or len(self._active) >= 100:
+        if len(self.orders) >= 5000 or (len(self._active) >= 100 and not replace):
             raise ValueError('此研究账户的委托记录已达上限')
+        return price
+
+    def active_orders(self):
+        return tuple(dict(order) for order in self._active.values())
+
+    def preview(self, op, *args):
+        # Today's known close or specified price only; the account sees no future bars.
+        if op not in ('submit','amend','cancel'):
+            raise ValueError('未知的练单指令')
+        old = None
+        if op == 'submit':
+            side, kind, quantity, price = args
+        else:
+            ident = integer(args[0], '订单号')
+            old = self._active.get(ident)
+            if old is None:
+                raise ValueError('请选择仍可撤改的模拟单')
+            side, kind = old['side'], old['kind']
+            if op == 'cancel':
+                quantity, price = old['remaining'], old['price']
+            else:
+                _, quantity, price = args
+        if op != 'cancel':
+            price = self._checked_price(side, kind, quantity, price, replace=old is not None)
+        reference = self.last if kind == 'market' else price
+        fee = reference * quantity * self.terms.fee_bps / 10000
+        estimate = self._affordable(1 if side=='buy' else -1, quantity, reference)
+        return dict(op=op, symbol=self.symbol, date=self.date, side=side, kind=kind,
+                    quantity=quantity, price=price, reference=reference, notional=reference*quantity,
+                    fee=fee, eligible_at_reference=estimate, old=dict(old) if old is not None else None)
+
+    def submit(self, side, kind, quantity, price=None):
+        price = self._checked_price(side, kind, quantity, price)
+        return self._add(side,kind,quantity,price)
+
+    def _add(self, side, kind, quantity, price):
         ident = len(self.orders)+1
         order = dict(id=ident, side=side, kind=kind, quantity=quantity, remaining=quantity,
                      price=price, date=self.date, state='pending', triggered=False)
@@ -107,7 +143,8 @@ class PaperAccount:
         if old is None:
             raise ValueError('找不到可撤改的模拟委托')
         # Validate before touching the prior order; filled portions stay recorded.
-        new = self.submit(old['side'], old['kind'], quantity, price)
+        price = self._checked_price(old['side'], old['kind'], quantity, price, replace=True)
+        new = self._add(old['side'], old['kind'], quantity, price)
         self.cancel(ident)
         self.history.append((self.date, new, f'replaces:{ident}'))
         return new
