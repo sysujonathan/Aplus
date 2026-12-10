@@ -136,13 +136,14 @@ function drawAxisPriceTags(ctx, view, countdown = '', levelTags = []) {
 }
 function configureDrawingTabs(object) {
   const position=['long','short'].includes(object.type);
+  const hideCoordinates=position||(object.type==='path'&&object.path_pattern!=='xabcd');
   const text=['trend','ray','channel','rectangle','path','up','down','arrow'].includes(object.type);
   document.querySelector('#objectModal').style.width=object.type==='fib'?'458px':position?'432px':'380px';
   document.querySelector('#objectTabs [data-tab="inputs"]').hidden=!position;
-  document.querySelector('#objectTabs [data-tab="coordinates"]').hidden=position||object.type==='path';
+  document.querySelector('#objectTabs [data-tab="coordinates"]').hidden=hideCoordinates;
   document.querySelector('#objectTabs [data-tab="text"]').hidden=!text;
   const active=position?(lastObjectTab==='style'||lastObjectTab==='visibility'?lastObjectTab:'inputs'):
-    !lastObjectTab||lastObjectTab==='inputs'||(lastObjectTab==='text'&&!text)||(lastObjectTab==='coordinates'&&object.type==='path')?'style':lastObjectTab;
+    !lastObjectTab||lastObjectTab==='inputs'||(lastObjectTab==='text'&&!text)||(lastObjectTab==='coordinates'&&hideCoordinates)?'style':lastObjectTab;
   document.querySelectorAll('#objectTabs button').forEach(button=>button.classList.toggle('active',button.dataset.tab===active));
   document.querySelectorAll('.object-tab-panel').forEach(panel=>panel.classList.toggle('active',panel.dataset.panel===active));
   if(position)renderPositionInputs(object);

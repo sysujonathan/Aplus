@@ -35,6 +35,31 @@ def document():
     return dict(revision=0, settings=deepcopy(DEFAULT_SETTINGS), drawings=[], alerts=[])
 
 
+def _validate_xabcd(obj):
+    """Anchor times/prices, not display indexes or screen slopes, define a pattern."""
+    if obj['kind'] != 'path' or len(obj['points']) != 5:
+        raise ValueError('XABCD 需要五个路径锚点')
+
+    def instant(raw):
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError('XABCD 锚点日期无效')
+        stamp = pd.to_datetime(raw, utc=True)
+        if pd.isna(stamp):
+            raise ValueError('XABCD 锚点日期无效')
+        return stamp + pd.Timedelta(days=1, milliseconds=-1) if len(raw) == 10 else stamp
+
+    instant(obj.get('created_at'))
+    if 'patternEditedAt' in obj['web']:
+        instant(obj['web']['patternEditedAt'])
+    dates = [instant(day) for day, _ in obj['points']]
+    prices = [float(price) for _, price in obj['points']]
+    legs = [b-a for a, b in zip(prices, prices[1:])]
+    if (not all(a < b for a, b in zip(dates, dates[1:]))
+            or not all(math.isfinite(price) and price > 0 for price in prices)
+            or 0 in legs or any((a > 0) == (b > 0) for a, b in zip(legs, legs[1:]))):
+        raise ValueError('XABCD 锚点必须按时间递增，高低交替且价格为有限正数')
+
+
 def validate_document(value):
     value = deepcopy(value)
     settings = {**DEFAULT_SETTINGS, **value.get('settings', {})}
@@ -73,6 +98,8 @@ def validate_document(value):
         count = len(obj['points'])
         web = obj.get('web') or {}
         expected = 4 if kind in ('long', 'short') else POINT_COUNTS[kind]
+        if web.get('path_pattern') == 'xabcd':
+            _validate_xabcd(obj)
         if kind == 'fib' and web.get('fibExtension') is True:
             expected = 3
         if count != expected and not (kind == 'path' and count >= 2):
