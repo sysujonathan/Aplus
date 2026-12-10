@@ -123,6 +123,93 @@
     dialog.append(title,description,rows,name,save,hint,button('关闭',()=>dialog.close()));
     document.body.append(dialog);draw();dialog.showModal();
   }
+  // A pin is an independently valued research series, never a tradable OHLC symbol.
+  let spreadStudy = null, spreadLabel = null;
+  const spreadClock = () => (typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff) ||
+    (typeof replayCutoffDate!=='undefined' && replayCutoffDate) || null;
+  const spreadBlind = () => replayActive || Boolean(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff);
+  const spreadEligible = item => item && item.identity===chartBoot.identity && item.source===chartBoot.source &&
+    item.adjustment===chartBoot.adjustment && !chartBoot.externalMarket && activeTimeframeUnit==='daily' &&
+    !['renko','lineBreak','kagi','pointFigure','footprint','range'].includes(indicatorSettings.chart_type) &&
+    item.blind===spreadBlind() && (!item.blind || item.clock===spreadClock()) &&
+    !(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff && !document.querySelector('#linkedReplayCurtain').hidden);
+  const hideSpreadLabel = () => { if(spreadLabel) spreadLabel.hidden=true; };
+  function acceptSpread(v) {
+    if(v==null){spreadStudy=null;hideSpreadLabel();renderWorkspace();return true;}
+    if (!spreadEligible(v) || !/^spread:[a-f0-9]{24}$/.test(v.id||'') || typeof v.formula!=='string' ||
+        v.formula.length>220 || !/^\d{4}-\d\d-\d\d$/.test(v.through) || !Array.isArray(v.rows) ||
+        !v.rows.length || v.rows.length>5000 ||
+        (v.blind && v.through>AplusChartIndicators.replayDayAtClock(spreadClock()))) {
+      showToast('公式口径、图格或回放时点不匹配；未替换现有副图'); return false;
+    }
+    const points=new Map();let last='';
+    for(const row of v.rows) {
+      if (!Array.isArray(row) || row.length!==3 || typeof row[0]!=='string' ||
+          !/^\d{4}-\d\d-\d\d$/.test(row[0]) || row[0]<=last || row[0]>v.through ||
+          (row[1]!==null && !Number.isFinite(row[1])) || typeof row[2]!=='string' || row[2].length>150) {
+        showToast('公式数据日期或取值无效，保留先前图层');return false;
+      }
+      points.set(row[0],[row[1],row[2]]);last=row[0];
+    }
+    const {rows,...meta}=v;spreadStudy={...meta,points};hideSpreadLabel();renderWorkspace();
+    if(!canvas._view?.spreadPane)showToast('已载入公式；图格空间不足时请放大');
+    return true;
+  }
+  window.aplusSpreadPane = (rows,top,bottom) => {
+    hideSpreadLabel();
+    if(!spreadEligible(spreadStudy) || bottom-top<125 || !rows.length) return null;
+    const height=Math.min(108,Math.max(48,Math.round((bottom-top)*.25)));
+    let lo=Infinity,hi=-Infinity, n=0;
+    const values=rows.map(row=>{const value=spreadStudy.points.get(row.date)?.[0];
+      if(Number.isFinite(value)){lo=Math.min(lo,value);hi=Math.max(hi,value);n++;return value;}return null;});
+    return {top:bottom-height,bottom,height,values,n,lo:n?lo:null,hi:n?hi:null,
+      formula:spreadStudy.formula,through:spreadStudy.through,id:spreadStudy.id};
+  };
+  const spreadNumber = v => Number.isFinite(v)?Number(v.toPrecision(7)).toString():'—';
+  window.aplusDrawSpreadPane = (ctx,view) => {
+    const p=view.spreadPane;
+    if(!p || !spreadEligible(spreadStudy))return;
+    const {left,width,right}=view, scale=Math.max(Math.abs(p.hi),Math.abs(p.lo))||1;
+    const hi=p.hi/scale,lo=p.lo/scale;
+    const y=v=>p.top+17+(p.height-21)*(hi===lo?.5:(hi-v/scale)/(hi-lo));
+    ctx.save();ctx.strokeStyle='#394451';ctx.beginPath();ctx.moveTo(left,p.top+.5);
+    ctx.lineTo(width-right,p.top+.5);ctx.stroke();
+    ctx.font='10px Segoe UI';ctx.fillStyle='#9bb7b5';ctx.textAlign='left';
+    ctx.fillText('公式日收盘 '+p.formula+(p.n?'':' · 当前范围无对齐值'),left+3,p.top+12,Math.max(12,view.plotWidth-6));
+    if(p.n){
+      ctx.fillText(spreadNumber(p.hi),width-right+4,p.top+13,Math.max(10,right-6));
+      if(p.hi!==p.lo)ctx.fillText(spreadNumber(p.lo),width-right+4,p.bottom-4,Math.max(10,right-6));
+      ctx.beginPath();ctx.rect(left,p.top+15,view.plotWidth,p.height-15);ctx.clip();
+      ctx.strokeStyle='#65d8b0';ctx.fillStyle='#65d8b0';ctx.lineWidth=1.4;
+      ctx.beginPath();let adjacent=false;
+      p.values.forEach((v,i)=>{if(v==null){adjacent=false;return;}
+        const x=view.xGlobal(view.begin+i),yy=y(v);
+        if(adjacent)ctx.lineTo(x,yy);
+        else {ctx.moveTo(x,yy);ctx.fillRect(x-1,yy-1,2,2);}
+        adjacent=true;});
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+  function spreadHover(event) {
+    const view=canvas._view,p=view?.spreadPane;
+    if(!p || !spreadEligible(spreadStudy)) { hideSpreadLabel();return; }
+    const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
+    if(x<view.left||x>=view.width-view.right||y<p.top||y>p.bottom){hideSpreadLabel();return;}
+    const i=view.begin+Math.floor((x-view.candleLeft)/view.candleWidth);
+    const date=i>=view.begin && i<view.end && i<=replayIndex?bars[i]?.date:null;
+    if(!date){hideSpreadLabel();return;}
+    if(!spreadLabel){
+      spreadLabel=document.createElement('output');spreadLabel.id='spreadStudyReadout';
+      Object.assign(spreadLabel.style,{position:'absolute',pointerEvents:'none',background:'#1b272a',color:'#c2eddf',
+        font:'11px Segoe UI',padding:'2px 5px',zIndex:'2'});document.querySelector('.chart-wrap').append(spreadLabel);
+    }
+    const point=spreadStudy.points.get(date);
+    spreadLabel.textContent=date+' · '+(point && point[0]!=null ? spreadNumber(point[0]) : point?.[1] || '当前配方无该日');
+    spreadLabel.style.left=(view.left+3)+'px';spreadLabel.style.top=(p.top+15)+'px';spreadLabel.hidden=false;
+  }
+  canvas.addEventListener('mousemove', spreadHover);
+  canvas.addEventListener('mouseleave', hideSpreadLabel);
   const actions = {undo:'undoAction',redo:'redoAction',alert:'openAlert',replay:'startReplay',
     snapshot:'snapshot',objects:'togglePanel'};
   const comparisons = new Map();
@@ -328,10 +415,12 @@
       document.body.classList.toggle('workspace-inactive',value!==true);
       return true;
     }
+    if (kind==='spreadCloseStudy') return acceptSpread(value);
     if (kind==='replayLedger') { openReplayLedger(); return true; }
     if (kind==='linkedReplay' && (value === null || (typeof value === 'string' &&
         /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}.*)?$/.test(value)))) {
       setLinkedReplayClock(value);
+      if(spreadStudy && !spreadEligible(spreadStudy)){hideSpreadLabel();renderWorkspace();}
       return true;
     }
     if (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff &&

@@ -22,6 +22,7 @@ def seed(path):
     for i,symbol in enumerate(('sh.600000','sz.000001')):
         v = [float(10+i+n) for n in range(len(days))]
         frame=pd.DataFrame(dict(date=days,open=v,high=v,low=v,close=v,volume=12000))
+        if i==1: frame=frame.drop(index=3).reset_index(drop=True)
         k=save_dataset(store,symbol,frame,'test-spread','不复权')
         store.execute("UPDATE datasets SET created='2026-10-01T00:00:00+00:00' WHERE id=?",(k,))
         records.append((frame,store.rows('SELECT * FROM datasets WHERE id=?',(k,))[0]))
@@ -56,6 +57,34 @@ chartBoot.series.daily=saved;dlg.close();return ok;
 })()"""
 
 
+def native_spread_check(evaluate, store, boot, days):
+    from workbench.spread_study import read_spread
+    study=read_spread(store,'sh.600000-2*sz.000001','test-spread','不复权',days[8],replay=True)
+    payload=dict(id=study.id,formula=study.formula.label,source=study.source,adjustment=study.adjustment,
+                 identity=boot['identity'],blind=True,clock=days[8],through=study.cutoff,
+                 rows=[list(row[:3]) for row in study.rows])
+    assert evaluate("window.aplusWorkspaceCommand({kind:'spreadCloseStudy',value:"+json.dumps(payload)+"})")
+    invalid={**payload,'through':days[9]}
+    assert evaluate("window.aplusWorkspaceCommand({kind:'spreadCloseStudy',value:"+json.dumps(invalid)+"})") is False
+    result=evaluate("""(() => { const v=canvas._view,p=v.spreadPane;
+      if(!p)return {error:'no pane'};
+      const i=p.values.findLastIndex(Number.isFinite),j=p.values.findIndex(value=>value===null);
+      const point=canvas.getBoundingClientRect(), move=k=>canvas.dispatchEvent(new MouseEvent('mousemove',{
+        bubbles:true,clientX:point.left+v.xGlobal(v.begin+k),clientY:point.top+p.top+8}));
+      move(i);const last=document.querySelector('#spreadStudyReadout')?.textContent;
+      move(j);const missing=document.querySelector('#spreadStudyReadout')?.textContent;
+      return {last,missing,initialLow:p.lo,initialHigh:p.hi,n:p.n,identity:chartBoot.symbol,
+        // The spread has its own (negative) scale; original price axis remains positive.
+        originalLow:v.low,subplotTop:p.top,mainBottom:v.top+v.plotHeight};
+    })()""")
+    assert result['n']==8 and result['initialLow']==-20 and result['initialHigh']==-12,result
+    assert result['originalLow']>0 and result['identity']=='sh.600000' and result['subplotTop']>=result['mainBottom']-1,result
+    assert days[8] in result['last'] and '-20' in result['last'] and '缺收盘' in result['missing'],result
+    assert evaluate("""(() => { enterReplay(6,chartBoot.series.daily[6].date);
+      return !canvas._view.spreadPane && document.querySelector('#spreadStudyReadout').hidden; })()""")
+    return result
+
+
 def windows_webview(path):
     import webview
     st,ctx,boot,days=seed(path)
@@ -87,6 +116,7 @@ def windows_webview(path):
             assert got==marks
             rt=w.evaluate_js(RESTORE)
             assert rt['clock']==days[8] and not rt['showing'],rt
+            result['nativeFormulaPane']=native_spread_check(w.evaluate_js,st,boot,days)
             result['nativeWebView2']=rt
         except BaseException:
             result['error']=traceback.format_exc()
@@ -111,6 +141,8 @@ def chromium(path):
         rt=tab.evaluate(RESTORE)
         assert rt == dict(clock=days[8],visible=days[8],playing=False,showing=False),rt
         assert tab.evaluate(MISSING)
+        assert tab.evaluate(RESTORE)['clock']==days[8]
+        print(json.dumps(native_spread_check(tab.evaluate,store,boot,days)))
         print(json.dumps(rt))
         browser.close()
 
@@ -128,7 +160,8 @@ def native_tk(path):
     grid.pack(fill='both',expand=True)
     controls=grid.controls
     # Exercise the actual native menu callbacks with an isolated ready pane.
-    host=SimpleNamespace(token=1,ready=lambda:True,command=lambda _kind,_value:True)
+    sent=[]
+    host=SimpleNamespace(token=1,ready=lambda:True,command=lambda k,v:(sent.append((k,v)),True)[1])
     slot=grid._slots[0]
     old_host=slot._embedded
     slot._embedded=host
@@ -151,6 +184,7 @@ def native_tk(path):
         assert dlg.study is not None,dlg.status.get()
         assert dlg.study.rows[-1][:2]==(days[12],-24.0),dlg.study.rows[-1]
         assert len(dlg.table.get_children())==13 and dlg.canvas.find_all()
+        assert dlg.attach() and sent[-1][0]=='spreadCloseStudy' and sent[-1][1]['rows'][-1][1]==-24.
         lab.filedialog.asksaveasfilename=lambda **kw:str(path/('saved'+kw['defaultextension']))
         dlg.export();dlg.pin()
         assert (path/'saved.csv').exists() and json.loads((path/'saved.json').read_text(encoding='utf-8'))['clock']==days[12]+' 15:01'

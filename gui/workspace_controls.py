@@ -129,6 +129,7 @@ class WorkspaceControls:
         from .replay_spread_lab import open_spread, show_clocks
         sync_menu.add_command(label='各图格回放时点', command=lambda:show_clocks(self))
         sync_menu.add_command(label='公式价差研究（本地日收盘）', command=lambda:open_spread(self))
+        sync_menu.add_command(label='移除活动图格的公式副图', command=lambda:self.command('spreadCloseStudy',None))
         sync_menu.add_separator()
         scope_menu = self._menu(sync_menu)
         for key, label in [('pane','本图'),('layout','当前布局'),('global','全部布局')]:

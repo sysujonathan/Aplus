@@ -963,7 +963,9 @@ function renderWorkspace(mode = 'all') {
   const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom,
     comparisonScales, left, sharedComparison, sharedAxis?.formatReturn)
     : canvas._view?.comparisonPane;
-  const chartBottom = comparisonPane?.top ?? volumePane?.top ?? height - bottom;
+  const belowStudies = comparisonPane?.top ?? volumePane?.top ?? height - bottom;
+  const spreadPane = renderBase ? window.aplusSpreadPane?.(rows,top,belowStudies) : canvas._view?.spreadPane;
+  const chartBottom = spreadPane?.top ?? belowStudies;
   const technicalPanes = renderBase
     ? globalThis.aplusTechnicalPanes?.layout(indicatorSettings,bars,replayIndex,visible,top,chartBottom,
         globalThis.aplusTechnicalPanes.marketContext()) ?? []
@@ -1033,6 +1035,7 @@ function renderWorkspace(mode = 'all') {
   canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal };
   Object.assign(canvas._view, {logarithmic, inverted, toScale, priceAtY:coordinates.priceAtY,
     scaleLow, scaleHigh, sharedComparison, axisPrice});
+  canvas._view.spreadPane = spreadPane;
   canvas._view.comparisonPane = comparisonPane;
   canvas._view.technicalPanes = technicalPanes;
   canvas._view.comparisonScales = comparisonScales;
@@ -1078,6 +1081,7 @@ function renderWorkspace(mode = 'all') {
   drawVolumePane(ctx, canvas._view);
   globalThis.aplusTechnicalPanes?.draw(ctx,canvas._view);
   drawSessionBreaks(ctx, canvas._view);
+  window.aplusDrawSpreadPane?.(ctx,canvas._view);
   window.aplusDrawComparisonPane?.(ctx, canvas._view);
   window.aplusDrawComparisonScales?.(ctx, canvas._view);
   ctx.save(); ctx.beginPath(); ctx.rect(left, top, plotWidth, plotHeight); ctx.clip();

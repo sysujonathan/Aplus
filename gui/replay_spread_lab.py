@@ -105,7 +105,7 @@ class SpreadDialog:
         self.entry = ttk.Entry(bar, textvariable=self.text)
         self.entry.pack(side='left', fill='x', expand=True)
         self.entry.bind('<Return>', lambda _e:self.run())
-        for label, cmd in [('计算',self.run),('保存配方',self.pin),('复现配方',self.reopen),('导出 CSV',self.export)]:
+        for label, cmd in [('计算',self.run),('附到图格',self.attach),('保存配方',self.pin),('复现配方',self.reopen),('导出 CSV',self.export)]:
             ttk.Button(bar, text=label, command=cmd).pack(side='left')
         ttk.Label(self.top, text=f'实际来源：{ctx[4]} · {ctx[5]} · 人民币 · 上界 {ctx[6]} · '
                   + ('盲回放，仅用当时已登记的快照' if ctx[7] else '仅本机正式日线，不含实时参考')).pack(anchor='w', padx=10)
@@ -212,6 +212,18 @@ class SpreadDialog:
             else:
                 c.create_oval(x-1,y-1,x+1,y+1,outline='#68dec3')
             previous = (x,y)
+
+    def attach(self):
+        if not self.valid() or not self.study:
+            return False
+        s = self.study
+        payload = dict(id=s.id,formula=s.formula.label,source=s.source,adjustment=s.adjustment,
+                       identity=self.ctx[2],blind=self.ctx[7],clock=self.ctx[6] if self.ctx[7] else None,
+                       through=s.cutoff,rows=[list(row[:3]) for row in s.rows[-5000:]])
+        ok = self.controls.command('spreadCloseStudy',payload)
+        self.status.set('已发送至活动图格，共用横轴、独立纵轴；仅限相同回放时点、来源及普通日线图。'
+                        if ok else '图格尚未就绪；请稍后再试')
+        return ok
 
     def export(self):
         if not self.valid() or not self.study:
