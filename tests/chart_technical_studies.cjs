@@ -120,7 +120,7 @@ assert.equal(normalize('cci',{}).length,20);
 assert.equal(normalize('cci',{}).source,'close');
 
 const parityRows=rows([10,11,10,12,12,9,10,13,11,10,10,13]).map((row,i)=>({
-  ...row,open:row.close+(i%2 ? .35 : -.2),high:row.high+i*.15
+  ...row,open:row.close+(i%2 ? .35 : -.2),high:row.high+i*.15,volume:i===5?0:100+13*i
 }));
 const parity = [
   ['rsi','value','RSI',{length:3,source:'hlc3'}],
@@ -131,10 +131,49 @@ const parity = [
   ['stochastic','k','%K',{length:4,smooth:2,signal:2}],
   ['stochastic','d','%D',{length:4,smooth:2,signal:2}],
   ['cci','value','CCI',{length:3,source:'hlc3'}],
+  ['sma','value','SMA',{length:3,source:'hl2'}],['wma','value','WMA',{length:3}],
+  ...[['basis','中轨'],['upper','上轨'],['lower','下轨']].map(([key,label])=>['bollinger',key,label,{length:3,factor:1.5}]),
+  ['obv','value','OBV',{}],['mfi','value','MFI',{length:3}],['williams','value','%R',{length:2}],
+  ...[['adx','ADX'],['plus','+DI'],['minus','-DI']].map(([key,label])=>['dmi',key,label,{length:2,smooth:3}]),
+  ...[['k','%K'],['d','%D']].map(([key,label])=>['stochRsi',key,label,{length:2,window:3,smooth:2,signal:2}]),
+  ...[['up','上行'],['down','下行']].map(([key,label])=>['supertrend',key,label,{length:2,factor:.5}]),
 ].map(([kind,plot,label,options])=>({
   study:{kind,plot,settings:normalize(kind,options)},
   values:values(study(kind,parityRows,options),label)
 }));
+
+// Independent hand-computed examples; replay must never borrow later rows.
+const points=rows([1,2,3,2,2]).map((r,i)=>({...r,volume:[10,20,30,40,50][i]}));
+assert.deepEqual(rounded(values(study('sma',points,{length:3}),'SMA')),[null,null,2,2.333333,2.333333]);
+assert.deepEqual(rounded(values(study('wma',points,{length:3}),'WMA')),[null,null,2.333333,2.333333,2.166667]);
+assert.equal(rounded(values(study('bollinger',points,{length:3,factor:2}),'上轨'))[2],3.632993);
+assert.deepEqual(values(study('obv',points,{}),'OBV'),[0,20,50,10,10]);
+const missingVol=points.map((r,i)=>({...r,volumePartial:i===2}));
+assert.deepEqual(values(study('obv',missingVol,{}),'OBV'),[0,20,null,null,null]);
+assert.deepEqual(rounded(values(study('mfi',points,{length:2}),'MFI')),[null,null,100,52.941176,0]);
+assert.deepEqual(values(study('mfi',missingVol,{length:2}),'MFI'),[null,null,null,null,0]);
+assert.deepEqual(values(study('mfi',points.map(r=>({...r,volume:0})),{length:2}),'MFI'),[null,null,null,null,null]);
+assert.deepEqual(rounded(values(study('williams',points,{length:2}),'%R')),[null,-33.333333,-33.333333,-66.666667,-50]);
+assert.deepEqual(rounded(values(study('dmi',points,{length:2,smooth:1}),'+DI')),[null,null,50,25,12.5]);
+assert.deepEqual(rounded(values(study('dmi',points,{length:2,smooth:1}),'ADX')),[null,null,100,0,0]);
+const rise=rows([10,11,12,13,14,15]);
+assert.deepEqual(values(study('stochRsi',rise,{length:2,window:2,smooth:1,signal:1}),'%K'),rise.map(()=>null));
+const trend=study('supertrend',rows([10,10,14,16,9]),{length:2,factor:1});
+assert.deepEqual(values(trend,'上行'),[null,null,10.5,12.75,null]);
+assert.deepEqual(values(trend,'下行'),[null,12,null,null,14.625]);
+for (const entry of parity) {
+  const {kind,settings}=entry.study;
+  for (const n of [0,1,4,8]) {
+    const exposed=compute(kind,parityRows.slice(0,n),settings).plots;
+    const full=compute(kind,parityRows,settings).plots;
+    for (let i=0;i<full.length;i++) assert.deepEqual(exposed[i].values,full[i].values.slice(0,n),kind);
+  }
+}
+const foldedLayout=layout({technical_studies:{rsi:{enabled:true,paneOrder:8,length:2,scalePct:200},
+  dmi:{enabled:true,paneOrder:1,collapsed:true,length:2,smooth:1}}},points,4,{begin:0,end:5},0,400);
+assert.deepEqual(Array.from(foldedLayout,p=>p.id),['dmi','rsi']);
+assert.equal(foldedLayout[0].height,18);assert.deepEqual([foldedLayout[1].low,foldedLayout[1].high],[25,75]);
+assert.ok(foldedLayout[0].plots[0].values.some(Number.isFinite));
 
 const divergenceConfig=normalize('rsi',{length:2,divergence:true,pivotLeft:1,pivotRight:1,pivotMin:1,pivotMax:60});
 const minutesLabel=minute=>`${String(9+Math.floor(minute/60)).padStart(2,'0')}:${String(minute%60).padStart(2,'0')}`;

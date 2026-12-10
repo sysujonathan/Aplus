@@ -6,7 +6,7 @@
   function data(settings,rows,latest,market) {
     if (settings.indicators_visible===false || !settings.technical_studies) return [];
     const inputs=Object.keys(definitions).map(kind=>[kind,normalize(kind,settings.technical_studies[kind] || {})])
-      .filter(([,options])=>options.enabled);
+      .filter(([,options])=>options.enabled).sort((a,b)=>a[1].paneOrder-b[1].paneOrder);
     if (!inputs.length) return [];
     const selected=inputs.map(([,options])=>options.timeframe)
       .filter(unit=>unit!=='chart' && unit!==market.unit);
@@ -23,7 +23,7 @@
       return cache.data;
     }
     const prefix=rows.slice(0,latest+1);
-    const calculated=inputs.map(([id,options])=>({id,label:definitions[id].label,...project(id,prefix,options,market)}));
+    const calculated=inputs.map(([id,options])=>({id,label:definitions[id].label,collapsed:options.collapsed,scalePct:options.scalePct,...project(id,prefix,options,market)}));
     cache={key,rows,first,last,latest,refs,data:calculated};
     return calculated;
   }
@@ -52,11 +52,18 @@
   function layout(settings,rows,latest,visible,top,bottom,market={}) {
     const studies=data(settings,rows,latest,market);
     if (!studies.length) return [];
-    const height=Math.min(96,Math.floor((bottom-top)*.52/studies.length));
-    if (height<13) return [];
-    return studies.map((study,index)=>{
-      const paneTop=bottom-(studies.length-index)*height;
-      const [low,high]=domain(study,visible.begin,visible.end);
+    const budget=Math.max(0,Math.floor((bottom-top)*.52));
+    const header=Math.min(18,Math.floor(budget/studies.length));
+    if (header<1) return [];
+    const folded=studies.filter(s=>s.collapsed).length;
+    const largeHeight=Math.min(96,Math.floor((budget-folded*header)/Math.max(1,studies.length-folded)));
+    let cursor=bottom-(folded*header+(studies.length-folded)*largeHeight);
+    return studies.map(study=>{
+      const height=study.collapsed?header:largeHeight;
+      const paneTop=cursor;cursor+=height;
+      const [min,max]=domain(study,visible.begin,visible.end);
+      const mid=(min+max)/2,span=(max-min)*50/study.scalePct;
+      const low=mid-span,high=mid+span;
       const title=height>=29 ? 13 : 2;
       const y=value=>paneTop+height-3-(value-low)/(high-low)*(height-title-4);
       return {...study,top:paneTop,bottom:paneTop+height,height,y,low,high};
@@ -95,6 +102,11 @@
       ctx.textAlign='left';
       ctx.strokeStyle='#363b47';
       ctx.beginPath();ctx.moveTo(view.left,pane.top+.5);ctx.lineTo(view.width,pane.top+.5);ctx.stroke();
+      if (pane.collapsed || pane.height<13) {
+        ctx.beginPath();ctx.rect(view.left,pane.top,view.width-view.left,pane.height);ctx.clip();
+        ctx.fillStyle='#c8d0df';ctx.fillText((pane.collapsed?'▸ ':'')+pane.label,view.left+5,pane.top+Math.min(12,pane.height-1));
+        ctx.restore();continue;
+      }
       ctx.save();
       ctx.beginPath();ctx.rect(view.left,pane.top+1,view.plotWidth,pane.height-1);ctx.clip();
       ctx.strokeStyle='#657087';
@@ -139,7 +151,7 @@
       ctx.fillText(legend,view.left+5,pane.top+titleSize+2,Math.max(1,view.plotWidth-10));
       if (pane.height>=36) {
         ctx.fillStyle='#929caf';
-        const ticks=pane.bounds ?? (pane.levels?.length ? [pane.high,...pane.levels,pane.low] : [pane.high,pane.low]);
+        const ticks=pane.scalePct===100 && pane.bounds ? pane.bounds : [pane.high,...(pane.levels||[]).filter(v=>v>pane.low&&v<pane.high),pane.low];
         let lastY=-Infinity;
         for (const yValue of [...new Set(ticks)].sort((a,b)=>b-a)) {
           const y=pane.y(yValue);

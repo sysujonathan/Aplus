@@ -216,6 +216,8 @@ def child(session):
                           }
                         })()""")
                         assert result is True,result
+                        catalog_path=Path(__file__).with_name('technical_catalog_workflow.js')
+                        assert window.evaluate_js(catalog_path.read_text(encoding='utf-8')) is True
                         window.evaluate_js("""window.studyTemplateResult=null;
                           (async () => {
                             await openIndicatorTemplates();

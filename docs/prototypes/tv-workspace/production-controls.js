@@ -276,6 +276,18 @@ function setTechnicalStudy(kind,changes) {
   renderWorkspace();
 }
 
+function moveTechnicalPane(kind,delta) {
+  const stored=indicatorSettings.technical_studies || {};
+  const active=Object.keys(AplusTechnicalStudies.definitions).filter(k=>stored[k]?.enabled)
+    .sort((a,b)=>AplusTechnicalStudies.normalize(a,stored[a]).paneOrder-AplusTechnicalStudies.normalize(b,stored[b]).paneOrder);
+  const index=active.indexOf(kind), other=index+delta;
+  if (index<0 || other<0 || other>=active.length) return;
+  [active[index],active[other]]=[active[other],active[index]];
+  rememberObjects();
+  indicatorSettings.technical_studies={...stored,...Object.fromEntries(active.map((k,i)=>[k,{...stored[k],paneOrder:i+1}]))};
+  savePrototypeState();updateObjectTree();renderWorkspace();
+}
+
 function openTechnicalStudySettings(kind) {
   const definition=AplusTechnicalStudies.definitions[kind];
   const previous=indicatorSettings.technical_studies?.[kind];
@@ -303,6 +315,7 @@ function openTechnicalStudySettings(kind) {
       control.type=typeof fallback==='number' ? 'number' : 'color';
       if (choices) {
         [control.min,control.max]=choices;
+        if (choices[2]) control.step=choices[2];
         control.required=true;
       }
       control.value=values[key];
@@ -635,9 +648,12 @@ let editingAlertDrawingId = null;
 let editingStudyAlert = null;
 const studyAlertPlots = {
   rsi:{value:'RSI'},macd:{main:'MACD 主线',signal:'信号线',histogram:'柱值'},
-  atr:{value:'ATR'},stochastic:{k:'%K',d:'%D'},cci:{value:'CCI'}
+  atr:{value:'ATR'},stochastic:{k:'%K',d:'%D'},cci:{value:'CCI'},
+  sma:{value:'SMA'},wma:{value:'WMA'},bollinger:{basis:'中轨',upper:'上轨',lower:'下轨'},
+  obv:{value:'OBV'},mfi:{value:'MFI'},dmi:{adx:'ADX',plus:'+DI',minus:'-DI'},
+  williams:{value:'%R'},stochRsi:{k:'%K',d:'%D'},supertrend:{up:'上行',down:'下行'}
 };
-const studyAlertThreshold = {rsi:70,macd:0,atr:1,stochastic:80,cci:100};
+const studyAlertThreshold = {rsi:70,macd:0,atr:1,stochastic:80,cci:100, sma:1,wma:1,bollinger:1,obv:0,mfi:80,dmi:25,williams:-20,stochRsi:80,supertrend:1};
 const studyAlertConditions = ['cross','cross_up','cross_down','above','below'];
 const rsiDivergenceLabels={rsi_bullish_divergence:'确认底背离',rsi_bearish_divergence:'确认顶背离'};
 for (const [value,label] of Object.entries(rsiDivergenceLabels)) {
@@ -706,7 +722,7 @@ function syncStudyAlertFields(resetThreshold = false) {
   if (!study) {info.textContent='当前图表没有可用于本机提醒的指标周期';return;}
   timeframe.value=editingStudyAlert?.timeframe || storedAlertPeriod(studyAlertUnit(study.settings));
   const fields=AplusTechnicalStudies.fields(kind).filter(([key])=>Object.hasOwn(study.settings,key)
-    && !['timeframe','waitClose','color','signalColor','lower','upper','divergence'].includes(key)
+    && !['timeframe','waitClose','color','signalColor','lower','upper','divergence','paneOrder','collapsed','scalePct'].includes(key)
     && (divergence || !key.startsWith('pivot')));
   const inputs=fields.map(([key,label,,choices])=>label+' '+(choices?.[study.settings[key]] && !Array.isArray(choices)
     ? choices[study.settings[key]] : study.settings[key])).join(' · ');
@@ -976,6 +992,7 @@ function openSessionProfileSettings() {
       control.type='number';
       control.required=true;
       [control.min,control.max]=choices;
+        if (choices[2]) control.step=choices[2];
       control.value=value;
     }
     label.append(control);

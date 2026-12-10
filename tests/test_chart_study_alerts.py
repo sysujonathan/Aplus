@@ -118,3 +118,23 @@ def test_bridge_saves_immutable_parameters_and_reseeds_on_edit(tmp_path):
     with pytest.raises(ValueError, match='阈值'):
         bridge.create_study_alert({'kind':'rsi', 'plot':'value', 'settings':{}},
                                   'daily', 'above', 101, 'RSI', 'once', None)
+
+def test_volume_and_negative_williams_alerts_reject_partial_data_and_replay():
+    rows = sample_frame(minutes=True)
+    rows['volume'] = [0.0, 10., 30., 50.]
+    rows['close'] = [7., 8., 7., 6.]
+    rows['open'] = rows.close
+    rows['high'], rows['low'] = rows.close + 1, rows.close - 1
+    now = '2026-11-17T10:04:00+08:00'
+    for kind, threshold, options in [('obv', -40, {}), ('williams', -60, {'length':2})]:
+        alert = create_alert(name=kind, code='sh.600000', source='腾讯分钟行情', adjustment='不复权',
+                             timeframe='1m', target='technical', condition='below', value=threshold,
+                             frame=rows.iloc[:3], study={'kind':kind,'plot':'value','settings':options})
+        assert evaluate_alert(alert, rows, now=now, replay=True) == (alert, None)
+        checked, event = evaluate_alert(alert, rows, now=now)
+        assert event is not None and event['study_value'] < threshold
+        assert evaluate_alert(checked, rows, now=now) == (checked, None)
+        if kind == 'obv':
+            bad = rows.copy()
+            bad['volume_partial'] = [False,True,False,False]
+            assert evaluate_alert(alert, bad, now=now)[1] is None

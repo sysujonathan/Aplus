@@ -35,15 +35,34 @@
       ['upper','上轨',80,band],['lower','下轨',20,band],['color','%K 线色','#72a7fc'],['signalColor','%D 线色','#f4ab62'],
     ]},
   };
+  // The same study and plot IDs are persisted in templates and local alert snapshots.
+  const inputLength=(label,n)=>['length',label,n,lengths];
+  const sourceInput=['source','价格来源','close',sourceNames];
+  const color=(label='#72a7fc')=>['color','主线颜色',label];
+  const otherColor=['signalColor','第二条线色','#f4ab62'];
+  const factor=(label,n)=>['factor',label,n,[.01,50,.01]];
+  Object.assign(definitions,{
+    sma:{label:'SMA 简单移动平均',fields:[inputLength('周期',9),sourceInput,color()]},
+    wma:{label:'WMA 加权移动平均',fields:[inputLength('周期',9),sourceInput,color()]},
+    bollinger:{label:'BB 独立布林带',fields:[inputLength('周期',20),sourceInput,factor('标准差倍数',2),color(),otherColor]},
+    obv:{label:'OBV 能量潮',fields:[color()]},
+    mfi:{label:'MFI 资金流量指数',fields:[inputLength('周期',14),color()]},
+    dmi:{label:'DMI 趋向指标（含 ADX）',fields:[inputLength('DI 周期',14),['smooth','ADX 平滑',14,lengths],color(),otherColor]},
+    williams:{label:'Williams %R 威廉指标',fields:[inputLength('回看周期',14),color()]},
+    stochRsi:{label:'Stoch RSI 随机相对强弱',fields:[inputLength('RSI 周期',14),['window','随机回看周期',14,lengths],
+      ['smooth','%K 平滑',3,lengths],['signal','%D 平滑',3,lengths],sourceInput,color(),otherColor]},
+    supertrend:{label:'Supertrend 超级趋势',fields:[inputLength('ATR 周期',10),factor('ATR 倍数',3),color('#48b59b'),otherColor]},
+  });
   const fields=kind=>[...definitions[kind].fields,['timeframe','计算周期','chart',timeframes],
-    ['waitClose','等待高周期收盘',true]];
+    ['waitClose','等待高周期收盘',true], ['paneOrder','副图顺序（上至下）',Object.keys(definitions).indexOf(kind)+1,[1,64]],
+    ['collapsed','收起副图（保留读数）',false],['scalePct','独立纵轴放大（%）',100,[25,400]]];
 
   function normalize(kind,settings = {}) {
     const checked={enabled:settings.enabled===true};
     for (const [key,,fallback,choices] of fields(kind)) {
       const value=settings[key];
       const valid = typeof fallback==='boolean' ? typeof value==='boolean'
-        : Array.isArray(choices) ? Number.isInteger(value) && value>=choices[0] && value<=choices[1]
+        : Array.isArray(choices) ? (choices.length===3 ? Number.isFinite(value) : Number.isInteger(value)) && value>=choices[0] && value<=choices[1]
         : choices ? typeof value==='string' && Object.hasOwn(choices,value)
           : typeof value==='string' && /^#[\da-f]{6}$/i.test(value);
       checked[key]=valid ? value : fallback;
@@ -147,8 +166,76 @@
     return result;
   }
 
+  const finite=Number.isFinite;
+  const validVol=row=>finite(row.volume) && row.volume>=0 && row.volumePartial!==true && row.volume_partial!==true;
+  const validHlc=row=>finite(row.high) && finite(row.low) && finite(row.close) && row.low<=row.close && row.close<=row.high;
+  const line=(label,values,color)=>({label,values,color});
+
+  function flowStudy(kind,rows,n) {
+    if (kind==='obv') {
+      let total=0,broken=false;
+      return rows.map((r,i)=>{
+        // A cumulative series cannot be reconstructed after an unknown contribution.
+        if (!finite(r.close) || !validVol(r)) broken=true;
+        if (broken) return null;
+        if (i) total+=Math.sign(r.close-rows[i-1].close)*r.volume;
+        return total;
+      });
+    }
+    const price=rows.map(r=>validHlc(r) ? (r.high+r.low+r.close)/3 : null);
+    const flow=rows.map((r,i)=>validVol(r) && finite(price[i]) && finite(price[i-1])
+      ? Math.sign(price[i]-price[i-1])*price[i]*r.volume : null);
+    let pos=0,neg=0,missing=0;
+    return flow.map((v,i)=>{
+      const update=(x,d)=>{if (!finite(x)) missing+=d; else if (x>0) pos+=d*x; else neg-=d*x;};
+      update(v,1);
+      if (i>=n) update(flow[i-n],-1);
+      return i+1>=n && !missing && pos+neg>0 ? Math.max(0,Math.min(100,100*pos/(pos+neg))) : null;
+    });
+  }
+
+  function movement(rows,cfg) {
+    const plus=[],minus=[],tr=[];
+    rows.forEach((r,i)=>{
+      const prev=rows[i-1];
+      if (!prev || !validHlc(prev) || !validHlc(r)) {plus.push(null);minus.push(null);tr.push(null);return;}
+      const up=r.high-prev.high, down=prev.low-r.low;
+      plus.push(up>down && up>0 ? up : 0);minus.push(down>up && down>0 ? down : 0);
+      tr.push(Math.max(r.high-r.low,Math.abs(r.high-prev.close),Math.abs(r.low-prev.close)));
+    });
+    const ranges=moving(tr,cfg.length,'rma');
+    const di=xs=>moving(xs,cfg.length,'rma').map((v,i)=>finite(v) && ranges[i]>0 ? 100*v/ranges[i] : null);
+    const p=di(plus),m=di(minus);
+    const dx=p.map((v,i)=>!finite(v) || !finite(m[i]) ? null : v+m[i]===0 ? 0 : 100*Math.abs(v-m[i])/(v+m[i]));
+    return {bounds:[0,100],plots:[line('ADX',moving(dx,cfg.smooth,'rma'),cfg.color),line('+DI',p,cfg.signalColor),line('-DI',m,'#cc818b')]};
+  }
+
+  function trendBands(rows,cfg) {
+    // Do not connect a trend segment over an unknown OHLC row; rebuild its ATR warm-up.
+    let upper,lower,prevClose,bull=false,seed=0,count=0,range;
+    const up=[],down=[];
+    rows.forEach(r=>{
+      let plotted=null;
+      if (!validHlc(r)) {upper=lower=prevClose=range=undefined;bull=false;count=seed=0;}
+      else {
+        const tr=finite(prevClose) ? Math.max(r.high-r.low,Math.abs(r.high-prevClose),Math.abs(r.low-prevClose)) : r.high-r.low;
+        if (finite(range)) range=(range*(cfg.length-1)+tr)/cfg.length;
+        else {seed+=tr;count++;if(count===cfg.length)range=seed/count;}
+        if(finite(range)) {
+          const mid=(r.high+r.low)/2,bu=mid+cfg.factor*range,bl=mid-cfg.factor*range,first=!finite(upper);
+          upper=first || bu<upper || prevClose>upper ? bu : upper;
+          lower=first || bl>lower || prevClose<lower ? bl : lower;
+          bull=!first && (bull ? r.close>=lower : r.close>upper);
+          plotted=bull?lower:upper;
+        }
+        prevClose=r.close;
+      }
+      up.push(bull?plotted:null);down.push(bull?null:plotted);
+    });
+    return {plots:[line('上行',up,cfg.color),line('下行',down,cfg.signalColor)]};
+  }
+
   function compute(kind,rows,config,closed=rows.length) {
-    const line=(label,values,color)=>({label,values,color});
     if (kind==='atr') return {floor:0,plots:[line('ATR',atr(rows,config.length,config.method),config.color)]};
     if (kind==='stochastic') {
       const [k,d]=stochastic(rows,config.length,config.smooth,config.signal);
@@ -157,6 +244,24 @@
     }
     const fields=sourceFields[config.source] || [config.source];
     const prices=rows.map(row=>fields.every(key=>Number.isFinite(row[key])) ? source(row,config.source) : null);
+    if (kind==='sma' || kind==='wma') return {plots:[line(kind.toUpperCase(),moving(prices,config.length,kind),config.color)]};
+    if (kind==='bollinger') {
+      const bands=smooth(prices,[],'sma_bb',config.length,config.factor);
+      return {plots:[line('中轨',bands.values,config.color),line('上轨',bands.upper,config.signalColor),line('下轨',bands.lower,config.signalColor)]};
+    }
+    if (kind==='obv' || kind==='mfi') return {...(kind==='mfi' ? {bounds:[0,100],levels:[20,80]} : {}),
+      plots:[line(kind.toUpperCase(),flowStudy(kind,rows,config.length),config.color)]};
+    if (kind==='dmi') return movement(rows,config);
+    if (kind==='williams') {
+      const [k]=stochastic(rows,config.length,1,1);
+      return {bounds:[-100,0],levels:[-80,-20],plots:[line('%R',k.map(v=>finite(v)?v-100:null),config.color)]};
+    }
+    if (kind==='stochRsi') {
+      const points=rsi(prices,config.length).map(v=>({low:v,high:v,close:v}));
+      const [k,d]=stochastic(points,config.window,config.smooth,config.signal);
+      return {bounds:[0,100],levels:[20,80],plots:[line('%K',k,config.color),line('%D',d,config.signalColor)]};
+    }
+    if (kind==='supertrend') return trendBands(rows,config);
     if (kind==='rsi') {
       const values=rsi(prices,config.length);
       return {bounds:[0,100],levels:[config.lower,config.upper],plots:[line('RSI',values,config.color)],

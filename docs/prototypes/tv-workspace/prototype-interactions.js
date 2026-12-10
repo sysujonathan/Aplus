@@ -2744,6 +2744,10 @@ function openPlotMenu(event) {
   if (studyPane) {
     const choices=[['指标设置',()=>openTechnicalStudySettings(studyPane.id)],
       ['移除指标',()=>setTechnicalStudy(studyPane.id,{enabled:false})]];
+    const paneIndex=view.technicalPanes.indexOf(studyPane);
+    choices.push([studyPane.collapsed ? '展开副图' : '收起副图',()=>setTechnicalStudy(studyPane.id,{collapsed:!studyPane.collapsed})]);
+    if (paneIndex>0) choices.push(['上移副图',()=>moveTechnicalPane(studyPane.id,-1)]);
+    if (paneIndex+1<view.technicalPanes.length) choices.push(['下移副图',()=>moveTechnicalPane(studyPane.id,1)]);
     if (typeof studyAlertKinds==='function' && studyAlertKinds().includes(studyPane.id))
       choices.splice(1,0,['添加指标提醒',()=>window.openAlertEditor(null,null,studyPane.id)]);
     if (window.aplusChartDataWindow) choices.push(dataWindow);
@@ -3972,8 +3976,8 @@ document.querySelector('#createAlert').addEventListener('click', async () => {
   if (kind==='movement'&&(!Number.isInteger(lookback)||lookback<1||lookback>500)) { showToast('回看K线数量必须为 1～500'); return; }
   const study=technical ? selectedStudyAlert() : null;
   if (technical && (!study || replayActive)) {showToast('请在行情图选择已加载的指标周期');return;}
-  if (technical && ((['rsi','stochastic'].includes(study.kind) && (value<0||value>100)) ||
-      (study.kind==='atr' && value<0))) {showToast('指标阈值超出有效范围');return;}
+  if (technical && ((['rsi','stochastic','mfi','dmi','stochRsi'].includes(study.kind) && (value<0||value>100)) ||
+      (study.kind==='williams' && (value< -100 || value>0)) || (study.kind==='atr' && value<0))) {showToast('指标阈值超出有效范围');return;}
   try {
     if (typeof editingAlertId !== 'undefined' && editingAlertId) {
       const patch = {
