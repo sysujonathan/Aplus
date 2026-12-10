@@ -172,6 +172,7 @@
     const compact=view.candleWidth<18;
     const stackSize=showFootprint && config.stacked===true ? model.stackSize(config.stack_levels) : 0;
     if (showFootprint) {
+      window.AplusEstimatedFootprint?.begin(view,options,cutoff);
       const digits=new Intl.NumberFormat('zh-CN',{notation:'compact',maximumFractionDigits:1}).format;
       view.rows.forEach((row,i)=>{
         const stamp=volume.minuteStamp(row.date);
@@ -180,12 +181,14 @@
         if (!sample) {gaps=true;return;}
         const profile=model.footprint(sample.rows,bins,area,(Number(config.imbalance)||300)/100);
         if (!profile) {gaps=true;return;}
+        window.AplusEstimatedFootprint?.capture(row,sample,profile,config,stackSize);
         footprintCount++;
         finest.add(sample.size);
         const center=view.xGlobal(view.begin+i);
         if (!compact) drawFootprint(ctx,view,profile,center,digits,sample.size);
         if (stackSize) drawStacks(ctx,view,model.stackedImbalances(profile.levels,stackSize),center);
       });
+      window.AplusEstimatedFootprint?.finish();
     }
     ctx.restore();
     const details=[...finest].sort((a,b)=>a-b).map(value=>value+'分').join('/');

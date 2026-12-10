@@ -143,7 +143,8 @@
 
   function footprint(rows,bins,area,threshold) {
     let previous, direction='up';
-    const directions = new Map(rows.map(row => {
+    // A zero-share placeholder is not a trade and cannot flip the direction of a later doji.
+    const directions = new Map(rows.filter(row=>row.volume>0).map(row => {
       const movement = row.close-row.open || row.close-(previous ?? row.close);
       if (movement) direction = movement > 0 ? 'up' : 'down';
       previous = row.close;

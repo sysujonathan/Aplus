@@ -991,6 +991,7 @@ function openSessionProfileSettings() {
   apply.type='submit';
   apply.textContent='应用';
   form.append(note,apply);
+  window.AplusEstimatedFootprint?.attach(form);
   form.addEventListener('submit',event=>{
     event.preventDefault();
     if (!form.reportValidity()) return;

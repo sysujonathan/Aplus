@@ -207,6 +207,19 @@ class ChartSessionBridge:
                 return {'rows': []}
         return result
 
+    def read_estimated_footprint(self, request, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            current = self.current
+            if current is None:
+                raise ValueError('没有当前足迹图格')
+        result = current.read_estimated_footprint(request)
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is not current:
+                raise ValueError('图格已切换，不接收旧估算')
+            return result
+
     def read_public_footprint(self, reload, unit, cutoff=None, ticks=1, ratio=300, stacks=0, session_token=None):
         with self._lock:
             self._check_token(session_token)

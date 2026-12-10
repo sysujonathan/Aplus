@@ -203,6 +203,7 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
     shutil.copyfile(application_icon(), target / 'app.ico')
     shutil.copyfile(ASSETS / 'chart-data-window.js', target / 'chart-data-window.js')
     shutil.copyfile(ASSETS / 'public-footprint-view.js', target / 'public-footprint-view.js')
+    shutil.copyfile(ASSETS / 'estimated-footprint-view.js', target / 'estimated-footprint-view.js')
     if boot.get('embedded'):
         html = html.replace('<body>', '<body class="embedded">')
     # The same slot reloads after switching symbols. Give changed assets new
@@ -275,6 +276,11 @@ def run_session(session_path):
             def choose(name):
                 return window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
                                                  file_types=('CSV 数据 (*.csv)',))
+            if isinstance(data, dict) and data.get('kind') == 'tencentEstimatedFootprint':
+                from .estimated_footprint import export
+                def selected(token):
+                    return bool(window.evaluate_js('Boolean(window.AplusEstimatedFootprint?.selected(' + json.dumps(token) + '))'))
+                return export(bridge, data, choose, session_token, selected)
             if isinstance(data, dict) and data.get('kind') == 'officialBtcFootprint':
                 from .chart_export import export_official_footprint
                 return export_official_footprint(bridge, data, choose, session_token)

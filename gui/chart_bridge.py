@@ -577,6 +577,13 @@ class ChartBridge:
                         "alerts": _native(document["alerts"])}
             raise ValueError("提醒状态持续更新，请稍后重试保存；本窗口修改仍保留")
 
+    def read_estimated_footprint(self, request, session_token=None):
+        from .estimated_footprint import project
+        from workbench.live_minutes import cached_tencent_period
+        with self._write_lock:
+            return project(self.boot, request, self._clock(),
+                           lambda unit: cached_tencent_period(self.store, self.boot['symbol'], unit))
+
     def read_public_footprint(self, reload, unit, cutoff=None, ticks=1, ratio=300, stacks=0, session_token=None):
         from time import monotonic
         from workbench.public_trade_footprint import CODE, SOURCE, load_window, project
