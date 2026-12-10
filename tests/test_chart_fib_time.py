@@ -66,8 +66,9 @@ def test_legacy_renderer_does_not_draw_or_bulk_delete_as_an_ordinary_path():
     assert legacy.history.value['drawings']==[item]
 
 
-def test_native_asset_and_meaningful_javascript_cases():
+@pytest.mark.parametrize('script', ['chart_fib_time.cjs', 'chart_tv_bundle_regression.cjs'])
+def test_native_asset_and_meaningful_javascript_cases(script):
     node = shutil.which('node')
     if not node: pytest.skip('Node is needed for canvas-geometry tests')
-    result = subprocess.run([node,str(ROOT/'tests/chart_fib_time.cjs')], capture_output=True, encoding='utf-8')
-    assert result.returncode == 0, result.stderr
+    result = subprocess.run([node, str(ROOT/'tests'/script)], capture_output=True, encoding='utf-8', timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
