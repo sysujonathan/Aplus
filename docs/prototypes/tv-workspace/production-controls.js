@@ -497,9 +497,14 @@ function collectChartData() {
       add(label, values, options.offset);
     };
     band('自动锚定 VWAP', 0);
-    for (const multiplier of options.bands.filter(value => value > 0)) {
-      band(`VWAP 上轨 ${multiplier}`, multiplier);
-      band(`VWAP 下轨 ${multiplier}`, -multiplier);
+    const {bands} = options;
+    for (const [slot, multiplier] of bands.entries()) {
+      if (!(multiplier > 0)) continue;
+      // Keep existing headers for distinct multipliers; duplicates need their original slot.
+      const suffix = bands.indexOf(multiplier) === bands.lastIndexOf(multiplier)
+        ? multiplier : `${multiplier}（带 ${slot + 1}）`;
+      band(`VWAP 上轨 ${suffix}`, multiplier);
+      band(`VWAP 下轨 ${suffix}`, -multiplier);
     }
   }
   for (const {label, values} of globalThis.aplusTechnicalPanes?.readouts() ?? []) {

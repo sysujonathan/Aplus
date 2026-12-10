@@ -45,6 +45,25 @@ assert.equal(data.rows[2][data.indicators.indexOf('VWAP 上轨 2')+10],10.2);
 assert.deepEqual(data.indicators.slice(-2),['sh.513000 收盘','sz.159570 收盘']);
 assert.deepEqual(data.rows.map(row=>row.slice(-2)),[[2.135123456,null],[null,null],[null,null],[9,null]]);
 
+// Nondefault multipliers keep their legacy headers unless they collide; disabled slots
+// stay absent and four enabled sides keep their raw values and pre-anchor nulls.
+const defaultVwap = context.autoVwapOptions, originalRows = data.rows;
+const checkBands = (bands) => {
+  context.autoVwapOptions = () => ({...defaultVwap(), bands});
+  return snapshot();
+};
+const duplicate = checkBands([0,.5,.5]);
+const labels = ['VWAP 上轨 0.5（带 2）','VWAP 下轨 0.5（带 2）','VWAP 上轨 0.5（带 3）','VWAP 下轨 0.5（带 3）'];
+assert.deepEqual(duplicate.indicators.filter(key => key.startsWith('VWAP ')),labels);
+assert.equal(new Set(duplicate.indicators).size, duplicate.indicators.length);
+const bandValues = (data,row,labels) => labels.map(key => data.rows[row][10+data.indicators.indexOf(key)]);
+assert.deepEqual(bandValues(duplicate,0,labels),[null,null,null,null]);
+assert.deepEqual(bandValues(duplicate,2,labels),[10.05,9.95,10.05,9.95]);
+assert.deepEqual(duplicate.rows.map(row => row.slice(0,10)),originalRows.map(row => row.slice(0,10)));
+assert.deepEqual(duplicate.rows.map(row => row.slice(-2)),originalRows.map(row => row.slice(-2)));
+assert.deepEqual(checkBands([0,2.5,0]).indicators.filter(key => key.startsWith('VWAP ')),['VWAP 上轨 2.5','VWAP 下轨 2.5']);
+context.autoVwapOptions = defaultVwap;
+
 // The replay still retains future coordinate slots. Positive or negative
 // plot shifts only use source values at or before the replay watermark.
 context.replayActive = true;

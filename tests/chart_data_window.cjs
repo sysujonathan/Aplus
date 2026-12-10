@@ -73,6 +73,8 @@ assert.equal(fields()['EMA 20'], '2.1111');
 assert.equal(fields()['EMA 12（叠加）'], '2.120');
 assert.equal(fields()['比较标的 收盘'], '3.132');
 assert.equal(fields()['自动锚定 VWAP'], '—');
+assert.equal(fields()['VWAP 上轨 1'], '—');
+assert.equal(fields()['VWAP 下轨 2'], '—');
 
 const firstPoint = {index:0,x:220,y:170};
 view.beginHold(firstPoint, 1);
@@ -105,6 +107,24 @@ assert.equal(fields().成交量, '—');
 assert.equal(fields()['自动锚定 VWAP'], '2.135');
 assert.equal(fields()['VWAP 下轨 2'], '2.125');
 assert.equal(fields()['比较标的 收盘'], '—');
+// Duplicates are legal; keep the original slot even if band 1 is disabled.
+view.setAutoVwap({offset:0, bandMode:'deviation', bands:[0,.5,.5]}, [{index:1, value:2.135, deviation:.01}]);
+view.refresh();
+const bandLabels = ['VWAP 上轨 0.5（带 2）','VWAP 下轨 0.5（带 2）',
+  'VWAP 上轨 0.5（带 3）','VWAP 下轨 0.5（带 3）'];
+assert.deepEqual(Object.keys(fields()).filter(key => key.startsWith('VWAP ')), bandLabels);
+assert.deepEqual(bandLabels.map(key => fields()[key]), ['2.140','2.130','2.140','2.130']);
+view.point(0);
+view.beginHold(firstPoint, 1);
+timer();
+for (const list of [nodes.chartDataValues, floatValues]) {
+  assert.deepEqual(list.children.map(line => line.children[0].textContent).filter(key => key.startsWith('VWAP ')), bandLabels);
+  assert.deepEqual(bandLabels.map(key => fields(list)[key]), ['—','—','—','—']);
+}
+view.endHold(1);
+view.setAutoVwap({offset:0, bandMode:'deviation', bands:[0,2.5,0]}, [{index:1, value:2.135, deviation:.01}]);
+view.point(1);
+assert.deepEqual(Object.keys(fields()).filter(key => key.startsWith('VWAP ')), ['VWAP 上轨 2.5','VWAP 下轨 2.5']);
 state.heikinAshiAt = index => index === 1 ? {...state.bars[index], close:2.1435} : null;
 view.refresh();
 assert.equal(fields().原始收盘, '2.144');

@@ -109,13 +109,14 @@
       const {options, points} = autoVwap;
       const point = points[index - options.offset - (points[0]?.index ?? 0)];
       fields.push(['自动锚定 VWAP', price(point?.value)]);
-      if (point) {
-        const span = options.bandMode === 'percentage' ? point.value / 100 : point.deviation;
-        for (const [band, multiplier] of options.bands.entries()) {
-          if (!(multiplier > 0)) continue;
-          fields.push([`VWAP 上轨 ${band + 1}`, price(point.value + span * multiplier)],
-            [`VWAP 下轨 ${band + 1}`, price(point.value - span * multiplier)]);
-        }
+      const {bands} = options;
+      const span = point && (options.bandMode === 'percentage' ? point.value / 100 : point.deviation);
+      for (const [slot, multiplier] of bands.entries()) {
+        if (!(multiplier > 0)) continue;
+        const suffix = bands.indexOf(multiplier) === bands.lastIndexOf(multiplier)
+          ? multiplier : `${multiplier}（带 ${slot + 1}）`;
+        fields.push([`VWAP 上轨 ${suffix}`, price(point && point.value + span * multiplier)],
+          [`VWAP 下轨 ${suffix}`, price(point && point.value - span * multiplier)]);
       }
     }
   }
