@@ -847,7 +847,8 @@ class ChartGrid(ttk.Frame):
         if len(self._comparison_queue) >= 5:
             self.controls.caption.set('已有五个比较请求在排队，请稍候')
             return False
-        self._comparison_queue.append((host, host.token, item.source, code))
+        record = (self._slots[self._active_slot]._workspace_context or {}).get('record') or {}
+        self._comparison_queue.append((host, host.token, record.get('source') or item.source, code, record.get('adjustment')))
         if len(self._comparison_queue) == 1:
             self._comparison_reader.submit(self._comparison_queue[0])
             self.after(50, self._poll_comparison)
@@ -865,34 +866,16 @@ class ChartGrid(ttk.Frame):
             self._comparison_live.close()
 
     def _load_comparison(self, request, check):
-        from .data import latest_market_dataset
-        from workbench.market import load_dataset
-        from workbench.live_minutes import PERIODS, cached_tencent_period
-        from .chart_bridge import _bars, _resample
-        _, _, source, code = request
-        series = {}
-        for unit in PERIODS:
-            check()
-            rows = cached_tencent_period(self.store, code, unit)
-            if len(rows) >= 2:
-                series[unit] = rows
-        record = latest_market_dataset(self.store, code, timeframe='daily', source=source)
-        if record:
-            frame, record = load_dataset(self.store, record['id'])
-            series.update(daily=_bars(frame), weekly=_bars(_resample(frame,'W-FRI')),
-                          monthly=_bars(_resample(frame,'ME')))
-        if not series:
-            raise ValueError('本地缺少同来源日线及腾讯分钟历史，请先打开并更新该标的')
-        return dict(symbol=code, source=record['source'] if record else None,
-                    adjustment=record['adjustment'] if record else None, series=series,
-                    minuteSource='腾讯分钟行情', minuteAdjustment='不复权')
+        from .comparison_history import comparison_payload
+        _, _, source, code, adjustment = request
+        return comparison_payload(self.store, source, code, check, adjustment)
 
     def _poll_comparison(self):
         reply = self._comparison_reader.poll()
         if reply is None:
             self.after(50, self._poll_comparison)
             return
-        _, (host, token, _, code), payload, error = reply
+        _, (host, token, _, code, _), payload, error = reply
         self._comparison_queue.popleft()
         if any(slot._embedded is host for slot in self._slots) and host.token == token:
             if error:

@@ -508,7 +508,8 @@ function collectChartData() {
   const now = Date.now();
   const heikinAshi = end > 0 && settings.chart_type === 'heikinAshi';
   const haColumns = heikinAshi ? ['平均 K 开盘', '平均 K 最高', '平均 K 最低', '平均 K 收盘'] : [];
-  const comparisonColumns = replay ? [] : globalThis.aplusComparisonColumns?.() ?? [];
+  const comparisonColumns = (globalThis.aplusComparisonColumns?.() ?? [])
+    .filter(column => !replay || column.historical === true);
   const numeric = value => Number.isFinite(value) ? value : null;
   return {symbol: chartBoot.symbol, period: unit,
     indicators: [...haColumns, ...studies.map(study => study.label), ...comparisonColumns.map(column => column.label)],
@@ -536,7 +537,16 @@ let savingChartData = false;
 async function downloadChartData() {
   if (savingChartData) return;
   savingChartData = true;
+  const identity = chartBoot.identity, token = chartBoot.sessionToken, unit = activeTimeframeUnit;
+  const replayClock = () => linkedReplayCutoff || (replayActive ? replayCutoffDate || bars[replayIndex]?.date : null);
+  const selectedClock = replayClock();
   try {
+    await window.aplusLoadComparisonHistory?.(true);
+    if (identity !== chartBoot.identity || token !== chartBoot.sessionToken || unit !== activeTimeframeUnit ||
+        replayClock() !== selectedClock) {
+      showToast('图表或回放时点已切换，请重新导出');
+      return;
+    }
     const data = collectChartData();
     if (!data.rows.length) {
       showToast('当前图表没有可导出的 K 线');
