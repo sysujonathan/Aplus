@@ -77,7 +77,10 @@ def test_scan_completion_uses_published_result_not_only_stock_counts(complete, m
     assert f'信号 {ASOF} {mark}' in text
 
 
-@pytest.mark.parametrize('damage', ['digest', 'not-activated', 'manifest-missing', 'manifest-corrupt', 'old-format'])
+@pytest.mark.parametrize('damage', [
+    'digest', 'not-activated', 'manifest-missing', 'manifest-corrupt', 'old-format',
+    'manifest-array', 'manifest-null',
+])
 def test_incomplete_or_invalid_receipt_falls_back_without_changing_scan_gate(activated, damage):
     desktop, version = activated
     if damage == 'digest':
@@ -90,6 +93,8 @@ def test_incomplete_or_invalid_receipt_falls_back_without_changing_scan_gate(act
         path = desktop.root / _version_manifest(version)
         if damage == 'manifest-missing':
             path.unlink()  # Isolated test fixture only.
+        elif damage in ('manifest-array', 'manifest-null'):
+            path.write_text('[]' if damage == 'manifest-array' else 'null', encoding='utf-8')
         else:
             manifest = json.loads(path.read_bytes())
             manifest['coverage']['ready'] = 999

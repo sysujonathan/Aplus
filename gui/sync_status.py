@@ -23,6 +23,8 @@ def activated_sync_coverage(store, source, day, timeframe, market_date):
         from workbench.snapshot import snapshot_digest
         from workbench.sync_activate import _version_manifest
         manifest = json.loads(store.read_artifact(_version_manifest(version)))
+        if not isinstance(manifest, dict):
+            raise ValueError('同步清单根节点不是对象')
         if (manifest.get('kind') != 'aplus-sync-source' or manifest.get('schema') != 1
                 or manifest.get('sha256') != version or snapshot_digest(manifest) != version
                 or manifest.get('source') != source or manifest.get('timeframe') != timeframe
