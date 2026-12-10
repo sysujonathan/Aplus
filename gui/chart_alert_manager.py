@@ -17,6 +17,7 @@ from workbench.sources import SOURCES, UPDATE_SOURCES, market_source
 from workbench.watchlist_alerts import (ADJUSTMENTS, CONDITIONS, MINUTE_FRAMES, MINUTE_SOURCE, TIMEFRAMES,
                                        create_watchlist_alert, update_watchlist_alert,
                                        list_names, manage_watchlist_alert, watchlist_alert_rows)
+from workbench.alert_worker_status import status_text
 from .chart_alerts import load_alert_frame
 
 
@@ -228,6 +229,7 @@ class ChartAlertManager(tk.Toplevel):
         self.status = tk.StringVar(self, '全部')
         self.log_window = tk.StringVar(self, '全部日期')
         self.summary = tk.StringVar(self)
+        self.monitor_status = tk.StringVar(self)
         self.now = datetime.now(timezone.utc).isoformat()
         self.alerts = None
         self.refresh_failed = False
@@ -269,6 +271,9 @@ class ChartAlertManager(tk.Toplevel):
             button.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Label(self, textvariable=self.summary, padding=(14, 0, 14, 12)).pack(fill=tk.X)
 
+        ttk.Label(self, textvariable=self.monitor_status, wraplength=820, justify='left',
+                  padding=(14, 0, 14, 8)).pack(fill=tk.X)
+
         self.alert_table.bind('<<TreeviewSelect>>', lambda _: self._buttons())
         self.tabs.bind('<<NotebookTabChanged>>', lambda _: self._buttons())
         self.search.trace_add('write', lambda *_: self._render())
@@ -301,6 +306,8 @@ class ChartAlertManager(tk.Toplevel):
         self._render()
 
     def refresh(self):
+        self.monitor_status.set(status_text(self.store.root) +
+                                ' 桌面只在应用打开时检查；本机日志或终端输出不等于外部送达。')
         try:
             alerts = [*self.store.chart_alerts(), *watchlist_alert_rows(self.store)]
         except (OSError, DatabaseError, ValueError, TypeError) as error:
