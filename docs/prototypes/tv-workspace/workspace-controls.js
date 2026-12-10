@@ -42,6 +42,87 @@
     } else object.shareScope=scope(target);
     savePrototypeState(); updateObjectTree(); renderWorkspace();
   });
+  // Named positions live in the pane's own versioned Store document, not browser storage.
+  const stampOK = value => typeof value === 'string' && value.length <= 35 &&
+    /^\d{4}-\d{2}-\d{2}(?:[ T]\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?(?:Z|[+-]\d\d:\d\d)?)?$/.test(value);
+  const marks = (Array.isArray(chartBoot.state?.replayMarks) ? chartBoot.state.replayMarks : [])
+    .filter(m=>m && typeof m.name==='string' && m.name.trim() && m.name.length<=40 &&
+      typeof m.unit==='string' && stampOK(m.clock)).slice(0,30);
+  window.aplusNamedReplayMarks = () => marks.map(({name,unit,clock})=>({name,unit,clock}));
+  function restoreNamedMark(mark) {
+    if (linkedReplayCutoff) { showToast('请在发起回放的图格选择书签'); return false; }
+    const series = chartBoot.series || {}, data = series[mark.unit];
+    if (!data?.length) { showToast('书签的历史周期未加载；当前画面不变'); return false; }
+    const minute = /^m\d+$/.test(mark.unit), external = Boolean(chartBoot.externalMarket);
+    let confirmed = false, index = -1;
+    if (external) {
+      index = data.findIndex(row=>row.closeDate===mark.clock && Date.parse(row.closeDate)<=Date.now());
+      confirmed = index >= 0;
+    } else if (minute) {
+      index = data.findIndex(row=>(chartBoot.seriesCloseDates?.[mark.unit]?.[row.date] || row.date)===mark.clock);
+      confirmed = index >= 0;
+    } else {
+      confirmed = Boolean(series.daily?.some(row=>row.date===mark.clock && !row.forming &&
+        !row.dailyReference && !row.formingTail));
+    }
+    if (!confirmed) { showToast('书签时点缺少同一根历史柱；未跳到邻近日期'); return false; }
+    // Validate before mutating prior replay/view. Restore from the full source
+    // (a current replay might only contain a historical prefix/cross-period bar).
+    const frame = external ? {rows:structuredClone(data),index} :
+      AplusChartIndicators.replayFrame(series,mark.unit,mark.clock,chartBoot.seriesCloseDates);
+    if (frame.index<0) { showToast('没有可重现的历史柱'); return false; }
+    const before = replayActive ? preReplayView : {
+      count:viewCount, offset:viewOffset, priceZoom, priceCenterOffset,timeframe:activeTimeframeUnit,
+      ...window.aplusComparisonPriceView?.()};
+    if (mark.unit!==activeTimeframeUnit) {
+      // Replaying a different clock must not coerce dates through the prior replay.
+      if (replayActive) leaveReplay(false);
+      if (mark.unit!==activeTimeframeUnit && !switchProductionTimeframe(mark.unit,false)) return false;
+    }
+    clearInterval(replayTimer);replayTimer=null;replayPlaying=false;
+    preReplayView=before;replayActive=true;replayIndex=frame.index;replayCutoffDate=mark.clock;viewOffset=0;
+    bars.splice(0,bars.length,...frame.rows);
+    finishReplayEntry();return true;
+  }
+  function openReplayLedger() {
+    document.querySelector('#namedReplayLedger')?.remove();
+    const dialog=document.createElement('dialog');
+    dialog.id='namedReplayLedger';
+    dialog.setAttribute('aria-label','回放书签');
+    Object.assign(dialog.style,{background:'#1b202b',color:'#dde1ea',padding:'16px',maxWidth:'92%',
+      maxHeight:'80%',overflow:'auto',border:'1px solid #555'});
+    const title=document.createElement('strong');title.textContent='本图回放书签';
+    const description=document.createElement('p');description.textContent='按布局、图格、标的和行情口径保存；恢复到原周期和时钟，不用最近数据代替。';
+    const rows=document.createElement('div'),name=document.createElement('input'),hint=document.createElement('p');
+    hint.setAttribute('role','status');name.placeholder='书签名称';name.maxLength=40;name.setAttribute('aria-label','书签名称');
+    const button=(text,action)=>{const b=document.createElement('button');b.type='button';b.textContent=text;
+      b.addEventListener('click',action);return b;};
+    const draw=()=>{
+      rows.replaceChildren();
+      for (const m of marks) {
+        const line=document.createElement('p'),label=document.createElement('span');
+        label.textContent=m.name+' · '+m.unit+' · '+m.clock+' ';
+        line.append(label,button('恢复',()=>{if(restoreNamedMark(m))dialog.close();else hint.textContent='原时点未恢复，请检查图表所载历史与周期。';}),
+          button('删除',()=>{marks.splice(marks.indexOf(m),1);savePrototypeState();draw();}));
+        rows.append(line);
+      }
+      if(!marks.length) rows.textContent='尚无命名书签。';
+    };
+    const save=button('保存当前回放点',()=>{
+      if(!replayActive || linkedReplayCutoff || replayPlaying || !stampOK(replayCutoffDate)){
+        hint.textContent='请先暂停主图回放，再保存书签。';return;
+      }
+      const label=name.value.trim();if(!label || marks.some(m=>m.name===label)){
+        hint.textContent='请输入不重复的书签名。';return;
+      }
+      if(marks.length>=30){hint.textContent='本图已有 30 个书签，请先删除不用的条目。';return;}
+      marks.push({name:label,unit:activeTimeframeUnit,clock:replayCutoffDate});
+      savePrototypeState();name.value='';hint.textContent='已提交本机保存，请留意图表保存状态。';draw();
+    });
+    dialog.addEventListener('close',()=>dialog.remove());
+    dialog.append(title,description,rows,name,save,hint,button('关闭',()=>dialog.close()));
+    document.body.append(dialog);draw();dialog.showModal();
+  }
   const actions = {undo:'undoAction',redo:'redoAction',alert:'openAlert',replay:'startReplay',
     snapshot:'snapshot',objects:'togglePanel'};
   const comparisons = new Map();
@@ -247,6 +328,7 @@
       document.body.classList.toggle('workspace-inactive',value!==true);
       return true;
     }
+    if (kind==='replayLedger') { openReplayLedger(); return true; }
     if (kind==='linkedReplay' && (value === null || (typeof value === 'string' &&
         /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}.*)?$/.test(value)))) {
       setLinkedReplayClock(value);
@@ -433,6 +515,15 @@
       indicatorSettings[key]===false;
     return {identity:chartBoot.identity,symbol:chartBoot.symbol,timeframe:activeTimeframeUnit,
       chartType:indicatorSettings.chart_type||'candles',
+      dataSource:chartBoot.source,dataAdjustment:chartBoot.adjustment,externalMarket:Boolean(chartBoot.externalMarket),
+      researchClock:(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff) ||
+        (typeof replayCutoffDate!=='undefined' && replayCutoffDate) || null,
+      replayUnavailable:Boolean(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff &&
+        !document.querySelector('#linkedReplayCurtain').hidden),
+      replayPlaying:typeof replayPlaying!=='undefined' && replayPlaying,
+      researchVisibleDate:replayActive && typeof replayIndex!=='undefined' &&
+        !(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff && !document.querySelector('#linkedReplayCurtain').hidden)
+        ? bars[replayIndex]?.date || null : null,
       asof:replayActive && typeof replayCutoffDate !== 'undefined' ? replayCutoffDate : bars.at(-1)?.date,
       tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
       locked:Boolean(indicatorSettings.lock_drawings),hidden,

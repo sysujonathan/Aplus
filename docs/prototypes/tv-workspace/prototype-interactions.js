@@ -219,6 +219,7 @@ function savePrototypeState(flushOnly = false) {
       toolbar: { left: toolbar.style.left, top: toolbar.style.top, userMoved: typeof favoriteToolbarMoved==='undefined'?false:favoriteToolbarMoved },
       view: {count:persistentView.count,offset:persistentView.offset,priceZoom:persistentView.priceZoom,priceCenterOffset:persistentView.priceCenterOffset},
       timeframe: persistentView.timeframe,
+      replayMarks: window.aplusNamedReplayMarks?.() || [],
       replayDate: typeof replayBookmarkDate !== 'undefined' ? replayBookmarkDate : null
     };
     state.indicators = typeof indicatorSettings === 'undefined' ? {} :

@@ -1,0 +1,172 @@
+"""Isolated synthetic smoke at the native GUI and rendered page; no production account/runtime."""
+import json
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+
+from gui.chart_bridge import ChartBridge, workspace_boot
+from gui.chart_shell import _materialize_page
+from workbench.market import save_dataset
+from workbench.store import Store
+import pandas as pd
+
+
+def seed(path):
+    store = Store(path/'runtime')
+    days = pd.bdate_range('2026-10-06',periods=25).strftime('%Y-%m-%d').tolist()
+    records = []
+    for i,symbol in enumerate(('sh.600000','sz.000001')):
+        v = [float(10+i+n) for n in range(len(days))]
+        frame=pd.DataFrame(dict(date=days,open=v,high=v,low=v,close=v,volume=12000))
+        k=save_dataset(store,symbol,frame,'test-spread','不复权')
+        store.execute("UPDATE datasets SET created='2026-10-01T00:00:00+00:00' WHERE id=?",(k,))
+        records.append((frame,store.rows('SELECT * FROM datasets WHERE id=?',(k,))[0]))
+    ctx=dict(frame=records[0][0],record=records[0][1],code='sh.600000',name='合成验收样本',
+             timeframe='daily', workspace=dict(layout='test',pane='0',defaultScope='pane',active=True))
+    boot=workspace_boot(store,ctx)
+    return store,ctx,boot,days
+
+
+ADD="""(() => { const s = chartBoot.series.daily;
+enterReplay(8,s[8].date); window.aplusWorkspaceCommand({kind:'replayLedger'});
+const d=document.querySelector('#namedReplayLedger'), n=d.querySelector('input');
+n.value='盘中笔记'; [...d.querySelectorAll('button')].find(b=>b.textContent==='保存当前回放点').click();
+return window.aplusNamedReplayMarks(); })()"""
+RESTORE="""(() => { const d=document.querySelector('#namedReplayLedger');
+if(d?.open)d.close(); if(replayActive)leaveReplay(false);
+window.aplusWorkspaceCommand({kind:'replayLedger'});
+const mark=document.querySelector('#namedReplayLedger');
+[...mark.querySelectorAll('button')].find(b=>b.textContent==='恢复').click();
+return {clock:replayCutoffDate,visible:bars[replayIndex].date,playing:replayPlaying,
+        showing:document.querySelector('#namedReplayLedger')?.open||false}; })()"""
+MISSING="""(() => {
+const d=document.querySelector('#namedReplayLedger');if(d?.open)d.close();
+leaveReplay(false);
+const saved=structuredClone(chartBoot.series.daily),day=window.aplusNamedReplayMarks()[0].clock;
+chartBoot.series.daily=chartBoot.series.daily.filter(row=>row.date!==day);
+window.aplusWorkspaceCommand({kind:'replayLedger'});
+const dlg=document.querySelector('#namedReplayLedger');
+[...dlg.querySelectorAll('button')].find(b=>b.textContent==='恢复').click();
+const ok=!replayActive && dlg.open;
+chartBoot.series.daily=saved;dlg.close();return ok;
+})()"""
+
+
+def windows_webview(path):
+    import webview
+    st,ctx,boot,days=seed(path)
+    b=ChartBridge(st,boot)
+    page,_=_materialize_page(path/'web.json',boot)
+    # Never expose real account/Store state to a test page.
+    w=webview.create_window('Aplus 隔离回放书签探针',page.as_uri(),js_api=b,hidden=True)
+    result={}
+    def body():
+        try:
+            assert w.events.loaded.wait(25)
+            marks=w.evaluate_js(ADD)
+            assert marks[0]['clock']==days[8],marks
+            limit=time.monotonic()+20
+            while not workspace_boot(st,ctx)['state']['replayMarks']:
+                assert time.monotonic()<limit,'Store write not acknowledged'
+                time.sleep(.05)
+            rt=w.evaluate_js(RESTORE)
+            assert rt==dict(clock=days[8],visible=days[8],playing=False,showing=False),rt
+            assert w.evaluate_js(MISSING) is True
+            new,_=_materialize_page(path/'reopen.json',workspace_boot(st,ctx))
+            w.load_url(new.as_uri())
+            while time.monotonic()<limit:
+                try:
+                    got=w.evaluate_js('window.aplusNamedReplayMarks?.()')
+                    if got==marks:break
+                except Exception: pass
+                time.sleep(.05)
+            assert got==marks
+            rt=w.evaluate_js(RESTORE)
+            assert rt['clock']==days[8] and not rt['showing'],rt
+            result['nativeWebView2']=rt
+        except BaseException:
+            result['error']=traceback.format_exc()
+        finally:
+            w.destroy()
+    webview.start(body,gui='edgechromium',private_mode=True,storage_path=str(path/'webview-profile'))
+    assert 'error' not in result,result
+    print(json.dumps(result,ensure_ascii=False))
+
+
+def chromium(path):
+    from playwright.sync_api import sync_playwright
+    import shutil
+    store,ctx,boot,days=seed(path)
+    page,_=_materialize_page(path/'web.json',boot)
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True, executable_path=shutil.which('chromium'),args=['--no-sandbox'])
+        tab=browser.new_page()
+        tab.goto(page.as_uri())
+        tab.wait_for_function('typeof window.aplusWorkspaceCommand==="function"')
+        assert tab.evaluate(ADD)==[dict(name='盘中笔记',unit='daily',clock=days[8])]
+        rt=tab.evaluate(RESTORE)
+        assert rt == dict(clock=days[8],visible=days[8],playing=False,showing=False),rt
+        assert tab.evaluate(MISSING)
+        print(json.dumps(rt))
+        browser.close()
+
+
+def native_tk(path):
+    import ttkbootstrap as ttk
+    import tkinter as tk
+    from types import SimpleNamespace
+    from gui.chart_panel import ChartGrid
+    from gui.chart_items import ChartItem
+    from gui import replay_spread_lab as lab
+    store,ctx,boot,days=seed(path)
+    root=ttk.Window(themename='darkly');root.withdraw()
+    grid=ChartGrid(root,store,interactive=True)
+    grid.pack(fill='both',expand=True)
+    controls=grid.controls
+    # Exercise the actual native menu callbacks with an isolated ready pane.
+    host=SimpleNamespace(token=1,ready=lambda:True)
+    slot=grid._slots[0]
+    old_host=slot._embedded
+    slot._embedded=host
+    controls.states[0]=dict(identity=boot['identity'],token=1,symbol=ctx['code'],timeframe='daily',
+                             replay=True,researchClock=days[12],dataSource='test-spread',dataAdjustment='不复权')
+    created=[]
+    real=lab.SpreadDialog
+    lab.SpreadDialog=lambda *a,**kw: created.append(real(*a,**kw))
+    try:
+        menu=root.nametowidget(str(controls.sync_button['menu']))
+        menu.invoke('公式价差研究（本地日收盘）')
+        dlg=created[0]
+        dlg.text.set('sh.600000 - 2 * sz.000001')
+        dlg.run()
+        limit=time.monotonic()+12
+        while time.monotonic()<limit and dlg.study is None:
+            root.update();time.sleep(.02)
+        assert dlg.study is not None,dlg.status.get()
+        assert dlg.study.rows[-1][:2]==(days[12],-24.0),dlg.study.rows[-1]
+        assert len(dlg.table.get_children())==13 and dlg.canvas.find_all()
+        lab.filedialog.asksaveasfilename=lambda **kw:str(path/('saved'+kw['defaultextension']))
+        dlg.export();dlg.pin()
+        assert (path/'saved.csv').exists() and (path/'saved.json').exists()
+        lab.filedialog.askopenfilename=lambda **kw:str(path/'saved.json')
+        dlg.reopen()
+        limit=time.monotonic()+12
+        while time.monotonic()<limit and dlg.study is None:
+            root.update();time.sleep(.02)
+        assert dlg.study and dlg.study.rows[-1][1]==-24.0,dlg.status.get()
+        controls.states[0]['researchClock']=days[8]
+        assert not dlg.valid() # old plot cannot leak across an earlier replay point
+        print(json.dumps({'nativeMenu':True,'history':13,'last':-24.,'csv':True,'pinned':True,'clockGuard':True}))
+    finally:
+        lab.SpreadDialog=real
+        slot._embedded=old_host
+        root.destroy()
+
+
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory(prefix='aplus-spread-bookmark-') as directory:
+        {'webview':windows_webview,'chromium':chromium,'tk':native_tk}[sys.argv[1]](Path(directory))

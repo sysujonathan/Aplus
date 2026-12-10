@@ -290,6 +290,7 @@ def workspace_boot(store, context):
         "view": deepcopy(saved.get("view") or {}),
         "indicators": deepcopy(saved.get("indicators") or {}),
         "templates": deepcopy(saved.get("templates") or {}),
+        "replayMarks": deepcopy(saved.get("replayMarks") or []),
         "replayDate": saved.get("replayDate"),
         "timeframe": saved.get("timeframe") or context.get("display_timeframe") or context.get("timeframe") or "daily",
     }
@@ -423,6 +424,7 @@ def refresh_workspace_boot(store, boot):
         indicators=deepcopy(saved.get('indicators') or {}))
     value['state']['templates'] = deepcopy(saved.get('templates') or {})
     value['state']['replayDate'] = saved.get('replayDate')
+    value['state']['replayMarks'] = deepcopy(saved.get('replayMarks') or [])
     _restore_strategy_visibility(store, value)
     return value
 
