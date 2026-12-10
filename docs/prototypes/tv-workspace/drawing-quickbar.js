@@ -16,6 +16,7 @@ window.AplusDrawingQuickbar = (() => {
   };
   const alerts = new Set(['fib','long','ray','horizontal','trend','short','rectangle','channel','anchoredVwap']);
   function controls(object) {
+    if(object.type==='regressionTrend')return ['lineColor','width','settings','lock','delete'];
     // Keep compatibility-only text/ruler objects on their existing minimal bar.
     if(!tools[object.type])return ['lineColor',...(object.type==='text'?[]:['width']),'settings','delete'];
     const specific=tools[object.type];

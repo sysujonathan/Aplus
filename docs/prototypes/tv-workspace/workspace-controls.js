@@ -17,7 +17,8 @@
   userObjects.forEach(object => { if (!object.shareScope) object.shareScope = {kind:'global'}; });
   window.aplusWorkspaceBeforeSave = ensureScopes;
   window.aplusWorkspaceConfirmDelete = objects => {
-    const shared=objects.filter(object=>(object.shareScope?.kind || 'global')!=='pane');
+    const excluded=new Set(window.AplusRegression?.absent(objects)||[]);
+    const shared=objects.filter(object=>!excluded.has(object)&&(object.shareScope?.kind || 'global')!=='pane');
     return !shared.length || window.confirm(`将删除 ${shared.length} 个共享图形，其他引用它们的图格也会移除。可用撤销恢复。继续？`);
   };
   const selected = document.querySelector('#selectedObject');
@@ -449,6 +450,9 @@
       replayCutoff:typeof replayCutoffDate !== 'undefined' ? replayCutoffDate : null,
       saveError:bridgeSaveFailed?document.querySelector('.save-state').textContent:''};
   };
+  const chartStateForRegression=window.aplusWorkspaceState;
+  window.aplusWorkspaceState=()=>{const state=chartStateForRegression();
+    state.drawingCount-=window.AplusRegression?.absent(userObjects).length||0;return state;};
   window.aplusWorkspaceDrawings = (objects, revision) => {
     if (pending || bridgeSaveFailed || activeDrawingTool || closingWorkspace) return false;
     const incoming=structuredClone(objects);
