@@ -368,13 +368,9 @@ def workspace_boot(store, context):
     from workbench.holding_quotes import china_now
     bar_clock = (_bar_close_calendar(store.root, china_now().date())
                  if not external_series and context_kind in ('candidate', 'watch', 'holding') else None)
-    try:
-        favorites = load_period_favorites(store)
-    except (AttributeError, ValueError, OSError):
-        favorites = list(DEFAULT_PERIOD_FAVORITES)
     boot = {
         "production": True, "identity": key, "revision": int(document["revision"]),
-        "favoritePeriods": favorites,
+        "favoritePeriods": _current_period_favorites(store),
         "bars": rows, "drawings": state["objects"], "state": state,
         "settings": _native(settings), "alerts": _native(document["alerts"]),
         "editBaseline": _native(_edit_fields(document)),
@@ -405,9 +401,19 @@ def workspace_boot(store, context):
     return boot
 
 
+def _current_period_favorites(store, fallback=DEFAULT_PERIOD_FAVORITES):
+    try:
+        return load_period_favorites(store)
+    except (AttributeError, ValueError, OSError):
+        return list(fallback)
+
+
 def refresh_workspace_boot(store, boot):
     """Read the document after the previous chart's flush, not at selection time."""
     value = deepcopy(boot)
+    # The global toolbar can change after this symbol's view was prepared.
+    value['favoritePeriods'] = _current_period_favorites(
+        store, value.get('favoritePeriods', DEFAULT_PERIOD_FAVORITES))
     document = store.chart_document(value['identity'])
     dates = [pd.Timestamp(row['date']) for row in value['bars']]
     from workbench.workspace_layouts import drawing_visible
