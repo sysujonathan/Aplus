@@ -10,6 +10,9 @@ def exchange_dialog(controls, mode):
     parent = controls.grid
     if not controls.store or controls._saving_layout() or controls._load_error:
         return
+    if not controls._enabled:
+        controls.caption.set('当前布局仍在恢复，请稍后操作，原设置不会写入')
+        return
     common = dict(parent=parent, filetypes=[('Aplus 个人布局包', '*.aplayout')])
     try:
         if mode == 'export':
