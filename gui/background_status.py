@@ -151,4 +151,7 @@ def load_status(root, context, check):
                         history_cache_only=True, check_stop=check)
     check()
     count = pending_count(view, audit, timeframe) if audit.get('scope_valid') else 0
-    return dict(market=market, signal=signal, audit=audit, pending=count)
+    from .sync_status import activated_sync_coverage
+    receipt = activated_sync_coverage(view, source, day, timeframe, market)
+    check()
+    return dict(market=market, signal=signal, audit=audit, pending=count, sync_coverage=receipt)
