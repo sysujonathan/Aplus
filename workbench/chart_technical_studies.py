@@ -1,10 +1,13 @@
 """Shared technical-study settings and closed-bar series for local alerts."""
 
+from datetime import date, timedelta
+from functools import lru_cache
 import math
 import re
 
 import pandas as pd
 
+from .exchange_calendar import is_trading_day
 from .chart_indicators import EMA_SOURCES, price_source
 
 
@@ -21,6 +24,7 @@ STUDY_INPUTS = {
     'williams': dict(length=14),
     'stochRsi': dict(length=14, window=14, smooth=3, signal=3, source='close'),
     'supertrend': dict(length=10, factor=3),
+    'ichimoku': dict(conversion=9, base=26, spanB=52, displacement=26), 'weeklyPivots': {},
 }
 STUDY_STYLE = {
     'rsi': frozenset(('lower', 'upper')),
@@ -28,7 +32,7 @@ STUDY_STYLE = {
     'atr': frozenset(),
     'cci': frozenset(),
     'stochastic': frozenset(('lower', 'upper', 'signalColor')),
-    **{k: frozenset(('signalColor',)) for k in ('bollinger', 'dmi', 'stochRsi', 'supertrend')},
+    **{k: frozenset(('signalColor',)) for k in ('bollinger', 'dmi', 'stochRsi', 'supertrend', 'ichimoku')},
 }
 STUDY_COMMON = frozenset(('enabled', 'color', 'timeframe', 'waitClose', 'paneOrder', 'collapsed', 'scalePct'))
 STUDY_PERIODS = frozenset(('chart', 'm1', 'm5', 'm15', 'm30', 'm60', 'm240', 'daily', 'weekly', 'monthly'))
@@ -41,11 +45,15 @@ STUDY_PLOTS = {
     **{k: ('value',) for k in ('sma', 'wma', 'obv', 'mfi', 'williams')},
     'bollinger': ('basis', 'upper', 'lower'), 'dmi': ('adx', 'plus', 'minus'),
     'stochRsi': ('k', 'd'), 'supertrend': ('up', 'down'),
+    'ichimoku': ('conversion', 'base', 'a', 'b', 'lag'),
+    'weeklyPivots': ('p','r1','s1','r2','s2','r3','s3','r4','s4','r5','s5'),
 }
 RSI_DIVERGENCE_CONDITIONS = {'rsi_bullish_divergence': 'bullish', 'rsi_bearish_divergence': 'bearish'}
 
 
 def _valid_field(kind, key, value):
+    if kind in ('ichimoku', 'weeklyPivots') and key in ('timeframe', 'waitClose'):
+        return value == 'chart' if key == 'timeframe' else value is True
     if key in ('enabled', 'waitClose', 'divergence', 'collapsed'):
         return type(value) is bool
     if key in ('color', 'signalColor'):
@@ -60,7 +68,8 @@ def _valid_field(kind, key, value):
         return type(value) is int and 25 <= value <= 400
     if key == 'factor':
         return type(value) in (int, float) and math.isfinite(value) and .01 <= value <= 50
-    if key in ('window', 'length', 'fast', 'slow', 'signal', 'smooth', 'pivotMin', 'pivotMax'):
+    if key in ('window', 'length', 'fast', 'slow', 'signal', 'smooth', 'pivotMin', 'pivotMax',
+               'conversion', 'base', 'spanB', 'displacement'):
         return type(value) is int and 1 <= value <= 500
     if not isinstance(value, str):
         return False
@@ -233,9 +242,91 @@ def _supertrend(frame, settings, plot):
     return pd.Series(values, index=frame.index, dtype=float)
 
 
+def mainland_symbol(code):
+    """Shanghai/Shenzhen/Beijing exchange identifiers; no overseas calendar guesses."""
+    return bool(re.fullmatch(r'(?:sh|sz|bj)\.[0-9]{6}', str(code).lower()))
+
+
+def _ichimoku(frame, cfg, plot):
+    valid = _price_valid(frame)
+    if 'forming' in frame:
+        valid &= ~frame.forming.eq(True).fillna(False)
+
+    def midpoint(n):
+        return (frame.high.where(valid).rolling(n).max() + frame.low.where(valid).rolling(n).min()) / 2
+    # A lagging curve is drawn backwards, but the alert belongs to its originating close.
+    if plot == 'lag':
+        return frame.close.where(valid)
+    if plot == 'conversion':
+        return midpoint(cfg['conversion'])
+    if plot == 'base':
+        return midpoint(cfg['base'])
+    origin = ((midpoint(cfg['conversion']) + midpoint(cfg['base'])) / 2 if plot == 'a'
+              else midpoint(cfg['spanB']))
+    return origin.shift(cfg['displacement']-1)
+
+
+@lru_cache(maxsize=1024)
+def _prior_sessions(monday):
+    for back in range(1, 9):
+        sessions = []
+        for weekday in range(5):
+            d = monday + timedelta(days=weekday - 7*back)
+            opened = is_trading_day(d)
+            if opened is None:
+                return None
+            if opened:
+                sessions.append(d)
+        if sessions:
+            return sessions
+    return None
+
+
+def _weekly_pivots(frame, plot):
+    """Only an earlier exchange week with every open session can feed this week."""
+    result, known = [], {}
+    last = week = levels = None
+    for row in frame.itertuples(index=False):
+        try:
+            stamp = date.fromisoformat(row.date)
+            if stamp.isoformat() != row.date:
+                raise ValueError
+        except (AttributeError, ValueError, TypeError):
+            known.clear()
+            week = levels = None
+            result.append(math.nan)
+            continue
+        if last and stamp < last:
+            known.clear()
+            week = levels = None
+        monday = stamp - timedelta(days=stamp.weekday())
+        if monday != week:
+            week, levels = monday, None
+            sessions = _prior_sessions(monday)
+            if sessions and len(known) == len(sessions) and all(known.get(d) is not None for d in sessions):
+                basis = [known[d] for d in sessions]
+                h,l,c = max(r.high for r in basis), min(r.low for r in basis), basis[-1].close
+                p = (h+l+c)/3
+                levels = dict(zip(STUDY_PLOTS['weeklyPivots'], (
+                    p,2*p-l,2*p-h,p+h-l,p-h+l,2*p+h-2*l,2*p-2*h+l,
+                    3*p+h-3*l,3*p-3*h+l,4*p+h-4*l,4*p-4*h+l), strict=True))
+            known.clear()
+        anchor = (last is None or stamp > last) and is_trading_day(stamp) is True
+        valid = (anchor and all(math.isfinite(v) for v in (row.high, row.low, row.close))
+                 and row.low <= row.close <= row.high and not (pd.notna(getattr(row, 'forming', None)) and row.forming))
+        known[stamp] = row if valid else None
+        last = max(stamp,last) if last else stamp
+        result.append(levels[plot] if anchor and levels else math.nan)
+    return pd.Series(result, index=frame.index, dtype=float)
+
+
 def technical_alert_values(frame, study):
     """Match the chart's display calculations on a verified, exposed OHLC prefix."""
     kind, plot, settings = (study[key] for key in ('kind', 'plot', 'settings'))
+    if kind == 'ichimoku':
+        return _ichimoku(frame, settings, plot)
+    if kind == 'weeklyPivots':
+        return _weekly_pivots(frame, plot)
     if kind == 'atr':
         previous = frame.close.shift()
         span = pd.concat([frame.high-frame.low, (frame.high-previous).abs(),

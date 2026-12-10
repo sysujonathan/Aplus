@@ -651,9 +651,11 @@ const studyAlertPlots = {
   atr:{value:'ATR'},stochastic:{k:'%K',d:'%D'},cci:{value:'CCI'},
   sma:{value:'SMA'},wma:{value:'WMA'},bollinger:{basis:'中轨',upper:'上轨',lower:'下轨'},
   obv:{value:'OBV'},mfi:{value:'MFI'},dmi:{adx:'ADX',plus:'+DI',minus:'-DI'},
-  williams:{value:'%R'},stochRsi:{k:'%K',d:'%D'},supertrend:{up:'上行',down:'下行'}
+  williams:{value:'%R'},stochRsi:{k:'%K',d:'%D'},supertrend:{up:'上行',down:'下行'},
+  ichimoku:{conversion:'转换线',base:'基准线',a:'先行 A（所在柱）',b:'先行 B（所在柱）',lag:'迟行线（原柱收盘）'},
+  weeklyPivots:Object.fromEntries(['p','r1','s1','r2','s2','r3','s3','r4','s4','r5','s5'].map(p=>[p,p.toUpperCase()]))
 };
-const studyAlertThreshold = {rsi:70,macd:0,atr:1,stochastic:80,cci:100, sma:1,wma:1,bollinger:1,obv:0,mfi:80,dmi:25,williams:-20,stochRsi:80,supertrend:1};
+const studyAlertThreshold = {rsi:70,macd:0,atr:1,stochastic:80,cci:100, sma:1,wma:1,bollinger:1,obv:0,mfi:80,dmi:25,williams:-20,stochRsi:80,supertrend:1,ichimoku:1,weeklyPivots:1};
 const studyAlertConditions = ['cross','cross_up','cross_down','above','below'];
 const rsiDivergenceLabels={rsi_bullish_divergence:'确认底背离',rsi_bearish_divergence:'确认顶背离'};
 for (const [value,label] of Object.entries(rsiDivergenceLabels)) {
@@ -671,6 +673,7 @@ function studyAlertKinds() {
     const config=indicatorSettings.technical_studies?.[kind];
     if (!config?.enabled) return false;
     const unit=studyAlertUnit(AplusTechnicalStudies.normalize(kind,config));
+    if(kind==='weeklyPivots'&&(unit!=='daily'||!chartBoot.studyCalendar))return false;
     return supportedStudyAlertUnits.includes(unit) && Boolean(chartBoot.series?.[unit]?.length);
   });
 }

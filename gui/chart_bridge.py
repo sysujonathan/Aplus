@@ -11,6 +11,8 @@ import pandas as pd
 
 from workbench.chart_workspace import (create_alert, drawing_alert_target, identity,
                                        refresh_document_drawing_alerts, validate_document)
+from workbench.exchange_calendar import SCHEDULES
+from workbench.chart_technical_studies import mainland_symbol
 from workbench.workspace_layouts import DEFAULT_PERIOD_FAVORITES, load_period_favorites, save_period_favorite
 
 
@@ -379,6 +381,7 @@ def workspace_boot(store, context):
         "settings": _native(settings), "alerts": _native(document["alerts"]),
         "editBaseline": _native(_edit_fields(document)),
         "symbol": str(context["code"]), "displaySymbol": str(context["code"]).split(".")[-1],
+        "studyCalendar": SCHEDULES if not external_series and mainland_symbol(context["code"]) else None,
         "name": str(context.get("name") or context["code"]), "source": source,
         "adjustment": adjustment, "timeframe": timeframe, "series": series,
         "basisDataset": record.get('id') if timeframe == 'daily' and adjustment == '前复权' else None,

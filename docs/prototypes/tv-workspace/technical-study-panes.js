@@ -10,13 +10,13 @@
     if (!inputs.length) return [];
     const selected=inputs.map(([,options])=>options.timeframe)
       .filter(unit=>unit!=='chart' && unit!==market.unit);
-    const observesClose=selected.length || inputs.some(([kind,options])=>kind==='rsi' && options.divergence);
+    const observesClose=selected.length || inputs.some(([kind,options])=>(kind==='rsi' && options.divergence) || kind==='ichimoku' || kind==='weeklyPivots');
     const key=JSON.stringify([inputs,market.unit,market.referenceDay,
       observesClose ? market.replayAt || Math.floor(market.now/60000) : null]);
-    const refs=selected.flatMap(unit=>{
+    const refs=[market.calendar,market.external,...selected.flatMap(unit=>{
       const source=market.history?.[unit]?.length ? market.history[unit] : market.series?.[unit];
       return [source,source?.length,source?.[0],source?.at(-1)];
-    });
+    })];
     const first=rows[0],last=rows[latest];
     if (cache?.key===key && cache.rows===rows && cache.first===first && cache.last===last && cache.latest===latest
         && refs.every((value,index)=>cache.refs[index]===value)) {
@@ -32,8 +32,10 @@
     if (study.bounds) return study.bounds;
     let low=Infinity,high=-Infinity;
     for (const plot of study.plots) {
-      for (let i=begin;i<end;i++) {
-        const value=plot.values[i];
+      const values=plot.drawValues||plot.values;
+      const extra=study.observed===end && plot.drawValues && typeof RIGHT_MARGIN_BARS==='number'?RIGHT_MARGIN_BARS:0;
+      for (let i=begin;i<Math.min(end+extra,values.length);i++) {
+        const value=values[i];
         if (!Number.isFinite(value)) continue;
         low=Math.min(low,value);
         high=Math.max(high,value);
@@ -93,6 +95,28 @@
     ctx.restore();
   }
 
+  function drawEnd(pane,view,values){
+    if(pane.observed!==view.end)return view.end;
+    const room=Math.max(0,Math.ceil((view.width-view.right-view.xGlobal(view.end-1))/view.candleWidth));
+    return Math.min(values.length,view.end+room);
+  }
+  function drawCloud(ctx,view,pane) {
+    const a=pane.plots[2].drawValues,b=pane.plots[3].drawValues;
+    const patch=(x1,y1,z1,x2,y2,z2,bull)=>{
+      ctx.fillStyle=bull?'rgba(77,174,145,.23)':'rgba(212,128,137,.23)';
+      ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.lineTo(x2,z2);ctx.lineTo(x1,z1);ctx.closePath();ctx.fill();
+    };
+    for(let i=Math.max(1,view.begin);i<drawEnd(pane,view,a);i++){
+      const q=a[i-1],r=b[i-1],s=a[i],t=b[i];
+      if(![q,r,s,t].every(Number.isFinite))continue;
+      const x=view.xGlobal(i-1),z=view.xGlobal(i),p=q-r,n=s-t;
+      if(p*n<0){
+        const f=p/(p-n),m=x+(z-x)*f,y=pane.y(q+(s-q)*f);
+        patch(x,pane.y(q),pane.y(r),m,y,y,p>0);patch(m,y,y,z,pane.y(s),pane.y(t),n>0);
+      } else patch(x,pane.y(q),pane.y(r),z,pane.y(s),pane.y(t),p+n>=0);
+    }
+  }
+
   function draw(ctx,view) {
     const right=view.width-view.right;
     for (const pane of view.technicalPanes || []) {
@@ -116,17 +140,22 @@
         ctx.beginPath();ctx.moveTo(view.left,y);ctx.lineTo(right,y);ctx.stroke();
       }
       ctx.setLineDash([]);
+      if(pane.cloud)drawCloud(ctx,view,pane);
       for (const plot of pane.plots) {
         let started=false;
         const zero=pane.y(0),width=Math.max(1,view.candleWidth*.64);
         ctx.beginPath();
-        for (let i=view.begin;i<view.end;i++) {
-          const value=plot.values[i];
+        const coords=plot.drawValues||plot.values, end=plot.drawValues?drawEnd(pane,view,coords):view.end;
+        for (let i=view.begin;i<end;i++) {
+          const value=coords[i];
           if (!Number.isFinite(value)) {started=false;continue;}
           const x=view.xGlobal(i),y=pane.y(value);
           if (plot.histogram) {
             ctx.fillStyle=value>=0 ? '#4aa79f' : '#c77d86';
             ctx.fillRect(x-width/2,Math.min(zero,y),width,Math.abs(y-zero));
+          } else if(pane.sessionLevels){
+            // Separate price levels by session; never connect a missing or new week diagonally.
+            ctx.moveTo(x-view.candleWidth/2,y);ctx.lineTo(x+view.candleWidth/2,y);
           } else {
             if (started)ctx.lineTo(x,y);else ctx.moveTo(x,y);
             started=true;
@@ -141,7 +170,7 @@
       const values=pane.plots.map(plot=>plot.label+' '+format(plot.values[index])).join('   ');
       const latest=pane.divergences?.findLast(event=>event.confirmed===index);
       const confirmation=latest ? (latest.side==='bullish' ? '底背离确认' : '顶背离确认') : '';
-      const title=[pane.label,pane.period,confirmation,pane.unavailable ? '未载入' : ''].filter(Boolean).join(' · ');
+      const title=[pane.label,pane.period,confirmation,pane.notice || (pane.unavailable ? '未载入' : '')].filter(Boolean).join(' · ');
       const legend=pane.height>=29 && !pane.unavailable ? title+'    '+values : title;
       if (pane.height<29) {
         const width=Math.min(view.plotWidth-8,ctx.measureText(legend).width+5);
@@ -172,7 +201,7 @@
     return {
       unit:activeTimeframeUnit, series:chartBoot.series, history:chartBoot.minuteHistory,
       closeDates:chartBoot.seriesCloseDates, closeMinute:chartBoot.barClock?.sessions.at(-1)?.[1],
-      referenceDay:chartBoot.dailyReference?.date,
+      referenceDay:chartBoot.dailyReference?.date,calendar:chartBoot.studyCalendar,external:chartBoot.externalMarket,
       replayAt: linkedReplayCutoff || (replayActive
         ? replayCutoffDate || bars[replayIndex]?.closeDate || bars[replayIndex]?.date : null),
       now:Date.now()

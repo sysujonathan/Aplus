@@ -32,6 +32,15 @@ def test_alert_formulas_match_chart_display():
                 assert pd.isna(actual), study
             else:
                 assert actual == pytest.approx(expected, abs=1e-9), study
+    frame = pd.DataFrame(oracle['pRows'])
+    for case in oracle['pOracle']:
+        snap = technical_alert_study(dict(kind='weeklyPivots', plot=case['plot'], settings={}))
+        result = technical_alert_values(frame, snap)
+        for actual, expected in zip(result, case['values'], strict=True):
+            if expected is None:
+                assert pd.isna(actual)
+            else:
+                assert actual == pytest.approx(expected)
     frame = pd.DataFrame(oracle['divergenceRows'])
     study = technical_alert_study(dict(kind='rsi', plot='divergence', settings=oracle['divergenceConfig']))
     events = rsi_divergences(frame, technical_alert_values(frame, study), study['settings'])
@@ -77,6 +86,53 @@ def test_rsi_alert_ignores_replay_forming_and_already_checked_bars():
     assert event['price'] == 12 and event['study_value'] == pytest.approx(83.3333333)
     assert '指标值' in alert_event_text(event)
     assert evaluate_alert(checked, rows, now=now) == (checked, None)
+
+
+def test_lag_alert_timestamps_the_new_close_not_its_left_shifted_drawing():
+    frame = sample_frame(minutes=True)
+    alert = create_alert(name='迟行原柱', code='sh.600000', source='腾讯分钟行情', adjustment='不复权',
+                         timeframe='1m', target='technical', condition='cross_up', value=11,
+                         frame=frame.iloc[:3], study={'kind':'ichimoku','plot':'lag','settings':{'displacement':3}})
+    assert evaluate_alert(alert, frame, now='2026-11-17T10:03:59+08:00') == (alert,None)
+    now = '2026-11-17T10:04:00+08:00'
+    assert evaluate_alert(alert, frame, now=now, replay=True) == (alert,None)
+    checked,event = evaluate_alert(alert,frame,now=now)
+    assert event['bar'] == '2026-11-17 10:04' and event['study_value'] == 12
+    assert evaluate_alert(checked,frame,now=now) == (checked,None)
+
+
+def test_weekly_pivot_alert_real_bridge_closed_sessions_and_exact_coverage(tmp_path):
+    from workbench.exchange_calendar import SCHEDULES
+    store=Store(tmp_path); code='sh.600000'
+    days=['2026-09-'+d for d in ('21','22','23','24','28')]
+    frame=pd.DataFrame(dict(date=days,open=10.,high=15.,low=5.,close=10.,volume=100))
+    study=dict(kind='weeklyPivots',plot='r5',settings={})
+    assert technical_alert_values(frame,study).iloc[-1] == 35
+    # A holiday row is not evidence for a complete exchange week.
+    closed_day=frame.iloc[[3]].assign(date='2026-09-25')
+    assert pd.isna(technical_alert_values(pd.concat([frame.iloc[:4],closed_day,frame.iloc[4:]]),study).iloc[-1])
+    for broken in (frame.drop(index=1),frame.drop(index=3),
+                   pd.concat([frame.iloc[:2],frame.iloc[1:]],ignore_index=True),
+                   frame.assign(forming=[False,True,False,False,False])):
+        assert pd.isna(technical_alert_values(broken,study).iloc[-1])
+    save_dataset(store,code,frame,'test','qfq')
+    ctx=dict(frame=frame,code=code,timeframe='daily',record=dict(source='test',adjustment='qfq'))
+    boot=workspace_boot(store,ctx)
+    assert boot['studyCalendar'] == SCHEDULES
+    assert workspace_boot(store,{**ctx,'code':'us.AAPL'})['studyCalendar'] is None
+    bridge=ChartBridge(store,boot,clock=lambda:'2026-09-24T19:00:00+08:00')
+    alert=bridge.create_study_alert(study,'daily','above',30,'前周R5','bar_close',None)['alert']
+    assert alert['cursor']==days[-2] and not alert['events']
+    now='2026-09-28T19:00:00+08:00'
+    assert evaluate_alert(alert,frame,now='2026-09-28T18:59:59+08:00') == (alert,None)
+    assert evaluate_alert(alert,frame,now=now,replay=True)==(alert,None)
+    checked,event=evaluate_alert(alert,frame,now=now)
+    assert event['study_value']==35 and event['bar']==days[-1]
+    assert evaluate_alert(checked,frame,now=now)==(checked,None)
+    for code,unit in [('us.AAPL','daily'),('sh.600000','weekly'),('sh.600000','1m')]:
+        with pytest.raises(ValueError,match='周枢轴'):
+            create_alert(name='不支持',code=code,source='test',adjustment='qfq',timeframe=unit,
+                         target='technical',condition='above',value=1,frame=frame,study=study)
 
 
 def test_cci_negative_threshold_fires_once_at_close():
