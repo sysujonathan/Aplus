@@ -24,6 +24,7 @@ from workbench.market_explorer import (
 )
 from workbench.market_explorer_sources import fetch_treasury, local_snapshot, sec_companyfacts, treasury_csv
 from workbench.market_explorer_feeds import fetch_cpi, fetch_ecb, news_file
+from workbench.market_explorer_filings import overlay_filings
 from .background_status import LatestRefresh, display_store
 
 PAGE = 120
@@ -53,6 +54,7 @@ ASSET = {
 }
 LABEL = {
     "financial": "财务",
+    "filing": "SEC 正式申报",
     "earnings": "财报事件",
     "dividend": "股息",
     "split": "拆并股",
@@ -88,6 +90,7 @@ RECORD_COL = (
     ("importance", "重要性"),
     ("revision", "修订/披露"),
     ("published_at", "发布时间"),
+    ("accepted_at", "监管接受时间"),
     ("known_at", "版本可见时间"),
     ("source", "来源"),
 )
@@ -139,6 +142,7 @@ class MarketDesk(tk.Toplevel):
         self.filters = dict(DEFAULT)
         self.rows, self.all_rows, self.record_rows, self.chain_rows, self.legs = [], [], [], [], []
         self.detail_rows = []
+        self.focus_event = None
         self.sample = self.record_page = self.chain_page = 0
         self.selected = self.loaded_source = ""
         self.watch_only = tk.BooleanVar(self, False)
@@ -157,6 +161,7 @@ class MarketDesk(tk.Toplevel):
                 "rec_kind",
                 "rec_text",
                 "rec_id",
+                "rec_day",
                 "exp",
                 "heat_note",
                 "basis",
@@ -194,6 +199,9 @@ class MarketDesk(tk.Toplevel):
                 raise ValueError("当前客户端没有本机行情库，可导入授权研究快照")
             return local_snapshot(view, check)
         check()
+        if kind == "sec_events":
+            base, identity = view
+            return overlay_filings(base, identity, path)
         if kind == "ecb_online":
             return fetch_ecb()
         if kind in ("ust_online", "cpi_online"):
@@ -217,6 +225,8 @@ class MarketDesk(tk.Toplevel):
             )
             if path is None:
                 return
+        if kind == "sec_events" and (not self.snapshot or self.selected not in self.snapshot.assets):
+            return messagebox.showinfo("SEC 正式申报", "先选择申报主体或含 CIK 的美股挂牌。", parent=self)
         if kind not in ("local", "ecb_online") and path is None:
             path = filedialog.askopenfilename(
                 parent=self,
@@ -230,21 +240,32 @@ class MarketDesk(tk.Toplevel):
             if not path:
                 return
         view = display_store(self.store) if kind == "local" and self.store is not None else None
+        if kind == "sec_events":
+            view = (self.snapshot, self.selected)
         self.vars["status"].set("读取并校验中… 当前已打开的快照在新文件成功前保持不变。")
         self.loader.submit((kind, path, view))
 
     def _poll(self):
         result = self.loader.poll()
         if result is not None:
-            _, (kind, path, _), data, error = result
+            _, (kind, path, view), data, error = result
             if error:
                 self.vars["status"].set("读取失败，未替换原快照：" + str(error)[:250])
+            elif kind == "sec_events":
+                base, identity = view
+                if self.snapshot is not base or self.selected != identity:
+                    self.vars["status"].set("标的或快照已经切换，未叠加旧选择的申报。")
+                else:
+                    self.snapshot = data
+                    self.apply()
+                    self.detail(identity)
             else:
+                self.focus_event = None
                 self.loaded_source, self.source_path, self.snapshot = kind, path, data
                 self.selected = ""
                 # Each input is an independent snapshot; never relabel old rows with new metadata.
                 self.filters = dict(DEFAULT)
-                for key in ("query", "currency", "market", "asset", "rec_kind", "rec_text"):
+                for key in ("query", "currency", "market", "asset", "rec_kind", "rec_text", "rec_day"):
                     self.vars[key].set("")
                 self.watch_only.set(False)
                 self.clear_legs()
@@ -357,6 +378,7 @@ class MarketDesk(tk.Toplevel):
         for name, fn in [
             ("打开 Aplus 当前图", self.native_chart),
             ("只看本标的事件/财务", self.selected_records),
+            ("叠加 SEC 申报文件", lambda: self.start("sec_events")),
         ]:
             ttk.Button(tb, text=name, command=fn).pack(side="left", padx=4)
         self.trace = tk.Canvas(d, height=170, bg="#172232", highlightthickness=0)
@@ -406,6 +428,12 @@ class MarketDesk(tk.Toplevel):
         )
         z.pack(side="left")
         z.bind("<<ComboboxSelected>>", lambda _: self.show_records())
+        ttk.Label(options, text="事件日").pack(side="left", padx=(5, 0))
+        edt = ttk.Entry(options, textvariable=self.vars["rec_day"], width=12)
+        edt.pack(side="left")
+        edt.bind("<Return>", lambda _: self.show_records())
+        self.focus_event_btn = ttk.Button(options, text="在快照图定位", command=self.focus_record)
+        self.focus_event_btn.pack(side="left", padx=5)
         self.events_tree = self._table(e, RECORD_COL)
         self.events_tree.bind("<Double-Button-1>", lambda _: self.record_detail())
         self._pager(e, "record_page", self.record_detail)
@@ -597,6 +625,8 @@ class MarketDesk(tk.Toplevel):
 
     def detail(self, identity=""):
         if identity:
+            if self.selected != identity:
+                self.focus_event = None
             self.selected = identity
         if not self.selected:
             return
@@ -645,11 +675,19 @@ class MarketDesk(tk.Toplevel):
             if q.get("basis") == r.get("basis") and q.get("source") == r.get("source")
         ]
         events = self.snapshot.visible_records(self.when, identity=r["id"])
+        marked = {}
+        for ev in events:
+            if ev["kind"] in {"filing", "earnings", "dividend", "split"}:
+                marked.setdefault(ev["date"], []).append(ev)
+        focus = next((e for e in events if self.event_id(e) == self.focus_event), None)
+        date = focus["date"] if focus else ""
         self._plot(
             self.trace,
             data,
-            "行情：" + r.get("basis", "—"),
-            {ev["date"] for ev in events if ev["kind"] in ("earnings", "dividend", "split")},
+            "行情：" + (r.get("basis") or "无报价"),
+            marked,
+            on_marker=self.open_marker_day,
+            focused=date,
         )
         self.detail_rows = events
         self._fill(self.details_tree, events, 0, [k for k, _ in RECORD_COL])
@@ -725,6 +763,7 @@ class MarketDesk(tk.Toplevel):
 
     def selected_records(self):
         self.vars["rec_id"].set(self.selected)
+        self.vars["rec_day"].set("")
         self.vars["rec_kind"].set("")
         self.vars["rec_text"].set("")
         self.book.select(self.tabs["events"])
@@ -737,6 +776,9 @@ class MarketDesk(tk.Toplevel):
         self.record_rows = self.snapshot.visible_records(
             self.when, (kind,) if kind else (), self.vars["rec_id"].get().strip(), self.vars["rec_text"].get()
         )
+        date_filter = self.vars["rec_day"].get().strip()
+        if date_filter:
+            self.record_rows = [r for r in self.record_rows if r["date"] == date_filter]
         if self.watch_only.get():
             view = display_store(self.store) if self.store is not None else None
             codes = (
@@ -759,11 +801,45 @@ class MarketDesk(tk.Toplevel):
             vals = []
             for k, _ in RECORD_COL:
                 v = r.get(k)
-                if k in ("known_at", "published_at") and v:
+                if k in ("known_at", "published_at", "accepted_at") and v:
                     v = datetime.fromisoformat(v).astimezone(z).isoformat(timespec="seconds")
                 vals.append(fnum(LABEL.get(v, v) if k == "kind" else v))
             table.insert("", "end", iid=str(i), values=vals)
         self.book.tab(self.tabs["events"], text=f"日历・新闻・财务 ({len(self.record_rows)})")
+
+    @staticmethod
+    def event_id(r):
+        return (r["kind"], r["id"], r["source"], r["key"])
+
+    def focus_record(self):
+        sel = self.events_tree.selection()
+        if not sel:
+            return
+        r = self.record_rows[int(sel[0])]
+        if r["kind"] not in ("filing", "earnings", "dividend", "split") or not r["id"]:
+            return messagebox.showinfo("图上事件", "本项不是可定位的单标的公司事件。", parent=self)
+        self.detail(r["id"])
+        self.focus_event = self.event_id(r)
+        self.draw_detail()
+
+    def open_marker_day(self, date):
+        self.vars["rec_day"].set(date)
+        self.vars["rec_id"].set(self.selected)
+        self.vars["rec_text"].set("")
+        self.vars["rec_kind"].set("")
+        self.watch_only.set(False)
+        self.record_page = 0
+        self.book.select(self.tabs["events"])
+        self.show_records()
+        if self.focus_event:
+            i = next(
+                (i for i, r in enumerate(self.record_rows) if self.event_id(r) == self.focus_event), None
+            )
+            if i is not None:
+                self.record_page = i // PAGE
+                self.show_records()
+                self.events_tree.selection_set(str(i))
+                self.events_tree.see(str(i))
 
     def record_detail(self):
         sel = self.events_tree.selection()
@@ -792,7 +868,7 @@ class MarketDesk(tk.Toplevel):
         self.draw_rate()
 
     @staticmethod
-    def _plot(canvas, pairs, title, events=()):
+    def _plot(canvas, pairs, title, events=(), on_marker=None, focused=""):
         import datetime as dt
 
         canvas.delete("all")
@@ -807,12 +883,21 @@ class MarketDesk(tk.Toplevel):
                     else dt.date.fromisoformat(str(label)[:10]).toordinal()
                 )
                 values.append((x, v, str(label)))
-        if not values:
+        if not values and not events:
             canvas.create_text(12, 48, anchor="nw", fill="#a4b2c0", text="该时点没有同口径的可用数值")
             return
         values.sort()
-        xa, xb = values[0][0], values[-1][0]
-        ya, yb = min(v[1] for v in values), max(v[1] for v in values)
+        ord_dates = {e: dt.date.fromisoformat(e).toordinal() for e in events}
+        if values:
+            xa, xb = values[0][0], values[-1][0]
+            ya, yb = min(v[1] for v in values), max(v[1] for v in values)
+        else:
+            xa, xb = min(ord_dates.values()), max(ord_dates.values())
+            ya = yb = 0
+            canvas.create_text(12, 28, anchor="nw", fill="#a4b2c0", text="仅事件时间线；没有同口径价格")
+        if focused in ord_dates:
+            xa = min(xa, ord_dates[focused])
+            xb = max(xb, ord_dates[focused])
 
         def xp(x):
             return 68 + (x - xa) / (xb - xa) * (w - 92) if xb > xa else w / 2
@@ -820,19 +905,38 @@ class MarketDesk(tk.Toplevel):
         def yp(y):
             return h - 28 - (y - ya) / (yb - ya) * (h - 62) if yb > ya else h / 2
 
-        for y in {ya, yb}:
-            canvas.create_text(5, yp(y), text=fnum(y), fill="#bbc6d2", anchor="w")
-            canvas.create_line(64, yp(y), w - 10, yp(y), fill="#334354")
-        for ev in set(events):
-            val = dt.date.fromisoformat(ev).toordinal()
+        if values:
+            for y in {ya, yb}:
+                canvas.create_text(5, yp(y), text=fnum(y), fill="#bbc6d2", anchor="w")
+                canvas.create_line(64, yp(y), w - 10, yp(y), fill="#334354")
+        for ev, val in ord_dates.items():
             if xa <= val <= xb:
-                canvas.create_line(xp(val), 27, xp(val), h - 20, fill="#f0b35c", dash=(3, 2))
+                tag = "eventDate" + ev
+                tint = "#fff5bc" if ev == focused else "#f0b35c"
+                canvas.create_line(
+                    xp(val),
+                    45,
+                    xp(val),
+                    h - 24,
+                    fill=tint,
+                    dash=(3, 2),
+                    width=3 if ev == focused else 1,
+                    tags=(tag,),
+                )
+                canvas.create_polygon(xp(val) - 5, 42, xp(val) + 5, 42, xp(val), 50, fill=tint, tags=(tag,))
+                if ev == focused:
+                    canvas.create_text(xp(val), 33, text=ev, fill=tint, tags=(tag,))
+                if on_marker:
+                    canvas.tag_bind(tag, "<Button-1>", lambda _, date=ev: on_marker(date))
         for x, y, _ in values:
             cx, cy = xp(x), yp(y)
             canvas.create_oval(cx - 2, cy - 2, cx + 2, cy + 2, fill="#70bded", outline="")
-        canvas.create_text(65, h - 4, text=values[0][2], anchor="sw", fill="#bdcddd")
+        labels = (values[0][2], values[-1][2]) if values else ("", "")
+        if events:
+            labels = (dt.date.fromordinal(int(xa)).isoformat(), dt.date.fromordinal(int(xb)).isoformat())
+        canvas.create_text(65, h - 4, text=labels[0], anchor="sw", fill="#bdcddd")
         if xb != xa:
-            canvas.create_text(w - 8, h - 4, text=values[-1][2], anchor="se", fill="#bdcddd")
+            canvas.create_text(w - 8, h - 4, text=labels[1], anchor="se", fill="#bdcddd")
 
     def draw_rate(self):
         if not hasattr(self, "rates_tree"):

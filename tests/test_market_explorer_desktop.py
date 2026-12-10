@@ -135,6 +135,54 @@ def test_market_desktop_real_entry_selection_import_filters_export_watch_and_rol
         wait_ui(root, lambda: win.source_path == str(yaml))
         assert win.filters["bounds"] == [] and not win.watch_only.get()
         assert set(win.list_tree.get_children()) == {"BOND:600001", "SSE:600001"}
+        from tests.test_market_explorer_filings import example_snapshot, filings_doc, IDENTITY, ACC
+
+        stock = example_snapshot()
+        standalone = tmp_path / "US.json"
+        standalone.write_text(
+            json.dumps(
+                dict(
+                    schema=1,
+                    source=stock.source,
+                    rights=stock.rights,
+                    asof=stock.asof,
+                    instruments=list(stock.assets.values()),
+                    quotes=stock.quotes,
+                )
+            ),
+            encoding="utf-8",
+        )
+        win.start("json", str(standalone))
+        wait_ui(root, lambda: win.source_path == str(standalone))
+        win.detail(IDENTITY)
+        filings = tmp_path / "SEC.json"
+        filings.write_text(json.dumps(filings_doc()), encoding="utf-8")
+        monkeypatch.setattr(app.filedialog, "askopenfilename", lambda **kw: str(filings))
+        win.start("sec_events")
+        wait_ui(root, lambda: any(r["kind"] == "filing" for r in win.snapshot.records))
+        win.selected_records()
+        root.update()
+        row = next(i for i, r in enumerate(win.record_rows) if r["key"] == ACC)
+        win.events_tree.selection_set(str(row))
+        win.focus_event_btn.invoke()
+        root.update()
+        tag = "eventDate2024-11-01"
+        assert (
+            win.focus_event[-1] == ACC
+            and win.trace.find_withtag(tag)
+            and win.book.select() == str(win.tabs["details"])
+        )
+        marker = win.trace.find_withtag(tag)[0]
+        x, y, _, h = win.trace.coords(marker)
+        win.trace.event_generate("<Motion>", x=round(x), y=round((y + h) / 2))
+        win.trace.event_generate("<Button-1>", x=round(x), y=round((y + h) / 2))
+        root.update()
+        assert win.book.select() == str(win.tabs["events"]) and [r["key"] for r in win.record_rows] == [ACC]
+        win.vars["cutoff"].set("2024-11-01T10:01:35Z")
+        assert win.apply() and not win.record_rows
+        win.detail(IDENTITY)
+        root.update()
+        assert not win.trace.find_withtag(tag)
         assert not errors
     finally:
         root.destroy()

@@ -29,7 +29,18 @@ NUMBERS = (
     "above_sma20_pct",
 )
 NONNEGATIVE = {"volume", "turnover", "market_cap"}
-KINDS = {"financial", "earnings", "dividend", "split", "economic", "news", "macro", "yield", "option"}
+KINDS = {
+    "financial",
+    "earnings",
+    "dividend",
+    "split",
+    "economic",
+    "news",
+    "macro",
+    "yield",
+    "option",
+    "filing",
+}
 OPTION_NUM = (
     "strike",
     "bid",
@@ -150,6 +161,11 @@ def _asset(raw, asof):
         raise ValueError("无法识别交易时区：" + out["timezone"]) from exc
     for key in ("sector", "session"):
         out[key] = string(raw.get(key), key, False)
+    if raw.get("sec_cik") not in (None, ""):
+        cik = str(raw["sec_cik"])
+        if not re.fullmatch(r"[0-9]{1,10}", cik):
+            raise ValueError("挂牌档案中的 SEC CIK 无效")
+        out["sec_cik"] = cik.zfill(10)
     return out
 
 
@@ -197,7 +213,7 @@ def _record(raw, source):
         source=string(raw.get("source", source), "资料来源"),
     )
     out["id"] = _symbol(raw["id"]) if raw.get("id") else ""
-    if kind in {"financial", "earnings", "dividend", "split", "option"} and not out["id"]:
+    if kind in {"financial", "earnings", "dividend", "split", "option", "filing"} and not out["id"]:
         raise ValueError(f"{kind} 缺标的")
     for k in (
         "unit",
@@ -218,6 +234,9 @@ def _record(raw, source):
     for k in ("value", "previous", "estimate", "tenor_months"):
         out[k] = number(raw.get(k), k)
     out["published_at"] = stamp(raw["published_at"]) if raw.get("published_at") else ""
+    out["accepted_at"] = stamp(raw["accepted_at"]) if raw.get("accepted_at") else ""
+    if kind == "filing" and (not out["accepted_at"] or out["accepted_at"] > out["known_at"]):
+        raise ValueError("正式申报须有不晚于可见时间的接受时间")
     out["aggregation"] = raw.get("aggregation", "")
     if out["published_at"] and out["published_at"] > out["known_at"]:
         raise ValueError("资料版本不能早于发布")
