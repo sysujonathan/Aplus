@@ -35,18 +35,25 @@ def document():
     return dict(revision=0, settings=deepcopy(DEFAULT_SETTINGS), drawings=[], alerts=[])
 
 
-def _validate_xabcd(obj):
+def _validate_anchor_pattern(obj, pattern):
     """Anchor times/prices, not display indexes or screen slopes, define a pattern."""
-    if obj['kind'] != 'path' or len(obj['points']) != 5:
-        raise ValueError('XABCD 需要五个路径锚点')
+    name,count = {'xabcd':('XABCD',5),'abcd':('ABCD',4),'headShoulders':('头肩',7)}[pattern]
+    if obj['kind'] != 'path' or len(obj['points']) != count:
+        raise ValueError(f'{name} 需要 {count} 个路径锚点')
 
     def instant(raw):
         if not isinstance(raw, str) or not raw.strip():
-            raise ValueError('XABCD 锚点日期无效')
-        stamp = pd.to_datetime(raw, utc=True)
+            raise ValueError(f'{name} 锚点日期无效')
+        # Match the frontend's end-of-day rule without adding a generic
+        # timedelta to a day-resolution Timestamp (deprecated in newer pandas).
+        text = raw+'T23:59:59.999Z' if len(raw)==10 and raw[4:5]=='-' and raw[7:8]=='-' else raw
+        try:
+            stamp = pd.to_datetime(text, utc=True)
+        except (ValueError,TypeError,OverflowError) as exc:
+            raise ValueError(f'{name} 锚点日期无效') from exc
         if pd.isna(stamp):
-            raise ValueError('XABCD 锚点日期无效')
-        return stamp + pd.Timedelta(days=1, milliseconds=-1) if len(raw) == 10 else stamp
+            raise ValueError(f'{name} 锚点日期无效')
+        return stamp
 
     instant(obj.get('created_at'))
     if 'patternEditedAt' in obj['web']:
@@ -57,7 +64,11 @@ def _validate_xabcd(obj):
     if (not all(a < b for a, b in zip(dates, dates[1:]))
             or not all(math.isfinite(price) and price > 0 for price in prices)
             or 0 in legs or any((a > 0) == (b > 0) for a, b in zip(legs, legs[1:]))):
-        raise ValueError('XABCD 锚点必须按时间递增，高低交替且价格为有限正数')
+        raise ValueError(f'{name} 锚点必须按时间递增，高低交替且价格为有限正数')
+    if pattern == 'headShoulders':
+        side = 1 if prices[1] > prices[0] else -1
+        if any(side*(prices[3]-prices[i]) <= 0 for i in (1,5)):
+            raise ValueError('头肩形态中头部须严格超出同侧两个肩部')
 
 
 def validate_document(value):
@@ -98,8 +109,8 @@ def validate_document(value):
         count = len(obj['points'])
         web = obj.get('web') or {}
         expected = 4 if kind in ('long', 'short') else POINT_COUNTS[kind]
-        if web.get('path_pattern') == 'xabcd':
-            _validate_xabcd(obj)
+        if web.get('path_pattern') in ('xabcd','abcd','headShoulders'):
+            _validate_anchor_pattern(obj,web['path_pattern'])
         if kind == 'fib' and web.get('fibExtension') is True:
             expected = 3
         if count != expected and not (kind == 'path' and count >= 2):

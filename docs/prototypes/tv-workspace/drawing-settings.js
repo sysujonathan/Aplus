@@ -136,7 +136,7 @@ function drawAxisPriceTags(ctx, view, countdown = '', levelTags = []) {
 }
 function configureDrawingTabs(object) {
   const position=['long','short'].includes(object.type);
-  const hideCoordinates=position||(object.type==='path'&&object.path_pattern!=='xabcd');
+  const hideCoordinates=position||(object.type==='path'&&!window.AplusXabcd?.isType(object.path_pattern));
   const text=['trend','ray','channel','rectangle','path','up','down','arrow'].includes(object.type);
   document.querySelector('#objectModal').style.width=object.type==='fib'?'458px':position?'432px':'380px';
   document.querySelector('#objectTabs [data-tab="inputs"]').hidden=!position;

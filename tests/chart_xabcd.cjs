@@ -30,3 +30,34 @@ assert.deepEqual(texts,['X','A','B','C','D','AB/XA 0.500','BC/AB 0.600','CD/BC 2
 assert.equal(segs.length,4);
 texts.length=0;segs.length=0;pat.draw(drawing,{xGlobal:i=>i,y:p=>p},{...obj,points:points.slice(0,3)},true,(...s)=>segs.push(s));
 assert.deepEqual(texts,['X','A','B']);assert.equal(segs.length,0);
+
+// ABCD measures hand-selected legs; it must not turn harmonic ratios into a signal.
+const money=[10,16,13,19], times=['2026-11-06','2026-11-09','2026-11-10','2026-11-12'];
+const four=money.map((value,i)=>({date:times[i],index:i,value})), fourObj={...obj,path_pattern:'abcd',points:four,createdAtDate:times[3]};
+assert.deepEqual([...pat.labels('abcd')],[...'ABCD']);
+assert.equal(pat.isType('toString'),false);
+assert.equal(pat.valid(four,true,'abcd'),true);
+assert.equal(pat.valid(four,true,'xabcd'),false);
+assert.deepEqual([...pat.abcdRatios(four)],[.5,2,1,2/3]);
+assert.equal(pat.available(fourObj,four,3,times[2]),false);
+assert.equal(pat.available(fourObj,four,3,times[3]),true);
+texts.length=0;segs.length=0;pat.draw(drawing,{xGlobal:i=>i*2,y:x=>Math.log(x)},fourObj,false,(...p)=>segs.push(p));
+assert.deepEqual(texts,['A','B','C','D','BC/AB 0.500','CD/BC 2.000','CD/AB 1.000','历时 CD/AB 0.667']);assert.equal(segs.length,3);
+texts.length=0;pat.draw(drawing,{xGlobal:i=>i,y:x=>x},{...fourObj,showRatios:false},false,()=>{});
+assert.deepEqual(texts,['A','B','C','D']);
+const ticks=[10,15,12,19,13,16,11].map((value,i)=>({value,date:'2026-11-'+String(i+10).padStart(2,'0'),index:i}));
+const neck={...obj,path_pattern:'headShoulders',points:ticks,createdAtDate:ticks[6].date};
+const down=ticks.map(p=>({...p,value:30-p.value}));
+assert.equal(pat.valid(ticks,true,'headShoulders'),true);assert.equal(pat.valid(down,true,'headShoulders'),true);
+for(const tested of [ticks.map((p,i)=>i===3?{...p,value:14}:p),ticks.map((p,i)=>i===5?{...p,value:20}:p),
+  ticks.map((p,i)=>i===3?{...p,value:15}:p),ticks.slice(0,6)])assert.equal(pat.valid(tested,true,'headShoulders'),false);
+assert.equal(pat.available(neck,ticks,6,ticks[5].date),false);
+assert.equal(pat.available({...neck,patternEditedAt:'2026-11-20'},ticks,6,ticks[6].date),false);
+assert.equal(pat.available(neck,ticks,6,ticks[6].date),true);
+texts.length=0;segs.length=0;
+pat.draw(drawing,{xGlobal:i=>i,y:x=>x},neck,false,(...p)=>segs.push(p));
+assert.deepEqual(texts,['起点','左肩','颈1','头','颈2','右肩','终点','颈线']);
+assert.equal(segs.length,7);assert.deepEqual(segs.at(-1).slice(1),[2,12,4,13]);
+texts.length=0;segs.length=0;
+pat.draw(drawing,{xGlobal:i=>i,y:x=>x},{...neck,showNeckline:false},false,(...p)=>segs.push(p));
+assert.equal(texts.includes('颈线'),false);assert.equal(segs.length,6);
