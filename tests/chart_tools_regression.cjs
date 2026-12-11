@@ -72,7 +72,7 @@ context.chartCoordinates=context.window.AplusChartCoordinates;
 context.chartCoordinates.configure({daily:['2026-10-12','2026-10-13','2026-10-14','2026-10-15','2026-10-16']});
 Object.assign(context,{magnetEnabled:true,canvas:{_view:{...view,begin:0,candleWidth:10,high:50,low:0,plotHeight:100},
   getBoundingClientRect:()=>({left:0,top:0})}});
-vm.runInContext(['clamp','eventPoint','normalizeDrawingPrice','snapDrawingPoint'].map(extract).join('\n'),context);
+vm.runInContext(['isManualPattern','patternTool','clamp','eventPoint','normalizeDrawingPrice','snapDrawingPoint'].map(extract).join('\n'),context);
 const blank=context.eventPoint({clientX:45,clientY:50});
 assert.equal(blank.index,4,'the mouse coordinate must retain the blank future position');
 assert.equal(context.snapDrawingPoint(blank).index,4,'future placement cannot magnetize to the last real candle');
@@ -433,7 +433,7 @@ const creation=vm.createContext({structuredClone,Math,Date,activeDrawingTool:nul
   exitDrawingMode(){this.activeDrawingTool=null;},showToast(){},renderWorkspace(){},
   toolNames:{long:'多头仓位',short:'空头仓位',arrow:'箭头标记',up:'向上箭头',down:'向下箭头'},
   snapDrawingPoint:p=>structuredClone(p)});
-vm.runInContext(['clamp','normalizeDrawingPrice','placeDrawing'].map(extract).join('\n'),creation);
+vm.runInContext(['isManualPattern','patternTool','clamp','normalizeDrawingPrice','placeDrawing'].map(extract).join('\n'),creation);
 for(const type of ['long','short','up','down']){
   creation.activeDrawingTool=type;creation.draftAnchor=null;
   const before=creation.userObjects.length;
@@ -638,7 +638,7 @@ context.indicatorSettings.volume=false;
   assert.ok(firstBinding>=0);
   const lastBinding=source.indexOf("document.addEventListener('click'",firstBinding);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../docs/prototypes/tv-workspace/drawing-settings.js'),'utf8'),visibility);
-  vm.runInContext(['drawStrategyEvidence','drawHoldingLevels','drawingVisibleInWorkspace','visibleWindow','renderWorkspace','toggleChartVisibility',
+  vm.runInContext(['isManualPattern','patternTool','drawStrategyEvidence','drawHoldingLevels','drawingVisibleInWorkspace','visibleWindow','renderWorkspace','toggleChartVisibility',
     'syncWorkspaceControls','updateObjectTree'].map(extract).join('\n')+'\n'+source.slice(firstBinding,lastBinding),visibility);
   function verifyControls(visible){
     assert.equal(toggle.attrs['aria-checked'],String(visible));
