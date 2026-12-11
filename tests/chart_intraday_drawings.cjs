@@ -32,10 +32,11 @@ const states=[],context=vm.createContext({futureViewsByTimeframe:new Map(),windo
  renderWorkspace(){},updateObjectTree(){},showToast(){},selectObject(){},updateUndoButtons(){},updateReadout(){},chartPrice:String,
  calculateEma(){},refreshSeriesTitle(){},setChartCursor(){},syncWorkspaceControls(){}});
 vm.runInContext(fs.readFileSync(path.join(assets,'chart-coordinates.js'),'utf8'),context);
+vm.runInContext(fs.readFileSync(path.join(assets,'chart-xabcd.js'),'utf8'),context);
 context.chartCoordinates=context.window.AplusChartCoordinates;
 context.chartCoordinates.configure(context.chartBoot.axisDates);
 context.window.pywebview={api:{save_state:async(state,revision)=>{states.push(structuredClone(state));return{revision:revision+1};}}};
-vm.runInContext(['clamp','visibleWindow','panLimits','periodLabel','savePrototypeState','rememberObjects','ensureFibSettings',
+vm.runInContext(['isManualPattern','patternTool','clamp','visibleWindow','panLimits','periodLabel','savePrototypeState','rememberObjects','ensureFibSettings',
  'loadFibTemplate','objectVisibleAtTimeframe','drawingVisibleInWorkspace','normalizeDrawingPrice','snapDrawingPoint','preferredChartCursor','exitDrawingMode',
  'placeDrawing','finishPath','moveObjectFromOriginal','switchProductionTimeframe','repaintCurrentSeries','restoreIndicatorSettings'].map(extract).join('\n'),context);
 const undoStart = source.indexOf("document.querySelector('#undoAction').addEventListener");
@@ -44,6 +45,8 @@ const c=context.chartCoordinates,call=code=>vm.runInContext(code,context);
 const signatures=()=>JSON.stringify(context.userObjects.map(o=>({id:o.id,type:o.type,a:[o.a.date,o.a.value],b:[o.b.date,o.b.value],
  c:o.c&&[o.c.date,o.c.value],points:o.points?.map(p=>[p.date,p.value]),stop:o.stop,created:o.createdAtDate})));
 async function run(){
+ assert.equal(call("patternTool({type:'path',path_pattern:'abcd'})"),'abcd');
+ assert.equal(call("isManualPattern('path')"),false);
  // Dates before the downloaded minute window stay distinct, outside the view.
  const a=c.project({date:days[0],value:10},series.m5,'m5'),b=c.project({date:days[4],value:11},series.m5,'m5');
  assert.equal(a.index,-240);assert.equal(b.index,-48);assert.notEqual(a.index,b.index);
