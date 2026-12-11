@@ -313,7 +313,7 @@
   }
   function sharedBanner() {
     const a=S.boot.shared_status;
-    return `${a?.directory_shared===false?'<div class="alert-line">目录尚未配置团队共享，请由负责人在 Google Drive 中添加成员。</div>':''}${a?.cache_error?`<div class="alert-line">${esc(a.cache_error)}</div>`:''}${S.boot.personal_error?`<div class="alert-line">${esc(S.boot.personal_error)}</div>`:''}<div class="shared-banner"><div class="button-group"><button class="btn small ${S.scope==='public'?'primary':''}" data-action="set-scope" data-scope="public">公共案例</button><button class="btn small ${S.scope==='private'?'primary':''}" data-action="set-scope" data-scope="private">私密草稿</button></div><span class="micro">${S.scope==='private'?'仅本机可见':a?.cached?`缓存于 ${esc(date(a.refreshed))}`:'连接后查看共享知识空间'}</span><button class="btn small" data-action="${a?.connected?'refresh-shared':'connect-google'}">${a?.connected?'刷新':'连接 Google 账号'}</button></div>`;
+    return `${a?.directory_shared===false?'<div class="alert-line">目录尚未配置团队共享，请由负责人在 Google Drive 中添加成员。</div>':''}${a?.cache_error?`<div class="alert-line">${esc(a.cache_error)}</div>`:''}${S.boot.personal_error?`<div class="alert-line">${esc(S.boot.personal_error)}</div>`:''}<div class="shared-banner"><div class="button-group"><button class="btn small ${S.scope==='public'?'primary':''}" data-action="set-scope" data-scope="public">公共案例</button><button class="btn small ${S.scope==='private'?'primary':''}" data-action="set-scope" data-scope="private">私密草稿</button></div><span class="micro">${S.scope==='private'?'仅本机可见':a?.cached?`缓存于 ${esc(date(a.refreshed))}`:'连接后查看共享知识空间'}</span><button class="btn small" data-action="${a?.connected?'refresh-shared':'connect-google'}">${a?.connected?'刷新':'连接 Google 账号'}</button><button class="btn small" data-action="enter-pa-reference">打开团队引用…</button></div>`;
   }
   function termColors(c) {
     return `<span class="term-colors">${[...new Set((c.term_ids||c.topic_ids||[]).map(id=>S.terms.find(t=>t.id===id)?.color).filter(Boolean))].map(color=>`<i style="background:${color}"></i>`).join('')}</span>`;
@@ -330,7 +330,8 @@
       ? (a.admin?caseAction(c,'visibility',c.hidden?'恢复案例':'下架公共案例',!locked&&a.writable,reason):'<span class="micro">下架与恢复仅管理员可用</span>')
       : caseAction(c,'publish','发布到公共案例',!locked&&a.connected&&a.writable,locked?reason:'请先连接有写入权限的 Google 账号')+caseAction(c,'delete','从本机案例库移除',!locked,reason));
     const shape = !locked && S.case?.id===c.id && c.data_kind!=='test' ? '<button class="btn" data-action="shape-similar">寻找相似股票</button>' : '';
-    return `${shape}<div class="case-menu-host"><button class="btn small case-menu-trigger" data-action="case-menu" aria-label="案例管理" aria-expanded="false">···</button><div class="case-menu" hidden>${items}</div></div>`;
+    const reference=shared && !c.hidden ? caseAction(c,'reference','生成只读引用',!locked,reason) : '';
+    return `${shape}<div class="case-menu-host"><button class="btn small case-menu-trigger" data-action="case-menu" aria-label="案例管理" aria-expanded="false">···</button><div class="case-menu" hidden>${items}${reference}</div></div>`;
   }
   function applyCaseUpdate(c) {
     if(S.actionContext?.case.id===c.id)S.actionContext.updated=c;
@@ -357,6 +358,7 @@
     if(cloudFor(id)){toast('该案例正在云端同步，可先研究其他案例。');return;}
     if(S.overlay&&S.overlay!=='original'){toast('先完成当前操作，再管理案例。');return;}
     if(S.original?.fromTrial&&!S.trialRecord){toast('完成当前判断后可管理案例。');return;}
+    if(command==='reference')return viewTeamReference('make',id);
     const seq=++S.caseSeq;
     let c;S.saving++;
     try{c=(await api('get_case',id)).case;}finally{S.saving--;}
@@ -610,6 +612,39 @@
     $('#overlay-root').innerHTML = html;
     const focus = $('#overlay-root button') || $('#overlay-root input');
     focus?.focus();
+  }
+  function teamReferenceInput() {
+    overlayHTML(dialog('打开团队只读引用',
+      '<p>引用本身不授予访问权限。只接受既有 PA 团队目录内的案例；打开时必须联网验证当前账号与版本。</p>'+
+      '<label>粘贴案例引用 <input id="pa-reference-input" maxlength="256" autocomplete="off"></label>',
+      '<button class="btn primary" data-action="open-pa-reference">核对并打开</button>'),'team-reference');
+    $('#pa-reference-input')?.focus();
+  }
+  async function viewTeamReference(mode,value,index=0) {
+    const seq=++S.caseSeq;
+    // Drop the last case before verifying the next one, including failed,
+    // offline and revoked lookups. Reopening must not rely on page caches.
+    overlayHTML(dialog('团队只读引用','<p>正在联网核对团队访问权限和案例版本…</p>',''),'team-reference');
+    let info;
+    try {info=await api('case_reference',mode,value,index);}
+    catch(e){
+      if(seq===S.caseSeq && S.overlay==='team-reference') {
+        overlayHTML(dialog('无法打开团队引用',`<p>${esc(e.message)}</p>`,
+          '<button class="btn" data-action="enter-pa-reference">重新输入</button>'),'team-reference');
+      }
+      return;
+    }
+    if(seq!==S.caseSeq || S.overlay!=='team-reference')return;
+    const c=info.view;
+    const lead = mode==='make' ? '<p>下方是该版本的案例定位符，不是公开网址。只发给已有 PA 团队访问权的人。</p>' :
+      '<p>仅展示本版本的已发布内容；不加载任何人的笔记、练习或交易记录。</p>';
+    const image=info.preview?`<img style="display:block;max-width:100%;max-height:38vh" alt="已发布案例的第 ${index+1} 张图" src="${esc(info.preview)}">`:'';
+    const controls= mode==='open' && c.image_count>1 ?
+      `<p>${index+1}/${c.image_count} <button class="btn small" data-action="page-pa-reference" data-index="${index-1}" ${index===0?'disabled':''}>上一张</button> <button class="btn small" data-action="page-pa-reference" data-index="${index+1}" ${index+1>=c.image_count?'disabled':''}>下一张</button></p>`:'';
+    const body=lead+`<h3>${esc(caseTitle(c))}</h3><p>${esc(summary(c))} · ${esc(sourceLabel(c))} · ${esc(c.author)}</p><p>${esc(c.memory)}</p><p>${esc(c.keywords.join('、'))}</p>${image}${controls}
+      <label>固定版本引用 <input id="pa-reference-value" style="width:100%" readonly value="${esc(info.reference)}"></label>
+      <small>修订或下架后旧引用不能再打开；已经看到的内容不能追溯撤回。</small>`;
+    overlayHTML(dialog('团队案例 · 只读',body,'<button class="btn" data-action="select-pa-reference">选中引用以复制</button><button class="btn" data-action="close-overlay">关闭</button>'),'team-reference');
   }
   function closeOverlay(force = false) {
     if (S.saving && !force) return false;
@@ -1056,6 +1091,10 @@
         menu.hidden=!opening;element.setAttribute('aria-expanded',String(opening));return;
       }
       case 'case-command': return caseCommand(element.dataset.command,element.dataset.id);
+      case 'enter-pa-reference': return teamReferenceInput();
+      case 'open-pa-reference': return viewTeamReference('open',$('#pa-reference-input').value.trim());
+      case 'select-pa-reference': {const el=$('#pa-reference-value');el.focus();el.select();return;}
+      case 'page-pa-reference': return viewTeamReference('open',$('#pa-reference-value').value,Number(element.dataset.index));
       case 'cloud-view': {
         const id=element.dataset.id,task=[...cloudTasks.values()].find(t=>t.publicId===id);
         if(S.overlay&&S.overlay!=='original'&&!closeOverlay())return;
