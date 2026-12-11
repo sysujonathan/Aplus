@@ -10,7 +10,9 @@ from time import monotonic, sleep
 from gui.chart_alerts import ChartAlertMonitor
 from workbench.holding_quotes import china_now
 from workbench.live_minutes import IntradaySource, minute_refresh_phase
+from workbench.alert_worker_status import WorkerReceipt
 from workbench.store import Store
+from workbench.watchlist_alerts import watchlist_minute_symbols
 
 
 class ChartAlertWorker:
@@ -31,6 +33,7 @@ class ChartAlertWorker:
             symbols.update(alert['code'] for alert in doc['alerts']
                            if alert.get('enabled', True) and alert['source'] == '腾讯分钟行情'
                            and alert['adjustment'] == '不复权')
+        symbols.update(watchlist_minute_symbols(self.monitor.store, self.clock()))
         self._refresh_minutes(symbols)
         return chain(self.monitor.check(documents), self.monitor.check_watchlists())
 
@@ -68,14 +71,31 @@ def main(argv=None):
     if not (runtime / 'workbench.sqlite3').is_file():
         parser.error('指定的目录没有 Aplus 数据库')
     worker = ChartAlertWorker(Store(runtime))
+    receipt = WorkerReceipt(runtime, once=args.once)
+    status_write_failed = False
+
+    def mark(state, **values):
+        nonlocal status_write_failed
+        wrote = receipt.mark(state, **values)
+        if not wrote and not status_write_failed:
+            print('本机状态回执暂不可写；提醒仍按原规则检查。', file=sys.stderr, flush=True)
+        status_write_failed = not wrote
+
     last_error = None
     try:
         while True:
+            mark('checking')
+            count = 0
             try:
                 for event in worker.check_once():
                     print(json.dumps(event, ensure_ascii=False), flush=True)
+                    count += 1
                 last_error = None
+                mark('ok', minute_failures=len(worker.failed), emitted=count)
             except (OSError, ValueError, sqlite3.Error) as exc:
+                fault = ('store' if isinstance(exc, sqlite3.Error) else
+                         'io' if isinstance(exc, OSError) else 'source')
+                mark('error', issue=fault, minute_failures=len(worker.failed), emitted=count)
                 if str(exc) != last_error:
                     last_error = str(exc)
                     print(f'提醒检查失败：{exc}', file=sys.stderr, flush=True)
@@ -86,6 +106,9 @@ def main(argv=None):
             sleep(20)
     except KeyboardInterrupt:
         return 0
+    finally:
+        if not args.once:
+            mark('stopped')
 
 
 if __name__ == '__main__':

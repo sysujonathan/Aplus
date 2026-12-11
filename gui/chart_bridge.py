@@ -294,6 +294,7 @@ def workspace_boot(store, context):
         "view": deepcopy(saved.get("view") or {}),
         "indicators": deepcopy(saved.get("indicators") or {}),
         "templates": deepcopy(saved.get("templates") or {}),
+        "replayMarks": deepcopy(saved.get("replayMarks") or []),
         "replayDate": saved.get("replayDate"),
         "timeframe": saved.get("timeframe") or context.get("display_timeframe") or context.get("timeframe") or "daily",
     }
@@ -405,6 +406,8 @@ def workspace_boot(store, context):
         "quoteCurrency": context.get("quote_currency"),
         "marketLabel": context.get("market_label"),
     }
+    from workbench.chart_replay_practice import provenance
+    boot["paperDataset"] = provenance(record, boot["symbol"], timeframe, boot["externalMarket"])
     _restore_strategy_visibility(store, boot)
     return boot
 
@@ -427,6 +430,7 @@ def refresh_workspace_boot(store, boot):
         indicators=deepcopy(saved.get('indicators') or {}))
     value['state']['templates'] = deepcopy(saved.get('templates') or {})
     value['state']['replayDate'] = saved.get('replayDate')
+    value['state']['replayMarks'] = deepcopy(saved.get('replayMarks') or [])
     _restore_strategy_visibility(store, value)
     return value
 
@@ -532,7 +536,26 @@ class ChartBridge:
                 # Each pane owns its viewport/settings; alerts remain the shared
                 # identity's real monitor state and are never copied by sync.
                 pane_key = self.boot['workspace']['layout'] + ':' + self.boot['workspace']['pane']
-                updated['settings'].setdefault('pane_states', {})[pane_key] = _native({key:value for key,value in state.items() if key != 'objects'})
+                pane = _native({key:value for key,value in state.items() if key != 'objects'})
+                current_pane = current['settings'].get('pane_states', {}).get(pane_key, {})
+                remote_marks = current_pane.get('replayMarks', [])
+                if 'replayMarks' not in pane:
+                    # Older clients / unrelated partial saves must not erase named positions.
+                    if remote_marks:
+                        pane['replayMarks'] = deepcopy(remote_marks)
+                else:
+                    incoming = pane['replayMarks']
+                    if not isinstance(incoming, list) or len(incoming) > 30 or any(
+                        not isinstance(m, dict) or set(m) != {'name','unit','clock'} or
+                        not all(isinstance(m[k], str) for k in ('name','unit','clock')) or
+                        not 1 <= len(m['name'].strip()) <= 40 or not 1 <= len(m['unit']) <= 12 or
+                        not 10 <= len(m['clock']) <= 35 for m in incoming
+                    ):
+                        raise ValueError('回放书签格式无效；原记录未改')
+                    base_marks = baseline.get('settings', {}).get('pane_states', {}).get(pane_key, {}).get('replayMarks', [])
+                    if remote_marks != base_marks and remote_marks != incoming:
+                        raise ValueError('回放书签已在另一窗口更改，请重开图格后继续')
+                updated['settings'].setdefault('pane_states', {})[pane_key] = pane
                 updated = validate_document(updated)
                 try:
                     revision = self._save_document(updated, current['revision'], strategy_visibility)
@@ -580,6 +603,39 @@ class ChartBridge:
                 return {"ok": True, "revision": self.revision,
                         "alerts": _native(document["alerts"])}
             raise ValueError("提醒状态持续更新，请稍后重试保存；本窗口修改仍保留")
+
+    def read_estimated_footprint(self, request, session_token=None):
+        from .estimated_footprint import project
+        from workbench.live_minutes import cached_tencent_period
+        with self._write_lock:
+            return project(self.boot, request, self._clock(),
+                           lambda unit: cached_tencent_period(self.store, self.boot['symbol'], unit))
+
+    def read_public_footprint(self, reload, unit, cutoff=None, ticks=1, ratio=300, stacks=0, session_token=None):
+        from time import monotonic
+        from workbench.public_trade_footprint import CODE, SOURCE, load_window, project
+        if not self.boot.get('externalMarket') or self.boot.get('symbol') != CODE or self.boot.get('source') != 'Binance':
+            raise ValueError('仅 Binance BTC/USDT 现货图支持此公共逐笔来源')
+        if type(reload) is not bool or (reload and cutoff is not None):
+            raise ValueError('盲回放不能读取新的实时逐笔；只能裁切已读窗口')
+        if reload:
+            with self._write_lock:
+                if getattr(self, '_public_busy', False) or monotonic() < getattr(self, '_public_next', 0):
+                    raise ValueError('正在读取或请求间隔不足；请在 15 秒后重试')
+                self._public_next = monotonic() + 15
+                self._public_busy = True
+            try:
+                window = load_window()
+                with self._write_lock:
+                    self._public_window = window
+            finally:
+                with self._write_lock:
+                    self._public_busy = False
+        with self._write_lock:
+            window = getattr(self, '_public_window', None)
+        if window is None:
+            return {'state': 'unread', 'source': SOURCE, 'symbol': CODE, 'count': 0, 'bars': [], 'levels': []}
+        return project(window, unit, cutoff, ticks, ratio, stacks)
 
     def read_older_minutes(self, unit, before, session_token=None):
         from workbench.live_minutes import cached_tencent_period

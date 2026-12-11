@@ -63,6 +63,8 @@
       if(!old)groups.set(key,{...row,date,volume});
       else {
         old.high=Math.max(old.high,row.high);old.low=Math.min(old.low,row.low);old.close=row.close;
+        // Preserve the provenance of the closing leg on frozen replay frames.
+        if(row.forming || old.closeIsReference)old.closeIsReference=Boolean(row.forming);
         if(row.volumePartial || (old.volume===null)!==(volume===null))old.volumePartial=true;
         if(volume!==null)old.volume=(old.volume??0)+volume;
       }

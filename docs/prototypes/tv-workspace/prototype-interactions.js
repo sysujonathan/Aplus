@@ -34,7 +34,7 @@ const toolNames = {
   fib: '斐波那契回撤', fibExtension: '斐波那契趋势扩展', long: '多头仓位', ray: '水平射线', trend: '趋势线',
   horizontal: '水平线', vertical: '垂直线',
   short: '空头仓位', rectangle: '矩形', up: '向上箭头', down: '向下箭头',
-  arrow: '箭头标记', path: '路径', channel: '平行通道', text: '文字', ruler: '测量',
+  arrow: '箭头标记', path: '路径', xabcd: 'XABCD 形态', abcd: 'ABCD 形态', headShoulders:'头肩形态', channel: '平行通道', text: '文字', ruler: '测量',
   anchoredVwap: '锚定 VWAP', fixedVolumeProfile: '固定范围成交量分布图', anchoredVolumeProfile: '锚定成交量分布图',
   dateRange: '日期范围', datePriceRange: '日期和价格范围'
 };
@@ -157,7 +157,7 @@ const indicatorDefaults = {ema:true, ema_length:20, ema_source:'close', ema_offs
   ema_timeframe:'chart',ema_wait_close:true,ema_smooth_visible:true,ema_bb_visible:true,
   ema_smooth_alpha:1,ema_bb_upper_alpha:1,ema_bb_lower_alpha:1,
   ema_bb_upper_color:'#26a69a',ema_bb_lower_color:'#26a69a',ema_bb_fill_color:'#26a69a',ema_bb_fill_alpha:.1,
-  auto_vwap:null, session_profile:null};
+  auto_vwap:null, session_profile:null, btc_footprint:null};
 let indicatorSettings = {...indicatorDefaults,
   ...Object.fromEntries(Object.entries(chartBoot.settings || {}).filter(([key]) => key in indicatorDefaults)),
   ...Object.fromEntries(Object.entries(initialPrototypeState.indicators || {}).filter(([key]) => key in indicatorDefaults))};
@@ -221,6 +221,7 @@ function savePrototypeState(flushOnly = false) {
       toolbar: { left: toolbar.style.left, top: toolbar.style.top, userMoved: typeof favoriteToolbarMoved==='undefined'?false:favoriteToolbarMoved },
       view: {count:persistentView.count,offset:persistentView.offset,priceZoom:persistentView.priceZoom,priceCenterOffset:persistentView.priceCenterOffset},
       timeframe: persistentView.timeframe,
+      replayMarks: window.aplusNamedReplayMarks?.() || [],
       replayDate: typeof replayBookmarkDate !== 'undefined' ? replayBookmarkDate : null
     };
     state.indicators = typeof indicatorSettings === 'undefined' ? {} :
@@ -518,7 +519,47 @@ function hitRegion(x, y) {
 }
 function hitObject(x, y) { return hitRegion(x, y)?.id || null; }
 
+function isManualPattern(kind) {
+  return globalThis.window?.AplusXabcd?.isType?.(kind) === true;
+}
+function patternTool(object) {
+  return isManualPattern(object?.path_pattern) ? object.path_pattern : null;
+}
+function stampPatternEdit(object) {
+  // A retrospective edit is not knowledge available to an earlier replay.
+  const now=replayActive ? replayCutoffDate || bars[replayIndex].date : bars.at(-1).date;
+  if(!object.patternEditedAt || window.AplusXabcd.instant(now)>window.AplusXabcd.instant(object.patternEditedAt))
+    object.patternEditedAt=now;
+}
+
+function patternReplayPending() {
+  return typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff &&
+    document.body.classList.contains('linked-replay-pending');
+}
+function watchPatternFollowerCurtain() {
+  // No bar at this clock: the old canvas stays behind a curtain. Update our
+  // separate tree before the next paint, whether the clock was changed by the
+  // workspace glue or by a page-level command. Availability also checks the
+  // curtain synchronously, so programmatic reads cannot race the observer.
+  let wasPending=Boolean(patternReplayPending());
+  const observer=new MutationObserver(()=>{
+    const pending=Boolean(patternReplayPending());
+    if(pending===wasPending)return;
+    wasPending=pending;
+    if(!userObjects.some(o=>o.path_pattern && patternTool(o)))return;
+    if(pending && patternTool(userObjects.find(o=>o.id===selectedId)))selectObject(null);
+    renderWorkspace.patternTreeExposure='';updateObjectTree();
+  });
+  observer.observe(document.body,{attributes:true,attributeFilter:['class']});
+}
+watchPatternFollowerCurtain();
+function manualPatternAvailable(object) {
+  if(patternReplayPending())return false;
+  return window.AplusXabcd.available(object,bars,replayIndex,replayActive ? replayCutoffDate || bars[replayIndex]?.date : null);
+}
+
 function drawingVisibleInWorkspace(object) {
+  if (object?.path_pattern && patternTool(object)) return drawingsVisible && object.visible!==false && objectVisibleAtTimeframe(object) && manualPatternAvailable(object);
   return Boolean(object && drawingsVisible && object.visible !== false && objectVisibleAtTimeframe(object) &&
     (!replayActive || (object.createdAtDate || bars[object.createdAtIndex ?? bars.length - 1]?.date) <=
       (replayCutoffDate || bars[replayIndex]?.date)));
@@ -908,6 +949,9 @@ function toggleLogPriceScale() {
 
 function renderWorkspace(mode = 'all') {
   const visibleObjects = userObjects.filter(drawingVisibleInWorkspace);
+  // A future D (or creation time) must not be selectable in the object tree.
+  const exposure=userObjects.filter(o=>patternTool(o) && manualPatternAvailable(o)).map(o=>o.id).join('|');
+  if(exposure!==(renderWorkspace.patternTreeExposure||'')){renderWorkspace.patternTreeExposure=exposure;updateObjectTree();}
   const basisNote = document.querySelector('#drawingBasisNote');
   if (basisNote) {
     const normalize = value => ({raw:'不复权',none:'不复权',qfq:'前复权',hfq:'后复权'})[value] || value;
@@ -942,6 +986,7 @@ function renderWorkspace(mode = 'all') {
     type:indicatorSettings.chart_type, settings:indicatorSettings, unit:activeTimeframeUnit,
     period:periodLabel(activeTimeframeUnit), identity:chartBoot.identity, tick:chartBoot.priceStep,
     rows:bars, lastIndex:replayIndex, replayAt:replayActive ? replayCutoffDate : null,
+    tapeReplayAt:linkedReplayCutoff || (replayActive ? replayCutoffDate || bars[replayIndex]?.closeDate || bars[replayIndex]?.date || 'unknown' : null),
     closeDates:chartBoot.seriesCloseDates?.[activeTimeframeUnit],dailyEnd:chartBoot.barClock?.sessions.at(-1)?.[1]
   });
   const priceMode = indicatorSettings.price_scale || 'linear';
@@ -967,7 +1012,9 @@ function renderWorkspace(mode = 'all') {
   const comparisonPane = renderBase ? window.aplusComparisonPane?.(rows, top, volumePane?.top ?? height - bottom,
     comparisonScales, left, sharedComparison, sharedAxis?.formatReturn)
     : canvas._view?.comparisonPane;
-  const chartBottom = comparisonPane?.top ?? volumePane?.top ?? height - bottom;
+  const belowStudies = comparisonPane?.top ?? volumePane?.top ?? height - bottom;
+  const spreadPane = renderBase ? window.aplusSpreadPane?.(rows,top,belowStudies) : canvas._view?.spreadPane;
+  const chartBottom = spreadPane?.top ?? belowStudies;
   const technicalPanes = renderBase
     ? globalThis.aplusTechnicalPanes?.layout(indicatorSettings,bars,replayIndex,visible,top,chartBottom,
         globalThis.aplusTechnicalPanes.marketContext()) ?? []
@@ -1037,6 +1084,7 @@ function renderWorkspace(mode = 'all') {
   canvas._view = { rows, begin: visible.begin, end: visible.end, left, right, top, bottom, width, height, plotWidth, plotHeight, volumePane, y, low, high, candleWidth, candleLeft, xGlobal };
   Object.assign(canvas._view, {logarithmic, inverted, toScale, priceAtY:coordinates.priceAtY,
     scaleLow, scaleHigh, sharedComparison, axisPrice});
+  canvas._view.spreadPane = spreadPane;
   canvas._view.comparisonPane = comparisonPane;
   canvas._view.technicalPanes = technicalPanes;
   canvas._view.comparisonScales = comparisonScales;
@@ -1082,6 +1130,7 @@ function renderWorkspace(mode = 'all') {
   drawVolumePane(ctx, canvas._view);
   globalThis.aplusTechnicalPanes?.draw(ctx,canvas._view);
   drawSessionBreaks(ctx, canvas._view);
+  window.aplusDrawSpreadPane?.(ctx,canvas._view);
   window.aplusDrawComparisonPane?.(ctx, canvas._view);
   window.aplusDrawComparisonScales?.(ctx, canvas._view);
   ctx.save(); ctx.beginPath(); ctx.rect(left, top, plotWidth, plotHeight); ctx.clip();
@@ -1235,7 +1284,14 @@ function renderWorkspace(mode = 'all') {
     visibleObjects.filter(item=>item!==selectedDrawing).forEach(item=>drawUserObject(overlay,canvas._view,item));
     if(selectedDrawing)drawUserObject(overlay,canvas._view,selectedDrawing);
     const threePointDraft = draftAnchor && ['channel','fibExtension'].includes(activeDrawingTool);
-    if (draftAnchor && draftCursor) drawUserObject(overlay, canvas._view, {
+    if(draftAnchor && isManualPattern(activeDrawingTool) && draftPoints.length){
+      const pattern=window.AplusXabcd, cutoff=replayActive ? replayCutoffDate || bars[replayIndex]?.date : null;
+      if(pattern.known(draftPoints,bars,replayIndex,cutoff)){
+        const next=draftCursor && {...draftCursor,date:bars[draftCursor.index]?.date}, all=[...draftPoints,next];
+        const points=next && pattern.valid(all,false,activeDrawingTool) && pattern.known([next],bars,replayIndex,cutoff) ? all : draftPoints;
+        drawUserObject(overlay,canvas._view,{id:'draft',type:'path',path_pattern:activeDrawingTool,a:points[0],b:points.at(-1),points},true);
+      }
+    } else if (draftAnchor && draftCursor) drawUserObject(overlay, canvas._view, {
       id: 'draft', type: threePointDraft && draftPoints.length < 2 ? 'trend'
         : activeDrawingTool === 'fibExtension' ? 'fib' : activeDrawingTool, a: draftAnchor,
       b: threePointDraft && draftPoints.length > 1 ? draftPoints[1] : draftCursor,
@@ -1784,6 +1840,8 @@ function drawUserObject(ctx, view, object, draft = false) {
       ctx.fillText(`${change}% · ${Math.abs(Math.round(b.index - object.a.index))}根`, (ax + bx) / 2, (ay + by) / 2 - 10);
     }
     registerSegment(object.id, startX, startY, endX, endY);
+  } else if (object.type==='path' && patternTool(object)) {
+    window.AplusXabcd.draw(ctx,view,object,draft,registerSegment);
   } else if (object.type === 'path') {
     const points = object.points?.length ? object.points : [object.a, object.b];
     const screens = points.map(point => [xGlobal(point.index), y(point.value)]);
@@ -2027,7 +2085,7 @@ function selectObject(id, x, y, refreshTree = true) {
   if (selectionChanged) renderWorkspace('overlay');
 }
 
-function objectAtSelection() { return userObjects.find(item => item.id === selectedId); }
+function objectAtSelection() { return userObjects.find(item => item.id === selectedId && (!patternTool(item) || manualPatternAvailable(item))); }
 
 function startTool(type, button) {
   if (window.aplusPriceMovementCanvas?.()) {
@@ -2073,7 +2131,7 @@ function startTool(type, button) {
   document.querySelectorAll('.tool[data-tool]:not(.magnet):not([data-tool="lock"]), [data-favorite]').forEach(item => item.classList.remove('active'));
   if (button) button.classList.add('active');
   canvas.classList.toggle('drawing', Boolean(activeDrawingTool));
-  const instruction = type === 'ruler' ? '按住拖动测量；右键或点击外部结束' : type === 'path' ? '依次单击转折点，双击完成' : (type === 'zoom' || type === 'zoomOut') ? '在图上拖框选择区域' : onePointTools.has(type)||['long','short'].includes(type) ? '在图上单击放置' : '依次单击起点和终点';
+  const instruction = type === 'ruler' ? '按住拖动测量；右键或点击外部结束' : isManualPattern(type) ? '从左到右点击：'+window.AplusXabcd.labels(type).join('、') : type === 'path' ? '依次单击转折点，双击完成' : (type === 'zoom' || type === 'zoomOut') ? '在图上拖框选择区域' : onePointTools.has(type)||['long','short'].includes(type) ? '在图上单击放置' : '依次单击起点和终点';
   showToast(activeDrawingTool ? `${toolNames[type] || button?.title}：${instruction}` : `${button?.title || '十字光标'}已选择`);
   renderWorkspace('overlay');
 }
@@ -2107,6 +2165,9 @@ function exitDrawingMode() {
 
 function placeDrawing(point, snapPrice = true) {
   const snapped = snapPrice ? snapDrawingPoint(point) : {index:Math.round(point.index), value:point.value};
+  if(isManualPattern(activeDrawingTool)){
+    placeAnchorPattern(snapped,point);return;
+  }
   const timeOnly = ['anchoredVwap','dateRange','fixedVolumeProfile','anchoredVolumeProfile'].includes(activeDrawingTool);
   if(globalThis.AplusPitchfork?.isTool(activeDrawingTool)){globalThis.AplusPitchfork.pick(snapped,point);return;}
   if (timeOnly || activeDrawingTool === 'datePriceRange') {
@@ -2187,6 +2248,29 @@ function placeDrawing(point, snapPrice = true) {
   selectObject(object.id, point.x, point.y);
   showToast(`${toolNames[activeDrawingTool]}已保存到当前标的`);
   exitDrawingMode();
+}
+
+function placeAnchorPattern(snapped,point) {
+  const kind=activeDrawingTool;
+  if(patternReplayPending()){showToast('联动时点尚无可用行情，不能添加形态锚点');return;}
+  const pattern=window.AplusXabcd, cutoff=replayActive ? replayCutoffDate || bars[replayIndex]?.date : null;
+  snapped={...snapped,date:bars[snapped.index]?.date};
+  const points=[...draftPoints,snapped];
+  if(!pattern.valid(points,false,kind) || !pattern.known(points,bars,replayIndex,cutoff)){
+    showToast(pattern.hintFor(kind));return;
+  }
+  if(points.length<pattern.labels(kind).length){
+    draftAnchor=points[0];draftPoints=points;draftCursor=snapped;
+    renderWorkspace('overlay');showToast(`下一点：${pattern.labels(kind)[points.length]}`);return;
+  }
+  const object={...structuredClone(drawingTemplates[kind]||{}),id:kind+'-'+crypto.randomUUID(),
+    type:'path',path_version:1,path_pattern:kind,name:toolNames[kind],a:points[0],b:points.at(-1),points,
+    startStyle:'none',endStyle:'none',visible:true,createdAtIndex:replayIndex,
+    createdAtDate:cutoff||bars.at(-1).date,priceBasis:/^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment};
+  object.color||='#39a5b2';object.width||=2;
+  if(!/^m\d+$/.test(activeTimeframeUnit)&&chartBoot.basisDataset)object.priceDataset=chartBoot.basisDataset;
+  rememberObjects();userObjects.push(object);exitDrawingMode();savePrototypeState();updateObjectTree();
+  selectObject(object.id,point.x,point.y);showToast(toolNames[kind]+'已保存');
 }
 
 function finishPath(point = null) {
@@ -2451,6 +2535,22 @@ function applyZoomSelection(start, end, zoomOut) {
 
 function moveObjectFromOriginal(object, original, start, point, handle) {
   if (!object || !original) return;
+  if(original.path_pattern && patternTool(original)){
+    const pattern=window.AplusXabcd,cutoff=replayActive?replayCutoffDate || bars[replayIndex]?.date:null;
+    const dx=Math.round(point.index-start.index), tick=Number(chartBoot.priceStep)||.01;
+    const dy=Math.round((point.value-start.value)/tick)*tick;
+    const snapped=handle?snapDrawingPoint(point):null;
+    if(handle && !original.points.some((_,i)=>handle==='point:'+i))return;
+    const points=original.points.map((old,i)=>{
+      if(handle && handle!==`point:${i}`)return old;
+      const index=snapped?snapped.index:old.index+dx;
+      return {index,value:snapped?snapped.value:old.value+dy,date:index===old.index?old.date:bars[index]?.date};
+    });
+    if(pattern.valid(points,true,original.path_pattern) && pattern.known(points,bars,replayIndex,cutoff)){
+      object.points=points;object.a=points[0];object.b=points.at(-1);
+    }
+    return;
+  }
   if (original.type === 'dateRange') {
     const delta = Math.round(point.index - start.index);
     const indexes = ['a','b'].map(key => handle
@@ -2658,6 +2758,8 @@ canvas.addEventListener('pointerup', event => {
     else { hideZoomSelection(); showToast('拖框选择需要放大或缩小的区域'); }
   } else if ((gesture.mode === 'object-move' || gesture.mode === 'object-handle') && gesture.moved &&
       JSON.stringify(userObjects.find(item=>item.id===gesture.objectId))!==JSON.stringify(gesture.original)) {
+    const moved=userObjects.find(item=>item.id===gesture.objectId);
+    if(patternTool(moved))stampPatternEdit(moved);
     undoStack.push(gesture.before);indicatorUndoStack.push(structuredClone(indicatorSettings));
     if(undoStack.length>30){undoStack.shift();indicatorUndoStack.shift();}
     redoStack = [];indicatorRedoStack=[]; updateUndoButtons(); flushWorkspaceRender('overlay'); savePrototypeState(); updateObjectTree();
@@ -2930,7 +3032,7 @@ canvas.addEventListener('dblclick', event => {
   const view = canvas._view;
   const studyPane=globalThis.aplusTechnicalPanes?.at(view,point.y);
   if (studyPane) { openTechnicalStudySettings(studyPane.id);return; }
-  if (finishPath(point)) return;
+  if (isManualPattern(activeDrawingTool) || finishPath(point)) return;
   if (point.x > view.width - view.right) {
     priceZoom = 1; priceCenterOffset = 0; renderWorkspace();saveViewState();showToast('价格轴已恢复自动刻度'); return;
   }
@@ -3251,6 +3353,9 @@ function renderToolSpecificSettings(object) {
   if(object.type==='path')extra+=`${!object.path_version?`<label><input type="checkbox" data-setting="closed" ${object.closed?'checked':''}>兼容封闭图形</label>`:''}
     <div class="setting-row"><span>起点／终点</span>${['startStyle','endStyle'].map(key=>`<select data-setting="${key}" aria-label="${key==='startStyle'?'起点':'终点'}样式">${[['none','普通'],['arrow','箭头']].map(([value,label])=>`<option value="${value}" ${(object[key]||(key==='endStyle'&&object.path_version?'arrow':'none'))===value?'selected':''}>${label}</option>`).join('')}</select>`).join('')}</div>
     <p class="notice">路径 · ${object.points?.length||2} 个转折点，可逐点拖动；双击或 Esc 结束绘制。</p>`;
+  if(object.path_pattern==='xabcd')extra='<label><input type="checkbox" data-setting="showRatios" '+(object.showRatios===false?'':'checked')+'>显示价格波段比例</label><p class="notice">可拖动 X、A、B、C、D 五个锚点，或拖动线段整体移动。比例只反映标绘价差，不是交易信号。</p>';
+  if(object.path_pattern==='abcd')extra='<label><input type="checkbox" data-setting="showRatios" '+(object.showRatios===false?'':'checked')+'>显示价格和历时比例</label><p class="notice">历时比按原始锚点的日历时间计算，包含休市；不自动判定 AB=CD 或谐波信号。</p>';
+  if(object.path_pattern==='headShoulders')extra='<label><input type="checkbox" data-setting="showNeckline" '+(object.showNeckline===false?'':'checked')+'>显示两颈点之间的颈线</label><p class="notice">正／反向头部须超出两个肩部。颈线只连接已标点，不自动识别突破或预测价格。</p>';
   if(object.type==='ruler')extra='<label><input type="checkbox" data-setting="showLabel" '+(object.showLabel===false?'':'checked')+'>价格、涨跌幅和K线数</label>';
   if(['dateRange','datePriceRange'].includes(object.type))extra=`
     <label><input type="checkbox" data-setting="fill" ${object.fill===false?'':'checked'}>背景</label>
@@ -3333,7 +3438,7 @@ function renderCoordinateSettings(object) {
        ...(object.c?[{key:'c',point:object.c}]:[])];
   const dateOnly = object.type === 'dateRange';
   host.innerHTML = `<div class="coordinate-rows">${points.map(({key,point},index)=>`
-    <div class="coordinate-row"><b>#${index+1}（${dateOnly?'K线':'价格，K线'}）</b>${dateOnly?'':`<input type="number" min="0.000001" step="any" data-coordinate-point="${key}" data-coordinate-field="value" value="${drawingPriceInput(point.value)}" aria-label="#${index+1} 价格">`}<input type="number" step="1" min="${dateOnly?1:chartCoordinates.bounds(bars,activeTimeframeUnit).min+1}" max="${dateOnly?replayIndex+1:chartCoordinates.bounds(bars,activeTimeframeUnit).max+1}" data-coordinate-point="${key}" data-coordinate-field="index" value="${Math.round(point.index)+1}" aria-label="#${index+1} K线"></div>`).join('')}
+    <div class="coordinate-row"><b>${patternTool(object)?window.AplusXabcd.labels(object.path_pattern)[index]:'#'+(index+1)}（${dateOnly?'K线':'价格，K线'}）</b>${dateOnly?'':`<input type="number" min="0.000001" step="any" data-coordinate-point="${key}" data-coordinate-field="value" value="${drawingPriceInput(point.value)}" aria-label="#${index+1} 价格">`}<input type="number" step="1" min="${dateOnly?1:chartCoordinates.bounds(bars,activeTimeframeUnit).min+1}" max="${dateOnly?replayIndex+1:chartCoordinates.bounds(bars,activeTimeframeUnit).max+1}" data-coordinate-point="${key}" data-coordinate-field="index" value="${Math.round(point.index)+1}" aria-label="#${index+1} K线"></div>`).join('')}
     ${['long','short'].includes(object.type)?`<label>止损价格<input id="positionStopPrice" type="number" min="0.000001" step="any" value="${object.stop}"></label>`:''}</div>`;
   host.querySelector('#positionStopPrice')?.addEventListener('change',event=>{
     const value=Number(event.target.value);if(!Number.isFinite(value)||value<=0){showToast('止损价格必须为正数');return;}
@@ -3352,6 +3457,19 @@ function renderCoordinateSettings(object) {
     }
     const pointKey = control.dataset.coordinatePoint;
     const point = pointKey.startsWith('point:') ? object.points[Number(pointKey.split(':')[1])] : object[pointKey];
+    if(patternTool(object)){
+      const pattern=window.AplusXabcd,i=Number(pointKey.split(':')[1]),edited={...point};
+      if(isIndex && value-1!==point.index){edited.index=value-1;edited.date=bars[value-1]?.date;}
+      else if(!isIndex)edited.value=value;
+      const points=object.points.map((p,j)=>i===j?edited:p);
+      const cutoff=replayActive?replayCutoffDate || bars[replayIndex]?.date:null;
+      if(!pattern.valid(points,true,object.path_pattern) || !pattern.known(points,bars,replayIndex,cutoff)){
+        control.value=isIndex?point.index+1:drawingPriceInput(point.value);showToast(pattern.hintFor(object.path_pattern));return;
+      }
+      if(edited.index===point.index && edited.value===point.value)return;
+      rememberObjects();object.points=points;object.a=points[0];object.b=points.at(-1);stampPatternEdit(object);
+      savePrototypeState();renderWorkspace('overlay');return;
+    }
     if(object.type==='channel'&&isIndex&&['a','b'].includes(pointKey)&&value-1===object[pointKey==='a'?'b':'a'].index){
       control.value=Math.round(point.index)+1;showToast('通道起点和终点需要位于不同K线');return;
     }
@@ -3407,7 +3525,7 @@ function openObjectSettings() {
   document.querySelector('#objectModal').classList.toggle('fib-object-modal', object.type === 'fib');
   document.querySelector('#objectModal').dataset.toolType = object.type;
   document.querySelector('#objectModalTitle').textContent =
-    object.name || toolNames[object.fibExtension ? 'fibExtension' : object.type] || '图形设置';
+    object.name || toolNames[patternTool(object) ? object.path_pattern : object.fibExtension ? 'fibExtension' : object.type] || '图形设置';
   document.querySelector('#objectNameInput').hidden = true;
   document.querySelector('#objectModalTitle').hidden = false;
   configureDrawingTabs(object);
@@ -3454,7 +3572,7 @@ function updateObjectTree() {
     <label data-layer="strategy_visible"><input type="checkbox" ${indicatorSettings.strategy_visible !== false ? 'checked' : ''}><span class="tree-eye">◉</span><b>策略证据</b><small>只读</small></label>
     <label data-layer="ema"><input type="checkbox" ${indicatorSettings.ema ? 'checked' : ''}><span class="tree-eye">◉</span><b>EMA ${indicatorSettings.ema_length}</b><small>指标设置</small></label>
     ${studyRows}
-    ${userObjects.map(item => `<label data-object-id="${escaped(item.id)}" class="${item.id === selectedId ? 'selected' : ''}"><input type="checkbox" ${item.visible === false ? '' : 'checked'}><span class="tree-eye">${item.visible === false ? '○' : '◉'}</span><b>${escaped(item.name || toolNames[item.fibExtension ? 'fibExtension' : item.type] || item.type)}</b><button data-object-lock title="${item.locked ? '解锁图形' : '锁定图形'}" aria-pressed="${Boolean(item.locked)}"><svg><use href="#i-lock"/></svg></button></label>`).join('')}
+    ${userObjects.filter(item=>!patternTool(item) || manualPatternAvailable(item)).map(item => `<label data-object-id="${escaped(item.id)}" class="${item.id === selectedId ? 'selected' : ''}"><input type="checkbox" ${item.visible === false ? '' : 'checked'}><span class="tree-eye">${item.visible === false ? '○' : '◉'}</span><b>${escaped(item.name || toolNames[patternTool(item) ? item.path_pattern : item.fibExtension ? 'fibExtension' : item.type] || item.type)}</b><button data-object-lock title="${item.locked ? '解锁图形' : '锁定图形'}" aria-pressed="${Boolean(item.locked)}"><svg><use href="#i-lock"/></svg></button></label>`).join('')}
     ${chartAlerts.map(alert => `<div class="alert-tree-row" data-alert-id="${escaped(alert.id)}"><input type="checkbox" aria-label="启用提醒" ${alert.enabled === false ? '' : 'checked'}><button data-alert-edit title="编辑提醒">${escaped(alert.name)}</button><small>${({daily:'日',weekly:'周',monthly:'月'})[alert.timeframe] || escaped(alert.timeframe)} · ${(alert.events || []).length}次</small><button data-alert-delete title="删除提醒">×</button></div>`).join('')}`;
   tree.querySelectorAll('[data-alert-id]').forEach(row => {
     row.querySelector('[data-alert-edit]').onclick = () => window.openAlertEditor(row.dataset.alertId);
@@ -3684,6 +3802,7 @@ window.aplusApplyHistory = incoming => {
     chartBoot.axisDates[unit] = incoming.axisDates?.[unit] || [];
   }
   chartCoordinates.configure(chartBoot.axisDates);
+  chartBoot.paperDataset = incoming.paperDataset || null;
   chartBoot.latest = incoming.series.daily.at(-1);
   delete chartBoot.baseDailySeries;
   delete chartBoot.dailyReference;
@@ -3902,7 +4021,7 @@ function openDrawingTemplateMenu(anchor) {
   const menu = document.querySelector('#templateMenu');
   menu.classList.toggle('show');
   menu.querySelector('#quickNamedTemplate').hidden=anchor.id!=='quickTemplate';
-  menu.querySelector('[data-template-action="apply"]').disabled = !drawingTemplates[object.type];
+  menu.querySelector('[data-template-action="apply"]').disabled = !drawingTemplates[patternTool(object)?object.path_pattern:object.type];
   const rect = anchor.getBoundingClientRect();
   menu.style.left = `${clamp(rect.left,8,Math.max(8,innerWidth-menu.offsetWidth-8))}px`;
   menu.style.top = `${clamp(rect.bottom+5,8,Math.max(8,innerHeight-menu.offsetHeight-8))}px`;
@@ -3910,14 +4029,15 @@ function openDrawingTemplateMenu(anchor) {
 document.querySelector('#objectTemplate').addEventListener('click', event=>openDrawingTemplateMenu(event.currentTarget));
 document.querySelectorAll('[data-template-action]').forEach(button => button.addEventListener('click', () => {
   const object = objectAtSelection();if(!object)return;
-  const excluded = new Set(['id','type','name','a','b','c','points','stop','createdAtIndex','createdAtDate','visible','locked','arrow_marker_version','path_version','priceBasis','shareScope']);
+  const templateKey=patternTool(object)?object.path_pattern:object.type;
+  const excluded = new Set(['id','type','path_pattern','patternEditedAt','name','a','b','c','points','stop','createdAtIndex','createdAtDate','visible','locked','arrow_marker_version','path_version','priceBasis','shareScope']);
   if (button.dataset.templateAction === 'save') {
-    drawingTemplates[object.type] = structuredClone(Object.fromEntries(Object.entries(object).filter(([key])=>!excluded.has(key))));
+    drawingTemplates[templateKey] = structuredClone(Object.fromEntries(Object.entries(object).filter(([key])=>!excluded.has(key))));
     savePrototypeState();showToast('绘图模板已保存到本机');
-  } else if(drawingTemplates[object.type]) {
+  } else if(drawingTemplates[templateKey]) {
     rememberObjects();
-    const versions={arrow_marker_version:object.arrow_marker_version,path_version:object.path_version,shareScope:object.shareScope};
-    Object.assign(object,structuredClone(drawingTemplates[object.type]));
+    const versions={path_pattern:object.path_pattern,patternEditedAt:object.patternEditedAt,arrow_marker_version:object.arrow_marker_version,path_version:object.path_version,shareScope:object.shareScope};
+    Object.assign(object,structuredClone(drawingTemplates[templateKey]));
     for(const [key,value] of Object.entries(versions)){if(value===undefined)delete object[key];else object[key]=value;}
     if(document.querySelector('#objectModal').classList.contains('show')){
       renderToolSpecificSettings(object);renderVisibilitySettings(object);
@@ -4235,6 +4355,7 @@ function enterReplay(index, date = null) {
 }
 
 function finishReplayEntry() {
+  window.aplusPaperReplayEntered?.(replayCutoffDate);
   viewCount = Math.min(DEFAULT_VISIBLE_BARS, replayIndex + 1);
   replayBar.classList.add('visible');
   document.querySelector('#replayWatermark').classList.add('visible');

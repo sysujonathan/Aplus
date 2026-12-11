@@ -95,6 +95,8 @@ def icon(master, name, size, color='#B8BBC2', *, filled=False):
         name = 'pitchfork'
     if name == 'fibExtension':
         name = 'fib'
+    elif name in ('xabcd','abcd','headShoulders'):
+        name = 'patterns'
     factor = size * 4 / 24
     image = Image.new('RGBA', (size*4, size*4))
     draw = ImageDraw.Draw(image)
