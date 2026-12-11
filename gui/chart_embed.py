@@ -131,6 +131,21 @@ class ChartSessionBridge:
         boot['sessionToken'] = self.active_token
         return boot
 
+    def chart_paper(self, request, action, args, session_token):
+        from workbench.chart_replay_practice import ChartReplayDesk
+        from .background_status import ReadView
+        with self._lock:
+            if (type(session_token) is not int or session_token != self.active_token
+                    or (self.pending and self.pending.get('token') != self.active_token)
+                    or self.busy or self.close_requested or self.current is None):
+                raise ValueError('图格正在切换，旧回放请求未执行')
+            chart = self.current
+            with chart._write_lock:
+                if not hasattr(chart, '_paper_desk'):
+                    chart._paper_desk = ChartReplayDesk()
+                return chart._paper_desk.handle(ReadView(self.store.root, chart.boot.get('source')),
+                                               chart.boot, request, action, args)
+
     def read_chart_period_favorites(self):
         from workbench.workspace_layouts import load_period_favorites
         return load_period_favorites(self.store)
@@ -519,8 +534,10 @@ class EmbeddedChartHost:
         if boot['identity'] != self._history_identity:
             return False
         # Market data only: saved drawings/settings/baselines never travel here.
+        paper_dataset = boot.get('paperDataset')
         boot = {key: boot[key] for key in ('identity', 'symbol', 'source', 'adjustment',
                 'contextKind', 'strategyType', 'timeframe', 'series', 'seriesCloseDates', 'axisDates')}
+        boot['paperDataset'] = paper_dataset
         request = dict(id=uuid.uuid4().hex, token=self.token, boot=boot)
         atomic_json(self.history, request)
         self._history_request_id = request['id']
@@ -778,7 +795,7 @@ def run_embedded_transport(window, bridge, session, parent_hwnd, native=None):
                         # revision, save baseline, pending objects, or session token.
                         with current._write_lock:
                             rows = boot['series']['daily']
-                            current.boot.update(bars=rows, latest=rows[-1])
+                            current.boot.update(bars=rows, latest=rows[-1], paperDataset=boot.get('paperDataset'))
                             for key in ('series', 'seriesCloseDates', 'axisDates'):
                                 current.boot.setdefault(key, {}).update(boot[key])
                             current.rows = rows
