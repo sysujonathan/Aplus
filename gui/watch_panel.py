@@ -435,7 +435,7 @@ class WatchPanel(ttk.Frame):
     def _rebuild_list_menu(self):
         menu = tk.Menu(self.list_button, tearoff=False)
         favorites = set(self.views.data['favorite_lists'])
-        entries = sorted(self.views.data['lists'], key=lambda item: item['id'] not in favorites)
+        entries = self.views.menu_entries()
         values = [('all', '全部关注')] + [(item['id'], item['name']) for item in entries]
         for identity, name in values:
             label = '★  ' + name if identity in favorites else name
@@ -448,7 +448,17 @@ class WatchPanel(ttk.Frame):
         menu.add_command(label='取消自选表星标' if active in favorites else '星标当前自选表',
                          command=lambda: self._view_action(self.views.toggle_favorite),
                          state=tk.NORMAL if self.store is not None and active != 'all' else tk.DISABLED)
+        if active in favorites:
+            ordered = self.views.data['favorite_lists']
+            for label, delta in [('上移星标自选表', -1), ('下移星标自选表', 1)]:
+                menu.add_command(label=label,
+                    state=tk.NORMAL if 0 <= ordered.index(active) + delta < len(ordered) else tk.DISABLED,
+                    command=lambda d=delta: self._view_action(lambda: self.views.reorder_favorite(active, d)))
+        menu.add_command(label='批量整理当前标的…', command=self._bulk_members,
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
         menu.add_command(label='管理自选表…', command=self._manage_lists)
+        menu.add_command(label='为当前自选表添加提醒…', command=lambda: self._open_list_alert(active),
+                         state=tk.NORMAL if self.store is not None else tk.DISABLED)
         menu.add_command(label='新建分组…', command=self._create_section,
                          state=tk.NORMAL if self.store is not None else tk.DISABLED)
         menu.add_separator()
@@ -458,6 +468,10 @@ class WatchPanel(ttk.Frame):
                          state=tk.NORMAL if self.store is not None else tk.DISABLED)
         self.list_button.configure(menu=menu)
         self.list_name.set(dict(values).get(self.views.data['active'], '全部关注'))
+
+    def _open_list_alert(self, identity):
+        from .chart_alert_manager import open_watchlist_alert
+        open_watchlist_alert(self, self.store, list_id=identity)
 
     def _choose_list(self, identity):
         self.views.data['active'] = identity
@@ -504,6 +518,26 @@ class WatchPanel(ttk.Frame):
             self.views.reload()
         self._rebuild_list_menu()
         self._render_rows()
+
+    def _bulk_members(self):
+        from .watch_bulk import WatchBulkDialog
+        rows = self.rows()
+        if not rows:
+            messagebox.showinfo('批量整理', '当前筛选没有可选标的。', parent=self)
+            return
+        source = self.views.data['active']
+        others = [(item['id'], item['name']) for item in self.views.menu_entries() if item['id'] != source]
+        if source == 'all' and not others:
+            messagebox.showinfo('批量整理', '请先新建一个命名自选表作为复制目标。', parent=self)
+            return
+        def submit(codes, action, target):
+            self.views.transfer(source, codes, action, target)
+        try:
+            WatchBulkDialog(self, self.list_name.get(), source == 'all', rows, others, submit)
+        finally:
+            self.views.reload()
+            self._rebuild_list_menu()
+            self._render_rows()
 
     def _manage_lists(self):
         window = tk.Toplevel(self)
