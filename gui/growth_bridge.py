@@ -344,6 +344,13 @@ class GrowthBridge:
         self._thumbnail_size = 0
         return self._public('refresh')
 
+    @guarded
+    def case_reference(self, mode, value, image_index=0):
+        result = self._public('case_reference', mode, value, image_index)
+        if 'preview_bytes' in result:
+            result['preview'] = image_url(result.pop('preview_bytes'), thumbnail=True)
+        return result
+
     def _cloud_summary(self, result):
         from workbench.pa_shared import cloud_stage
         with cloud_stage('bridge.summary'):

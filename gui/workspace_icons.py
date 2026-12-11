@@ -47,6 +47,7 @@ LINES = {
     'down': [[(12,22),(21,12),(15,12),(15,3),(9,3),(9,12),(3,12),(12,22)]],
     'arrow': [[(3,21),(10,10),(12,12),(21,3),(18,12),(16,11),(7,19),(3,21)]],
     'channel': [[(3,18),(18,3)],[(7,22),(22,7)]],
+    'pitchfork': [[(2,21),(8,15),(12,19),(21,10)],[(8,15),(4,11),(13,2)],[(8,15),(18,5)]],
     'text': [[(5,4),(19,4)],[(12,4),(12,21)],[(8,21),(16,21)]],
     'ruler': [[(3,17),(17,3),(21,7),(7,21),(3,17)],[(13,7),(15,9)],[(10,10),(12,12)],[(7,13),(9,15)]],
     'dateRange': [[(4,5),(4,19)],[(20,5),(20,19)],[(4,12),(20,12)],[(7,9),(4,12),(7,15)],[(17,9),(20,12),(17,15)]],
@@ -90,8 +91,12 @@ CIRCLES = {
 
 
 def icon(master, name, size, color='#B8BBC2', *, filled=False):
+    if name in ('schiffPitchfork','modifiedSchiffPitchfork'):
+        name = 'pitchfork'
     if name == 'fibExtension':
         name = 'fib'
+    elif name in ('xabcd','abcd','headShoulders'):
+        name = 'patterns'
     factor = size * 4 / 24
     image = Image.new('RGBA', (size*4, size*4))
     draw = ImageDraw.Draw(image)

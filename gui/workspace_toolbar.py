@@ -17,7 +17,8 @@ FAVORITE_CHOICES = (*FAVORITES, ('fibExtension','斐波那契趋势扩展'), ('a
                     ('horizontal','水平线'), ('vertical','垂直线'), ('text','文字'), ('smile','图标'), ('ruler','测量'),
                     ('zoom','框选放大'), ('zoomOut','框选缩小'), ('regressionTrend','回归趋势'),
                     ('fixedVolumeProfile','固定范围成交量分布图'), ('anchoredVolumeProfile','锚定成交量分布图'),
-                    ('dateRange','日期范围'), ('datePriceRange','日期和价格范围'))
+                    ('dateRange','日期范围'), ('datePriceRange','日期和价格范围'), ('xabcd','XABCD 形态'),
+                    ('abcd','ABCD 形态'),('headShoulders','头肩形态'))
 GROUPS = {
     'cross': [('十字线','cross'),('圆点','cursor-dot'),('箭头','cursor-arrow'),
               ('荧光笔','cursor-highlight'),('橡皮擦','cursor-eraser')],
@@ -30,7 +31,7 @@ GROUPS = {
             ('斐波那契趋势时间',None),('斐波那契圈',None),('斐波那契螺旋',None),
             ('斐波那契速度阻力弧',None),('斐波那契楔形',None),('倾斜扇形',None),
             ('江恩',),('江恩箱',None),('固定江恩正方',None),('江恩正方',None),('江恩扇',None)],
-    'patterns': [('形态',),('XABCD形态',None),('头肩形态',None),('艾略特波浪',None)],
+    'patterns': [('形态',),('XABCD 形态','xabcd'),('ABCD 形态','abcd'),('头肩形态','headShoulders'),('艾略特波浪',None)],
     'long': [('预测',),('多头仓位','long'),('空头仓位','short'),('仓位预测',None),('K线形态',None),
              ('模拟K线',None),('扇形',None),('基于成交量',),('锚定 VWAP','anchoredVwap'),
              ('固定范围成交量分布图','fixedVolumeProfile'),('锚定成交量分布图','anchoredVolumeProfile'),
@@ -42,6 +43,17 @@ GROUPS = {
     'smile': [('图标','smile')],
     'zoom': [('放大','zoom'),('缩小','zoomOut')],
 }
+
+
+# Upgrade only the existing fork placeholders; other trend tools may extend the same group.
+_PITCHFORK_TOOLS = {
+    '分叉线': ('安德鲁斯干草叉（标准）', 'pitchfork'),
+    '希夫干草叉': ('希夫干草叉 Schiff（纵向折半）', 'schiffPitchfork'),
+    '改良希夫干草叉': ('改良希夫干草叉 Modified Schiff（双轴折半）', 'modifiedSchiffPitchfork'),
+}
+GROUPS['trend'] = [_PITCHFORK_TOOLS.get(row[0], row) if len(row) == 2 and row[1] is None else row
+                   for row in GROUPS['trend']]
+FAVORITE_CHOICES += tuple((tool, label) for label, tool in _PITCHFORK_TOOLS.values())
 
 
 class WorkspaceQuickSearch(simpledialog.Dialog):
@@ -112,7 +124,7 @@ class SharedDrawingTools:
         self._timer = None
         self._active_sends={}
         self._last_visual=None
-        self.group_primary={'cross':'cross','trend':'trend','fib':'fib','patterns':None,
+        self.group_primary={'cross':'cross','trend':'trend','fib':'fib','patterns':'xabcd',
                             'long':'long','path':None,'text':'text','smile':'smile','zoom':'zoom'}
         self.favorite_selection={tool for tool,_ in FAVORITES}
         self.rail = tk.Frame(self.grid,autostyle=False, background=APP_BG, padx=2, pady=3)
@@ -185,12 +197,9 @@ class SharedDrawingTools:
     def _group(self,tool,title,entries=None,command=None):
         row=tk.Frame(self.rail,autostyle=False,background=APP_BG)
         row.pack(fill=tk.X,pady=1)
-        unsupported=tool=='patterns'
-        self._button(row,tool,'功能暂未实现' if unsupported else title,
+        self._button(row,tool,title,
             command=command or (lambda:self.primary(tool))).pack(side=tk.LEFT)
         self.buttons[tool][-1]._group=tool
-        if unsupported:
-            tk.Label(row,autostyle=False,text='#',font=('Segoe UI',9),background=APP_BG,foreground='#777C84').place(relx=.62,y=0)
         arrow=tk.Button(row,autostyle=False,image=control_icon(row, 'chevron-right', 12, MUTED),background=APP_BG,
             activebackground=CONTROL_BG,borderwidth=0,padx=0,command=lambda:self.menu(tool))
         arrow.pack(side=tk.RIGHT,fill=tk.Y)
