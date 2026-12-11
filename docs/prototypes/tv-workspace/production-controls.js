@@ -1014,6 +1014,9 @@ function openChartStyleSettings() {
     baseline:[['baseline_source','价格来源','source','close'],['baseline_level','基准线高度 (%)','number',50]],
     columns:[['column_source','价格来源','source','close'],['column_previous_close','按前一收盘价着色','checkbox',true]],
     volumeCandles:[['volume_candle_previous_close','按前一收盘价着色','checkbox',false]],
+    range:[['range_ticks','每柱最小价格跳数','number',10,{min:'1',max:'100000'}]],
+    tradeTicks:[['tradeTicks_count','每柱成交笔数','number',10,{min:'1',max:'100000'}]],
+    tradeSeconds:[['tradeSeconds_seconds','每柱秒数','number',5,{min:'1',max:'3600'}]],
     renko:[['renko_box','砖块价格步长','priceSize',box]],
     kagi:[['kagi_box','反转价差','priceSize',box]],
     lineBreak:[['lineBreak_lines','反转比较线数','number',3,{min:'1',max:'20'}]],
@@ -1021,6 +1024,15 @@ function openChartStyleSettings() {
       ['pointFigure_reversal','反转格数','number',3,{min:'1',max:'20'}]]
   }[type];
   if (!fields) return;
+  const tapeMode=Object.hasOwn(window.AplusPriceMovement.tapeTypes,type);
+  if(['renko','kagi','pointFigure'].includes(type)) {
+    const mode=indicatorSettings[type+'_stepMode']||'fixed';
+    if(mode!=='fixed')fields.shift();
+    if(mode==='initialATR')fields.unshift([type+'_atrLength','起始 ATR 校准根数','number',14,{min:'2',max:'200'}]);
+    if(mode==='lastPercent')fields.unshift([type+'_percent','当前可见收盘价百分比 (%)','percentStep',1]);
+    fields.unshift([type+'_stepMode','价格步长依据','boxMode','fixed']);
+  }
+  if(tapeMode)fields.push(['trade_tape_partial','显示未完成柱（虚线框）','checkbox',true]);
   document.querySelector('#chartControlTitle').textContent = chartTypeLabels[type];
   const body = document.querySelector('#chartControlBody');
   body.replaceChildren();
@@ -1028,17 +1040,22 @@ function openChartStyleSettings() {
     const wrapper = document.createElement('label');
     wrapper.className = 'chart-style-setting';
     wrapper.textContent = label;
-    const control = document.createElement(kind === 'source' ? 'select' : 'input');
-    if (kind === 'source') {
+    const control = document.createElement(['source','boxMode'].includes(kind) ? 'select' : 'input');
+    if (kind === 'boxMode') {
+      for(const [value,name] of Object.entries({fixed:'固定价格',initialATR:'按起始真实波幅 ATR 校准',lastPercent:'按当前确认收盘价百分比（重算历史）'}))
+        control.add(new Option(name,value));
+    } else if (kind === 'source') {
       const sources = {close:'收盘价',open:'开盘价',high:'最高价',low:'最低价',
         hl2:'(H+L)/2',hlc3:'(H+L+C)/3',ohlc4:'(O+H+L+C)/4'};
       for (const [value,name] of Object.entries(sources)) control.add(new Option(name,value));
     } else {
-      control.type = kind === 'priceSize' ? 'number' : kind;
+      control.type = ['priceSize','percentStep'].includes(kind) ? 'number' : kind;
       if (kind === 'number') {
         control.min = limits?.min || '0';
         control.max = limits?.max || '100';
         control.step = '1';
+      } else if(kind==='percentStep') {
+        control.min='.01';control.max='100';control.step='.01';
       } else if (kind === 'priceSize') {
         control.min = '0';
         control.step = 'any';
@@ -1058,10 +1075,12 @@ function openChartStyleSettings() {
       indicatorSettings[key] = value;
       savePrototypeState();
       renderWorkspace();
+      if(kind==='boxMode')openChartStyleSettings();
     });
     wrapper.append(control);
     body.append(wrapper);
   }
+  if(tapeMode)window.aplusTradeTapeSettings(body);
   openWorkspaceModal('chartControlModal');
 }
 function setChartType(type) {
@@ -1071,7 +1090,7 @@ function setChartType(type) {
   indicatorSettings.chart_type=type;
   if (Object.hasOwn(window.AplusPriceMovement.names,type)) {
     exitDrawingMode();
-    if (type !== 'lineBreak') {
+    if (type !== 'lineBreak' && !Object.hasOwn(window.AplusPriceMovement.tapeTypes,type)) {
       indicatorSettings[type+'_box'] ??= window.AplusPriceMovement.defaultBox(bars,Number(chartBoot.priceStep));
     }
   }

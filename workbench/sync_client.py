@@ -118,8 +118,8 @@ def missing_sync_message(store, search_roots=None):
 
 def rejection_message(store, reason=None):
     rows = store.rows("SELECT value FROM meta WHERE key='sync_asof'")
-    message = f"同步失败，仍为 {rows[0]['value'] if rows else '原有'} 数据"
-    reason = reason or '请检查 Google Drive 连接及本地磁盘空间后重试；仍失败时请提供桌面日志'
+    message = f"同步失败，仍为 {rows[0]['value']} 数据" if rows else '同步失败，已保留原有数据'
+    reason = reason or '请检查 Google Drive 连接和磁盘空间后重试'
     return f'{message}。{reason}'
 
 
@@ -140,11 +140,11 @@ def _rejection_reason(exc):
     detail = str(exc)
     if detail.startswith('version mismatch'):
         return '同步源与桌面版本不一致；请更新桌面程序，并让服务端用相同版本重新发布'
-    if detail.startswith('同步源'):
+    if detail.startswith(('同步源日期在未来', '同步源已过期')):
         return detail
     if detail == 'stale or invalid asof':
         return '同步源日期无效或早于本地数据；请联系服务端发布最新同步源'
-    return '同步源内容校验失败；请等待 Drive 下载完成，仍失败时请联系服务端重新发布'
+    return '同步数据不完整或有误，请稍后重试。若仍失败，请联系发布方重新发布'
 
 
 def _validate_manifest(manifest):
@@ -400,13 +400,13 @@ def apply_sync_source(store, source_dir, *, progress=None, cancelled=None):
     except FileNotFoundError as exc:
         logger.warning('Versioned synchronization package unavailable: %s', exc)
         return dict(status='rejected', message=rejection_message(
-            store, '发布包还未下载齐，请稍后再点同步；持续失败请联系发布方'))
+            store, '同步数据还未下载完成，请稍后重试'))
     except InterruptedError:
         return dict(status='rejected', message=rejection_message(store, '同步已取消'))
     except sqlite3.Error as exc:
         logger.exception('Versioned sync transaction failed: %s', exc)
         return dict(status='rejected', message=rejection_message(
-            store, '本地登记失败，请重试；持续失败请提供桌面日志'))
+            store, '无法保存同步结果，请稍后重试'))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, BadZipFile) as exc:
         logger.warning('Versioned synchronization rejected: %s', exc)
         return dict(status='rejected', message=rejection_message(store, _rejection_reason(exc)))

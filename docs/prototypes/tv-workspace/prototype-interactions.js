@@ -937,6 +937,7 @@ function renderWorkspace(mode = 'all') {
     type:indicatorSettings.chart_type, settings:indicatorSettings, unit:activeTimeframeUnit,
     period:periodLabel(activeTimeframeUnit), identity:chartBoot.identity, tick:chartBoot.priceStep,
     rows:bars, lastIndex:replayIndex, replayAt:replayActive ? replayCutoffDate : null,
+    tapeReplayAt:linkedReplayCutoff || (replayActive ? replayCutoffDate || bars[replayIndex]?.closeDate || bars[replayIndex]?.date || 'unknown' : null),
     closeDates:chartBoot.seriesCloseDates?.[activeTimeframeUnit],dailyEnd:chartBoot.barClock?.sessions.at(-1)?.[1]
   });
   const priceMode = indicatorSettings.price_scale || 'linear';
