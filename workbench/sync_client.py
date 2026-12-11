@@ -198,7 +198,7 @@ def _rejection_reason(exc):
     if isinstance(exc, FileNotFoundError):
         return '同步源文件未下载齐；请将同步源设为“可离线使用”，等待 Drive 下载完成后重试'
     if isinstance(exc, PermissionError):
-        return '无法读取同步源；请检查文件权限及 Google Drive 登录状态后重试'
+        return '电脑无法读写同步数据，请确认 Aplus 的数据文件夹可以正常读写后重试'
     if isinstance(exc, OSError):
         return '无法读取同步源；请检查 Google Drive 连接并等待下载完成后重试'
     detail = str(exc)
@@ -209,6 +209,14 @@ def _rejection_reason(exc):
     if detail == 'stale or invalid asof':
         return '同步源日期无效或早于本地数据；请联系服务端发布最新同步源'
     return '同步数据不完整或有误，请稍后重试。若仍失败，请联系发布方重新发布'
+
+
+def _sync_rejected(store, source_dir, exc):
+    if isinstance(exc, PermissionError) and exc.filename:
+        if Path(exc.filename).absolute().is_relative_to(source_dir.absolute()):
+            return dict(status='rejected', source_access_denied=True, message=rejection_message(
+                store, '打不开同步数据，请按提示检查 Google Drive 访问权限'))
+    return dict(status='rejected', message=rejection_message(store, _rejection_reason(exc)))
 
 
 def _validate_manifest(manifest):
@@ -310,7 +318,7 @@ def _apply_legacy(store, source_dir, saved, report):
             return dict(status='up-to-date', message=f'已是最新（{asof}）', asof=asof, datasets_added=0, observations_added=0)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.warning('Synchronization rejected: %s', exc)
-        return dict(status='rejected', message=rejection_message(store, _rejection_reason(exc)))
+        return _sync_rejected(store, source_dir, exc)
     # Mutable inventories share the artifact/DB failure boundary.
     previous = {}
     for relative, _ in writes:
@@ -473,4 +481,4 @@ def apply_sync_source(store, source_dir, *, progress=None, cancelled=None):
             store, '无法保存同步结果，请稍后重试'))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, BadZipFile) as exc:
         logger.warning('Versioned synchronization rejected: %s', exc)
-        return dict(status='rejected', message=rejection_message(store, _rejection_reason(exc)))
+        return _sync_rejected(store, source_dir, exc)

@@ -305,6 +305,33 @@ def test_toolbar_opens_requested_drive_page(toolbar, monkeypatch, choice, url, n
     assert remembered(bar.store) == []
 
 
+def test_toolbar_shows_access_help_when_drive_rejects_read(toolbar, tmp_path, monkeypatch):
+    import webbrowser
+    from unittest.mock import Mock
+    from ttkbootstrap.dialogs import Messagebox
+    from gui.toolbar import ToolBar
+
+    bar, _ = toolbar
+    chosen = source(tmp_path / '权限测试')
+    guide = Mock(return_value='打开共享网页')
+    browser = Mock(return_value=True)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _: chosen)
+    monkeypatch.setattr(sync_client, 'apply_sync_source', lambda *args, **kwargs: dict(
+        status='rejected', message='打不开同步数据', source_access_denied=True))
+    monkeypatch.setattr(Messagebox, 'show_question', guide)
+    monkeypatch.setattr(webbrowser, 'open', browser)
+
+    ToolBar._on_desktop_sync(bar)
+    drain(toolbar)
+
+    guide.assert_called_once()
+    assert guide.call_args.kwargs['title'] == '打不开同步数据'
+    assert '请发布数据的同事' in guide.call_args.args[0]
+    assert '同一个账号' in guide.call_args.args[0]
+    browser.assert_called_once_with('https://drive.google.com/drive/shared-with-me')
+    assert '确认能打开共享文件夹后' in bar._header_data_var.set.call_args.args[0]
+
+
 def test_toolbar_starts_drive_and_continues_without_opening_prompt(toolbar, tmp_path, monkeypatch):
     from unittest.mock import Mock
     from ttkbootstrap.dialogs import Messagebox

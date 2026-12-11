@@ -1236,28 +1236,44 @@ class ToolBar(ttk.Frame):
             message = result['message']
             log.info('同步结束 %s · %.1f 秒 · %s', result['status'], time.monotonic() - started, message)
             self._header_data_var.set(message)
-            if result.get('choose_folder'):
+            access_denied = result.get('source_access_denied')
+            if result.get('choose_folder') or access_denied:
                 from tkinter import filedialog
                 import webbrowser
 
                 from ttkbootstrap.dialogs import Messagebox
 
-                choice = Messagebox.show_question(
+                if access_denied:
+                    title = '打不开同步数据'
+                    detail = (
+                        '点「打开共享网页」，试着打开「Aplus桌面同步源」。\n\n'
+                        '网页说你没有权限，或看不到文件夹时，请发布数据的同事把文件夹共享给你。\n\n'
+                        '网页能打开时，请确认电脑右下角的 Google Drive 登录的是同一个账号，再回 Aplus 点「同步」。'
+                    )
+                    buttons = ['稍后:secondary', '打开共享网页:primary']
+                else:
+                    title = '找不到同步文件夹'
+                    detail = (
                     '在电脑右下角点 Google Drive 图标，按提示登录。找不到图标，可在 Windows 开始菜单搜 Google Drive。'
                     '还没安装时，点「下载 Drive」。\n\n'
                     '点「打开共享网页」，在「与我共享」找到「Aplus桌面同步源」。右键选「整理」→'
                     '「添加快捷方式」，把它放进「我的云端硬盘」。如果网页里也找不到，请发布数据的同事共享给你。\n\n'
-                    '准备好后，回到这里再点「同步」。已经知道文件夹在哪，可直接点「选择文件夹」。',
-                    title='找不到同步文件夹', parent=self, width=55, localize=False,
-                    buttons=['稍后:secondary', '下载 Drive:secondary', '选择文件夹:secondary', '打开共享网页:primary'],
-                    default='打开共享网页',
+                    '准备好后，回到这里再点「同步」。已经知道文件夹在哪，可直接点「选择文件夹」。'
+                    )
+                    buttons = ['稍后:secondary', '下载 Drive:secondary', '选择文件夹:secondary', '打开共享网页:primary']
+                choice = Messagebox.show_question(
+                    detail, title=title, parent=self, width=55, localize=False,
+                    buttons=buttons, default='打开共享网页',
                 )
                 if choice == '打开共享网页':
                     opened = webbrowser.open('https://drive.google.com/drive/shared-with-me')
-                    self._header_data_var.set(
-                        '添加快捷方式后，回到 Aplus 再点「同步」。' if opened else
-                        '浏览器未打开。请自己打开 Google Drive 网页，进入「与我共享」。'
-                    )
+                    if not opened:
+                        message = '浏览器未打开。请自己打开 Google Drive 网页，进入「与我共享」。'
+                    elif access_denied:
+                        message = '确认能打开共享文件夹后，回到 Aplus 再点「同步」。'
+                    else:
+                        message = '添加快捷方式后，回到 Aplus 再点「同步」。'
+                    self._header_data_var.set(message)
                 elif choice == '下载 Drive':
                     opened = webbrowser.open('https://www.google.com/drive/download/')
                     self._header_data_var.set(
