@@ -33,6 +33,7 @@ from .theme import ACCENT, APP_BG, BORDER, CHART_BG, CONTROL_BG, MUTED, PANEL_BG
 
 
 DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围', 'anchoredVwap': '锚定 VWAP',
+                  'pitchfork': '干草叉',
                   'fixedVolumeProfile': '固定范围成交量分布图', 'anchoredVolumeProfile': '锚定成交量分布图',
                   'dateRange': '日期范围', 'datePriceRange': '日期和价格范围'}
 MINUTE_UNITS = {'1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'm60'}
