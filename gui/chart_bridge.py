@@ -290,6 +290,7 @@ def workspace_boot(store, context):
         "view": deepcopy(saved.get("view") or {}),
         "indicators": deepcopy(saved.get("indicators") or {}),
         "templates": deepcopy(saved.get("templates") or {}),
+        "replayMarks": deepcopy(saved.get("replayMarks") or []),
         "replayDate": saved.get("replayDate"),
         "timeframe": saved.get("timeframe") or context.get("display_timeframe") or context.get("timeframe") or "daily",
     }
@@ -423,6 +424,7 @@ def refresh_workspace_boot(store, boot):
         indicators=deepcopy(saved.get('indicators') or {}))
     value['state']['templates'] = deepcopy(saved.get('templates') or {})
     value['state']['replayDate'] = saved.get('replayDate')
+    value['state']['replayMarks'] = deepcopy(saved.get('replayMarks') or [])
     _restore_strategy_visibility(store, value)
     return value
 
@@ -528,7 +530,26 @@ class ChartBridge:
                 # Each pane owns its viewport/settings; alerts remain the shared
                 # identity's real monitor state and are never copied by sync.
                 pane_key = self.boot['workspace']['layout'] + ':' + self.boot['workspace']['pane']
-                updated['settings'].setdefault('pane_states', {})[pane_key] = _native({key:value for key,value in state.items() if key != 'objects'})
+                pane = _native({key:value for key,value in state.items() if key != 'objects'})
+                current_pane = current['settings'].get('pane_states', {}).get(pane_key, {})
+                remote_marks = current_pane.get('replayMarks', [])
+                if 'replayMarks' not in pane:
+                    # Older clients / unrelated partial saves must not erase named positions.
+                    if remote_marks:
+                        pane['replayMarks'] = deepcopy(remote_marks)
+                else:
+                    incoming = pane['replayMarks']
+                    if not isinstance(incoming, list) or len(incoming) > 30 or any(
+                        not isinstance(m, dict) or set(m) != {'name','unit','clock'} or
+                        not all(isinstance(m[k], str) for k in ('name','unit','clock')) or
+                        not 1 <= len(m['name'].strip()) <= 40 or not 1 <= len(m['unit']) <= 12 or
+                        not 10 <= len(m['clock']) <= 35 for m in incoming
+                    ):
+                        raise ValueError('回放书签格式无效；原记录未改')
+                    base_marks = baseline.get('settings', {}).get('pane_states', {}).get(pane_key, {}).get('replayMarks', [])
+                    if remote_marks != base_marks and remote_marks != incoming:
+                        raise ValueError('回放书签已在另一窗口更改，请重开图格后继续')
+                updated['settings'].setdefault('pane_states', {})[pane_key] = pane
                 updated = validate_document(updated)
                 try:
                     revision = self._save_document(updated, current['revision'], strategy_visibility)
