@@ -191,7 +191,7 @@ def drawing_to_frontend(obj, dates, timeframe="daily"):
         value["a"] = _front_point(points[0], dates, timeframe)
         if len(points) > 1:
             value["b"] = _front_point(points[1], dates, timeframe)
-        if kind == "channel" or (kind == "fib" and len(points) == 3):
+        if kind in ("channel", "pitchfork") or (kind == "fib" and len(points) == 3):
             value["c"] = _front_point(points[2], dates, timeframe)
             if kind == "fib":
                 value["fibExtension"] = True
@@ -232,6 +232,10 @@ def drawing_from_frontend(value, rows):
         stop = float(value.get("stop"))
         edge_date = b[0]
         points = [a, [a[0], stop], [edge_date, b[1]], [edge_date, a[1]]]
+    elif kind == "pitchfork":
+        if not value.get("c"):
+            raise ValueError("分叉线需要三个锚点")
+        points = [a, b, _store_point(value["c"], rows)]
     elif kind == "channel":
         offset = max(.000001, abs(b[1] - a[1]) * .34)
         third = _store_point(value["c"], rows) if value.get("c") else [a[0], a[1] + offset]

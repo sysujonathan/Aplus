@@ -19,7 +19,7 @@ TOOLS = [('fib', '斐波那契'), ('long', '多头测算'), ('ray', '水平射�
          ('path', '路径'), ('channel', '平行通道')]
 POINT_COUNTS = dict(fib=2, long=1, ray=1, horizontal=1, vertical=1, trend=2, short=1, rectangle=2,
                     up=1, down=1, arrow=2, path=0, channel=3, text=1, ruler=2, anchoredVwap=1,
-                    dateRange=2, datePriceRange=2, fixedVolumeProfile=2, anchoredVolumeProfile=1)
+                    dateRange=2, datePriceRange=2, fixedVolumeProfile=2, anchoredVolumeProfile=1, pitchfork=3)
 DEFAULT_SETTINGS = dict(ema=True, ema_length=20, ema_source='close', ema_offset=0,
                         ema_color='#f0a202', bar_count=False, count_interval=2,
                         count_color='#f0a202', count_size=11, volume=False,
@@ -75,6 +75,9 @@ def validate_document(value):
         expected = 4 if kind in ('long', 'short') else POINT_COUNTS[kind]
         if kind == 'fib' and web.get('fibExtension') is True:
             expected = 3
+        if kind == 'pitchfork':
+            from .pitchfork import validate_pitchfork
+            validate_pitchfork(obj, web)
         if count != expected and not (kind == 'path' and count >= 2):
             raise ValueError('绘图锚点数量不正确')
         if not 1 <= int(obj.get('width', 2)) <= 8:

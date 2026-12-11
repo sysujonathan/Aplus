@@ -316,6 +316,10 @@
       return true;
     }
     if (kind==='tool') {
+      if (globalThis.AplusPitchfork?.isTool(value)) {
+        if (startTool(value)===false) return false;
+        showToast(globalThis.AplusPitchfork.hint);return true;
+      }
       if (value==='smile') return startTool(value) === true;
       if (!['cross','cursor-dot','cursor-arrow','cursor-highlight','cursor-eraser','zoom','zoomOut','magnet','lock','text',...Object.keys(toolNames)].includes(value)) return false;
       startTool(value, document.querySelector(`[data-tool="${value}"]`) || document.querySelector(`[data-favorite="${value}"]`)); return true;
@@ -468,5 +472,13 @@
     userObjects.splice(0,userObjects.length,...incoming);
     if (!incoming.some(object=>object.id===selectedId)) selectedId=null;
     bridgeRevision=Number(revision); updateObjectTree(); renderWorkspace(); return true;
+  };
+  const confirmAccessible=window.aplusWorkspaceConfirmDelete;
+  window.aplusWorkspaceConfirmDelete=objects=>confirmAccessible(objects.filter(o=>o.type!=='pitchfork'||globalThis.AplusPitchfork?.available(o)));
+  const getBaseState=window.aplusWorkspaceState;
+  window.aplusWorkspaceState=()=>{
+    const state=getBaseState();
+    const hidden=userObjects.filter(o=>o.type==='pitchfork'&&!globalThis.AplusPitchfork?.available(o)).length;
+    return {...state,drawingCount:Math.max(0,state.drawingCount-hidden)};
   };
 })();

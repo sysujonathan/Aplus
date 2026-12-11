@@ -582,6 +582,7 @@ class ChartWorkspaceDialog:
         tag = ('overlay', 'object', 'obj:'+obj['id'])
         color, width = obj.get('color', '#26b9c5'), int(obj.get('width', 2))
         kind = obj['kind']; x_right = self._info.get('price_x', (0, self.canvas.winfo_width()))[1]
+        if kind == 'pitchfork': return
         if kind == 'anchoredVwap':
             line = self._anchored_vwap_coordinates(obj)
             if len(line) > 1:
@@ -847,6 +848,11 @@ class ChartWorkspaceDialog:
             doc['settings']['ema'] = doc['settings']['bar_count'] = False
         if doc == self.history.value:
             return
+        if scope in ('drawings', 'all'):
+            retain = {o['id'] for o in doc['drawings']}
+            doc['drawings'] = [o for o in self.history.value['drawings']
+                               if o['id'] in retain or o['kind'] == 'pitchfork']
+            if doc == self.history.value: return
         label = {'drawings':'全部图形', 'indicators':'全部指标', 'all':'图形与指标'}[scope]
         if messagebox.askyesno('移除对象', f'移除{label}？可用 Ctrl+Z 恢复。', parent=self.top):
             self.history.commit(doc); self._save(); self.selected_id = None; self.schedule_render()
@@ -1186,6 +1192,11 @@ class ChartWorkspaceDialog:
         for alert in self.history.value['alerts']:
             state = '启用' if alert.get('enabled') else '停用'
             self.tree.insert('',tk.END,iid='a:'+alert['id'],text='闹钟 · '+alert['name'],values=(state,))
+        # This renderer has no source/session proof for WebView-only pitchforks.
+        for fork in self.history.value['drawings']:
+            iid = 'd:' + fork['id']
+            if fork['kind'] == 'pitchfork' and self.tree.exists(iid):
+                self.tree.delete(iid)
         for iid in selected:
             if self.tree.exists(iid): self.tree.selection_add(iid)
 
@@ -1270,6 +1281,7 @@ class ChartWorkspaceDialog:
             if any(p is None for p in pts): continue
             color=obj.get('color','#26b9c5'); width=int(obj.get('width',2)); kind=obj['kind']
             right=self._info.get('price_x',(0,image.width))[1]
+            if kind=='pitchfork': continue
             if kind=='anchoredVwap':
                 line = self._anchored_vwap_coordinates(obj)
                 if len(line) > 1:

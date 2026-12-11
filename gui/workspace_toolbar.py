@@ -44,6 +44,17 @@ GROUPS = {
 }
 
 
+# Upgrade only the existing fork placeholders; other trend tools may extend the same group.
+_PITCHFORK_TOOLS = {
+    '分叉线': ('安德鲁斯干草叉（标准）', 'pitchfork'),
+    '希夫干草叉': ('希夫干草叉 Schiff（纵向折半）', 'schiffPitchfork'),
+    '改良希夫干草叉': ('改良希夫干草叉 Modified Schiff（双轴折半）', 'modifiedSchiffPitchfork'),
+}
+GROUPS['trend'] = [_PITCHFORK_TOOLS.get(row[0], row) if len(row) == 2 and row[1] is None else row
+                   for row in GROUPS['trend']]
+FAVORITE_CHOICES += tuple((tool, label) for label, tool in _PITCHFORK_TOOLS.values())
+
+
 class WorkspaceQuickSearch(simpledialog.Dialog):
     """Search commands available in the current workspace."""
 
