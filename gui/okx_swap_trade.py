@@ -16,6 +16,8 @@ KINDS = {'市价': 'market', '限价': 'limit'}
 
 
 class SwapTradeDialog(OKXTradeDialog):
+    PUBLIC_KIND = 'SWAP'
+
     def __init__(self, parent, *, client_factory=SwapClient):
         self._snapshot = None
         self._candles = []
@@ -181,6 +183,8 @@ class SwapTradeDialog(OKXTradeDialog):
         self._start('refresh', load, status)
 
     def _poll(self, operation):
+        if operation == 'public':
+            return super()._poll(operation)
         if not self._future.done():
             self.after(75, self._poll, operation)
             return

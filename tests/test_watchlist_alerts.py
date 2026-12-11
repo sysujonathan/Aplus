@@ -203,3 +203,78 @@ def test_native_list_alert_creation_and_group_actions(tmp_path):
         assert store.watchlist_alert(rule['id'])['enabled']
     finally:
         root.destroy()
+
+
+@pytest.mark.native_process
+@pytest.mark.skipif(os.name != 'nt', reason='Windows Tk display required')
+def test_current_list_menu_alert_uses_full_list_and_stable_identity(tmp_path, monkeypatch):
+    import ttkbootstrap as ttk
+    from gui.chart_alert_manager import WatchlistAlertDialog
+    from gui.watch_panel import WatchPanel
+
+    store = Store(tmp_path)
+    _, list_id = setup_list(store)
+    store.add_manual_watch(C)
+    monkeypatch.setattr(WatchPanel, '_request_quotes', lambda self: None)
+    errors = []
+    monkeypatch.setattr('gui.chart_alert_manager.messagebox.showerror',
+                        lambda _title, msg, **_kwargs: errors.append(msg))
+    root = ttk.Window(themename='darkly')
+    root.withdraw()
+    try:
+        panel = WatchPanel(root, store)
+        panel.query.set(A.split('.')[-1])
+        assert [row['code'] for row in panel.rows()] == [A]
+
+        def invoke():
+            menu = panel.list_button.nametowidget(panel.list_button.cget('menu'))
+            index = next(i for i in range(menu.index('end') + 1) if menu.type(i) == 'command'
+                         and menu.entrycget(i, 'label') == '为当前自选表添加提醒…')
+            menu.invoke(index)
+
+        def decide(expected_id, confirm):
+            failures = []
+            def visit():
+                dialog = next(w for w in panel.winfo_children() if isinstance(w, WatchlistAlertDialog))
+                try:
+                    picker, keys = dialog.fields['list_id']
+                    assert keys == [expected_id]
+                    assert picker.get() == ('全部关注' if expected_id == 'all' else '关注试验')
+                    if confirm:
+                        dialog.fields['value'][0].insert(0, '10')
+                        dialog.ok()
+                        assert dialog.result
+                    else:
+                        dialog.cancel()
+                except Exception as exc:
+                    failures.append(exc)
+                    if dialog.winfo_exists():
+                        dialog.cancel()
+            root.after(100, visit)
+            invoke()
+            assert not failures, failures
+
+        decide(list_id, False)
+        assert not store.watchlist_alerts()
+        # Simulate another window changing the default. The menu still shows the named list.
+        other = WatchViews(store)
+        other.data['active'] = 'all'
+        other.save()
+        decide(list_id, True)
+        rule, = store.watchlist_alerts()
+        assert rule['list_id'] == list_id and set(rule['members']) == {A, B}
+
+        # A removed list must fail closed, never create a rule for 'all'.
+        other.data['active'] = list_id
+        other.delete()
+        invoke()
+        assert len(errors) == 1 and '已删除' in errors[0]
+        assert len(store.watchlist_alerts()) == 1
+
+        panel.views.reload()
+        panel._choose_list('all')
+        decide('all', True)
+        all_rule, = [r for r in store.watchlist_alerts() if r['list_id'] == 'all']
+        assert set(all_rule['members']) == {A, B, C}
+    finally:
+        root.destroy()

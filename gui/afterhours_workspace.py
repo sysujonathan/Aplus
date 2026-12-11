@@ -148,6 +148,9 @@ def build_workspace(page):
         label(left, caption).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Entry(left, textvariable=var, width=10, font=(UI_FONT, 10)).pack(side=tk.LEFT, padx=(0, 10))
     button(left, '研究条件', p._settings_dialog).pack(side=tk.LEFT)
+    from .market_explorer import show_market
+    p.market_research_button = button(left, '市场研究', lambda: show_market(p))
+    p.market_research_button.pack(side=tk.LEFT, padx=(4, 0))
     actions = ttk.Frame(bar)
     actions.pack(side=tk.RIGHT)
     button(actions, '成交口径', p._receipt_dialog).pack(side=tk.LEFT, padx=6)
@@ -198,6 +201,9 @@ def build_workspace(page):
     p.delete_button.pack(side=tk.RIGHT)
     p.restore_button = button(history, '已删除 / 恢复', p._restore_history_dialog)
     p.restore_button.pack(fill=tk.X, pady=(0,8))
+    from .research_lab import open_lab
+    p.research_lab_button = button(history, '研究实验室 · 回测与练单', lambda: open_lab(p, p.store))
+    p.research_lab_button.pack(fill=tk.X, pady=(0, 8))
     label(history, '点名称查看 · 勾选两次对比', size=9, color=MUTED).pack(anchor=tk.W,pady=(0,6))
     area = ttk.Frame(history)
     area.pack(fill=tk.BOTH, expand=True)

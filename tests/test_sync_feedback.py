@@ -33,7 +33,7 @@ def test_missing_folder_empty_folder_and_override_have_different_next_steps(tmp_
 
 @pytest.mark.parametrize('fault,expected', [
     ('missing', '可离线使用'), ('version', '更新桌面程序'),
-    ('corrupt', '内容校验失败'), ('expired', '已过期 8 天'),
+    ('corrupt', '同步数据不完整或有误'), ('expired', '已过期 8 天'),
     ('future', '日期在未来'),
 ])
 def test_rejection_explains_next_step_without_writes(sample, monkeypatch, fault, expected):
@@ -51,7 +51,7 @@ def test_rejection_explains_next_step_without_writes(sample, monkeypatch, fault,
     result = sync_client.apply_sync_source(desktop, out)
     assert result['status'] == 'rejected'
     assert expected in result['message']
-    assert '仍为 原有 数据' in result['message']
+    assert '已保留原有数据' in result['message']
     assert state(desktop) == before
 
 
@@ -66,7 +66,7 @@ def test_seven_day_boundary_and_expired_repeat(sample, monkeypatch):
 
 
 @pytest.mark.parametrize('blocked_step', ['查找同步源', '读取并校验旧格式行情'])
-def test_desktop_sync_reports_timeout_while_drive_io_is_blocked(monkeypatch, sample, blocked_step):
+def test_desktop_sync_reports_timeout_while_drive_io_is_blocked(monkeypatch, sample, blocked_step, caplog):
     import threading
     from pathlib import Path
     from types import SimpleNamespace
@@ -105,13 +105,16 @@ def test_desktop_sync_reports_timeout_while_drive_io_is_blocked(monkeypatch, sam
         _header_data_var=Mock(), after=lambda _delay, callback: callbacks.append(callback),
         store=store, service=SimpleNamespace(reserve_idle=Mock(), release_idle=released.set),
     )
-    toolbar.ToolBar._on_desktop_sync(view)
-    try:
+    with caplog.at_level('INFO', logger='aplus.desktop_sync'):
+        toolbar.ToolBar._on_desktop_sync(view)
         assert entered.wait(2)
+    try:
+        view._header_data_var.set.assert_called_once_with('正在同步行情和匹配结果…')
+        assert blocked_step in caplog.text
         moment[0] = 301
         callbacks.pop(0)()
         message = view._header_data_var.set.call_args.args[0]
-        assert blocked_step in message and '超时' in message
+        assert message == '同步超时，正在收尾，请稍候…'
         assert '重开' not in message
         assert not released.is_set()
     finally:
