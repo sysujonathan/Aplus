@@ -9,6 +9,7 @@ for (const name of ['chart-volume-profile.js','chart-session-profile.js']) {
   vm.runInContext(fs.readFileSync(path.join(root,name),'utf8'),context);
 }
 const {cutoffMinute,sessionGroups,sources,bestFiner,tpo,footprint} = context.AplusSessionProfile;
+const {stackedImbalances,stackSize} = context.AplusSessionProfile;
 const sessions = [[570,690],[780,900]];
 const day = '2026-11-05', now = Date.parse(day+'T15:00:00+08:00');
 const bar = (time,open=10,close=open,volume=25) => ({
@@ -61,5 +62,40 @@ assert.equal(visits.firstLow,10);
 assert.equal(visits.firstHigh,10);
 assert.equal(tpo(hours,60,sessions,30,24,70),null);
 assert.deepEqual([...tpo(hours,60,sessions,60,24,70).levels[0].blocks],[0,1,2,3]);
+
+// One run is one same-side maximal sequence in adjacent prices of this bar only.
+const level=(i,side)=>({low:10+i,high:11+i,up:.5,down:.5,total:1,upImbalance:side.includes('u'),downImbalance:side.includes('d')});
+const runs=(cells,n)=>Array.from(stackedImbalances(cells,n),r=>[r.side,r.first,r.last,r.low,r.high]);
+assert.deepEqual([stackSize(undefined),stackSize(1),stackSize(97),stackSize(2.5),stackSize(2),stackSize(96)],
+  [3,3,3,3,2,96]);
+const levels=s=>Array.from(s,(mode,i)=>level(i,mode==='b'?'ud':mode));
+assert.deepEqual(runs(levels('uu-dduuuu'),3),[['up',5,8,15,19]]);
+assert.deepEqual(runs(levels('uuddbdd'),3),[['down',2,6,12,17]]);
+assert.deepEqual(runs(levels('ubbdd'),3),[['up',0,2,10,13],['down',1,4,11,15]]);
+assert.deepEqual(runs(levels('uu-uu'),3),[]);
+assert.deepEqual(runs(levels('uu-dd'),2),[['up',0,1,10,12],['down',3,4,13,15]]);
+for (const damaged of [null,{...level(2,'u'),total:0},{...level(2,'u'),total:NaN},
+    {...level(2,'u'),high:NaN},{...level(2,'u'),low:0},{...level(2,'u'),down:-1},{...level(2,'u'),up:Infinity}]) {
+  const rows=levels('uuuuu');rows[2]=damaged;
+  assert.deepEqual(runs(rows,3),[]);
+}
+assert.deepEqual(runs([level(0,'u'),level(1,'u'),level(3,'u')],3),[]);
+
+// Eight bins with exactly 100 estimated up and 10 down in each. No zero denominator
+// at either outer edge, no >= substitution for the existing strict diagonal threshold.
+const up=bar('09:31',10,18,800),down=bar('09:32',18,10,80);
+assert.deepEqual(runs(footprint([up,down],8,70,3).levels,3),[['up',1,7,11,18]]);
+assert.deepEqual(runs(footprint([{...up,volume:80},{...down,volume:800}],8,70,3).levels,3),
+  [['down',0,6,10,17]]);
+assert.deepEqual(runs(footprint([{...up,volume:240},down],8,70,3).levels,3),[]);
+assert.deepEqual(runs(footprint([up],8,70,3).levels,3),[]);
+assert.deepEqual(runs(footprint([down],8,70,3).levels,3),[]);
+assert.equal(footprint([{...up,volume:NaN}],8,70,3),null);
+const future=bar('09:36',99,100,1);
+const replaySource=sources({m1:[...parts.slice(0,5),future,future]},null,firstFive);
+assert.equal(bestFiner([aggregate],5,replaySource).rows.length,5);
+const pastDuplicate=sources({m1:[...parts,parts[0]]},null,firstFive);
+assert.equal(bestFiner([aggregate],5,pastDuplicate),null);
+assert.equal(bestFiner([aggregate],5,sources({m1:[...parts,{...future,date:'unknown'}]},null,firstFive)),null);
 
 console.log(JSON.stringify({ok:true}));

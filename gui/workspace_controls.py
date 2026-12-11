@@ -126,6 +126,11 @@ class WorkspaceControls:
                                       command=self.set_link_group)
         sync_menu.add_cascade(label='活动图格分组（标的／周期）', menu=link_menu)
         sync_menu.add_checkbutton(label='回放整套布局', variable=self.replay_all, command=self.set_replay_scope)
+        sync_menu.add_command(label='回放书签（保存／恢复）', command=lambda:self.command('replayLedger'))
+        from .replay_spread_lab import open_spread, show_clocks
+        sync_menu.add_command(label='各图格回放时点', command=lambda:show_clocks(self))
+        sync_menu.add_command(label='公式价差研究（本地日收盘）', command=lambda:open_spread(self))
+        sync_menu.add_command(label='移除活动图格的公式副图', command=lambda:self.command('spreadCloseStudy',None))
         sync_menu.add_separator()
         scope_menu = self._menu(sync_menu)
         for key, label in [('pane','本图'),('layout','当前布局'),('global','全部布局')]:
@@ -146,6 +151,7 @@ class WorkspaceControls:
             ('复制图片','snapshot','Ctrl+Shift+S'),
             ('复制本地图片链接','snapshotLink','Alt+S'),
             ('在浏览器新标签页打开','snapshotOpen',''),
+            ('预览或打开只读行情快照…','snapshotPortable',''),
         ]:
             snapshot.add_command(label=label,accelerator=shortcut,command=lambda a=action:self.command('action',a))
         snapshot.add_separator()
