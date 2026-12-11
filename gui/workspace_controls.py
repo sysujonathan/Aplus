@@ -94,7 +94,8 @@ class WorkspaceControls:
                            ('heikinAshi','平均K线'),('hollowCandles','空心蜡烛'),('highLow','高低价图'),
                            ('markedLine','带标记折线'),('hlcArea','HLC 面积图'),('baseline','基准线图'),
                            ('columns','价格柱状图'),('volumeCandles','成交量蜡烛'),('renko','砖形图'),
-                           ('lineBreak','新价线'),('kagi','卡吉图'),('pointFigure','点数图')]:
+                           ('lineBreak','新价线'),('kagi','卡吉图'),('pointFigure','点数图'),
+                           ('range','Range 价格区间'),('tradeTicks','逐笔 K 线'),('tradeSeconds','秒 K 线')]:
             more_types.add_radiobutton(label=label,variable=self._extra_chart_type,
                 value=kind,command=lambda k=kind:self.command('chartType',k))
         more_types.add_radiobutton(label='成交量足迹',variable=self._extra_chart_type,value='footprint',
