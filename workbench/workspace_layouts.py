@@ -68,7 +68,9 @@ def validate_layout(value):
             raise ValueError('图格周期无效')
         item = pane.get('item')
         from .external_quotes import BTC_CODE, EXTERNAL_WATCH_NAMES
-        if pane.get('timeframe') == 'm240' and (not isinstance(item, dict) or item.get('code') != BTC_CODE):
+        if (pane.get('timeframe') == 'm240' and not (isinstance(item, dict) and item.get('code') == BTC_CODE)
+                and not (item is None and isinstance(pane.get('pendingBinding'),dict)
+                         and pane['pendingBinding'].get('code') == BTC_CODE)):
             pane['timeframe'] = 'm60'
         if item is not None:
             from .market import code_of

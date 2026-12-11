@@ -104,14 +104,23 @@ def test_real_windows_shortcut_is_resolved_without_opening_it(store, tmp_path):
     target = source(tmp_path / '共享同步文件')
     shortcut = (tmp_path / RELATIVE).with_suffix('.lnk')
     shortcut.parent.mkdir(parents=True)
-    subprocess.run(
-        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+    # CI starts pytest from pwsh. Its PSModulePath is not the module path
+    # for the Windows PowerShell process used to create this real shell link.
+    env = {key: value for key, value in os.environ.items() if key.casefold() != 'psmodulepath'}
+    env.update(APLUS_TEST_SHORTCUT=str(shortcut), APLUS_TEST_SHORTCUT_TARGET=str(target))
+    powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    created = subprocess.run(
+        [str(powershell), '-NoProfile', '-NonInteractive', '-Command',
+         '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); '
+         "$ErrorActionPreference = 'Stop'; "
          '$s = New-Object -ComObject WScript.Shell; '
          '$link = $s.CreateShortcut($env:APLUS_TEST_SHORTCUT); '
          '$link.TargetPath = $env:APLUS_TEST_SHORTCUT_TARGET; $link.Save()'],
-        env=dict(os.environ, APLUS_TEST_SHORTCUT=str(shortcut), APLUS_TEST_SHORTCUT_TARGET=str(target)),
-        check=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
+        env=env, capture_output=True, encoding='utf-8', errors='replace',
+        timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
     )
+    assert created.returncode == 0, f'Creating .lnk failed: {created.stderr or created.stdout}'
+    assert shortcut.is_file(), 'WScript.Shell did not write the .lnk fixture'
     assert sync_client.locate_sync_source(store, [tmp_path]) == target
 
 

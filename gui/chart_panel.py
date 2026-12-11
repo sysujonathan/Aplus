@@ -35,7 +35,7 @@ _calculation_lock = threading.Lock()
 def _shape_selected(panel):
     # The selection is historical even while its asynchronous boot is pending.
     request = getattr(panel, '_workspace_request', None)
-    return ((getattr(panel, '_workspace_context', None) or {}).get('context_kind') == 'shape'
+    return ((getattr(panel, '_workspace_context', None) or {}).get('context_kind') in ('shape','pinned')
             or isinstance(request, dict) and request.get('shape') is not None)
 
 
@@ -594,7 +594,7 @@ class ChartPanel(native_ttk.Frame):
         self._code, self._tf = context['code'], context['timeframe']
         self._image = result['image']
         self._workspace_context = context
-        if context.get('context_kind') == 'shape':
+        if context.get('context_kind') in ('shape','pinned'):
             self._accept_intraday(False)
         self._title_var.set(result['title'])
         self._tv_btn.configure(state=tk.NORMAL)
