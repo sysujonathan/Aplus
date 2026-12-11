@@ -66,6 +66,36 @@ def _sync_candidates(roots):
                 yield Path(root) / layer / parent / '02-交易原件' / 'Aplus桌面同步源'
 
 
+def start_google_drive():
+    """Start an installed Windows Drive client if it is not already running."""
+    if sys.platform != 'win32':
+        return False
+    programs = 'Microsoft/Windows/Start Menu/Programs'
+    for key in ('APPDATA', 'ProgramData'):
+        folder = os.environ.get(key)
+        if not folder:
+            continue
+        shortcut = Path(folder) / programs / 'Google Drive.lnk'
+        if shortcut.is_file():
+            break
+    else:
+        return False
+
+    tasklist = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/tasklist.exe'
+    try:
+        running = subprocess.run(
+            [str(tasklist), '/FI', 'IMAGENAME eq GoogleDriveFS.exe', '/FO', 'CSV', '/NH'],
+            capture_output=True, timeout=3, creationflags=subprocess.CREATE_NO_WINDOW, check=True,
+        )
+        if b'"googledrivefs.exe"' in running.stdout.lower():
+            return False
+        os.startfile(shortcut)
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning('Could not start Google Drive for desktop: %s', exc)
+        return False
+
+
 def _windows_shortcut_target(shortcut):
     """Read a Windows shell link without executing its target or arguments."""
     if sys.platform != 'win32' or not shortcut.is_file():
@@ -110,8 +140,10 @@ def locate_sync_source(store, search_roots=None) -> Path | None:
         source = find_sync_source(saved[0]['value'])
         if source is not None:
             return remember_sync_source(store, source)
-    roots = _sync_search_roots() if search_roots is None else search_roots
+    roots = _sync_search_roots() if search_roots is None else list(search_roots)
     candidates = list(_sync_candidates(roots))
+    candidates.extend(Path(root) / layer / 'Aplus桌面同步源'
+                      for root in roots for layer in ('我的云端硬盘', 'My Drive'))
     for candidate in candidates:
         try:
             if _has_sync_pointer(candidate):
