@@ -1,0 +1,23 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
+const home=path.join(__dirname,'..','docs','prototypes','tv-workspace');
+const c=vm.createContext({window:{}});
+vm.runInContext(fs.readFileSync(path.join(home,'chart-coordinates.js'),'utf8'),c);
+const summary=c.window.AplusMinuteCoverage.summarize,cal=JSON.parse(fs.readFileSync(0,'utf8'));
+const rows=(...dates)=>dates.map(date=>({date}));
+const r=summary(rows('2026-09-30 15:00','2026-10-08 09:35','2026-10-08 09:45'),'m5',cal);
+assert.equal(r.missing,1);assert.equal(r.unknown,0);assert.equal(r.odd,0);
+assert.match(r.detail,/09:45/);assert.equal(r.first,'2026-09-30 15:00');
+assert.equal(summary(rows('2026-12-10 11:30','2026-12-10 13:05'),'m5',cal).missing,0);
+const gap=summary(rows('2026-12-09 15:00','2026-12-11 09:35'),'m5',cal);
+assert.equal(gap.missing,48); // all scheduled bars on the 10th absent; cause unknown
+const one=summary(rows('2026-12-10 09:30','2026-12-10 09:31','2026-12-10 09:33'),'m1',cal);
+assert.equal(one.auction,1);assert.equal(one.missing,1);
+assert.equal(summary(rows('2026-12-10 09:31','2026-12-10 09:32'),'m1',cal).missing,0);
+const unknown=summary(rows('2035-06-04 09:35','2035-06-04 09:45'),'m5',cal);
+assert.equal(unknown.unknown,1);assert.equal(unknown.missing,null);assert.match(unknown.label,/无日历/);
+const odd=summary(rows('2026-12-10 11:30','2026-12-10 12:00','2026-12-10 13:05'),'m5',cal);
+assert.equal(odd.odd,1);assert.equal(odd.missing,0);
+assert.equal(summary(rows('2026-12-10 09:31'),'m1',{zone:'America/New_York'}),null);
+assert.equal(summary(rows('2026-12-10 09:31'),'daily',cal),null);
+console.log('calendar coverage: verified exchange gaps, lunch, holiday, unknown dates and 09:30 optional source row');
