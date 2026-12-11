@@ -15,6 +15,7 @@ const history = Array.from({length:300}, (_, i) => ({
   open:19, high:23, low:17, close:20,
 }));
 const handlers = new Map();
+const documentListeners = new Map();
 const frames = new Map();
 const styles = new Map();
 const classes = new Set();
@@ -41,6 +42,10 @@ const context = vm.createContext({
   cancelAnimationFrame:id=>frames.delete(id),
   chartCoordinates:{dateAt:(rows,i)=>rows[i].date},
   document:{
+    addEventListener(type, callback, options) {
+      if (!documentListeners.has(type)) documentListeners.set(type, []);
+      documentListeners.get(type).push({callback, capture:options === true || Boolean(options?.capture)});
+    },
     querySelector:sel=>sel==='dialog[open]'||sel==='.chart-context-menu.show'?null:element(sel),
     querySelectorAll:()=>[],
   },
@@ -62,7 +67,6 @@ for (const id of ['#redoAction', '#openAlert', '#snapshot', '#quickDelete']) {
 }
 context.panChart = delta => { context.panDelta = delta; };
 context.finishPath = () => false;
-context.cancelChartGesture = () => {};
 context.hideZoomSelection = () => {};
 context.exitDrawingMode = () => { context.exitedDrawing = true; };
 context.setChartCursor = () => {};
@@ -76,7 +80,8 @@ context.loadOlderHistoryNearEdge=async target=>{
   context.replayIndex=context.bars.length-1;
 };
 const gestureStart=source.indexOf("canvas.addEventListener('pointerdown', event => {");
-const gestureEnd=source.indexOf('\nfunction cancelChartGesture()',gestureStart);
+const gestureEnd=source.indexOf('\nfunction canAlertAtDrawing(',gestureStart);
+assert.ok(gestureStart >= 0 && gestureEnd > gestureStart, 'production canvas event listeners');
 const keyStart=source.indexOf('const drawingToolShortcuts');
 const keyEnd=source.indexOf('\nfunction fitFavoriteToolbar()', keyStart);
 vm.runInContext([
@@ -85,8 +90,15 @@ vm.runInContext([
   source.slice(gestureStart,gestureEnd),source.slice(keyStart,keyEnd),
 ].join('\n'),context);
 
-function pointer(type,x,y,timeStamp){
-  handlers.get(type)({button:0,clientX:x,clientY:y,pointerId:1,timeStamp});
+function pointer(type,x,y,timeStamp,target=canvas,pointerId=1){
+  let prevented=false, stopped=false;
+  const event={button:0,clientX:x,clientY:y,pointerId,timeStamp,target,
+    preventDefault(){prevented=true;},stopPropagation(){stopped=true;}};
+  const listeners=documentListeners.get(type) || [];
+  for(const l of listeners) if(l.capture) l.callback(event);
+  if(!stopped && target===canvas) handlers.get(type)(event);
+  if(!stopped) for(const l of listeners) if(!l.capture) l.callback(event);
+  return [prevented,stopped];
 }
 function drainFrames(){
   for(let t=116;t<1000 && frames.size;t+=16){
@@ -102,6 +114,35 @@ function keyboard(key, options={}){
   return prevented;
 }
 (async()=>{
+  // A WebView2 floating palette can be the final target despite the canvas requesting capture.
+  const overlay=element('#favoriteTools');
+  const fibDrag=()=>({mode:'object-handle',original:{type:'path',fibTimeKind:'fibTimeZone'},fibPointerId:7,
+    objectId:'pane-drawing',startX:200,startY:220,moved:false});
+  for(const type of ['pointermove','pointerup','pointercancel']) {
+    assert.ok(documentListeners.get(type)?.some(l=>l.capture), type+' must capture before the overlay');
+  }
+  context.gesture=fibDrag();
+  assert.deepEqual(pointer('pointercancel',200,220,0,overlay,8),[false,false]);
+  assert.equal(context.gesture.objectId,'pane-drawing'); // another pointer must not cancel
+  assert.deepEqual(pointer('pointermove',201,220,1,overlay,7),[true,true]);
+  context.selectObject=id=>{context.picked=id;};
+  assert.deepEqual(pointer('pointerup',201,220,2,overlay,7),[true,true]);
+  assert.equal(context.picked,'pane-drawing');
+  delete context.selectObject;
+  assert.equal(context.gesture,null);
+  context.gesture=fibDrag();
+  assert.deepEqual(pointer('pointercancel',200,220,3,overlay,7),[true,true]);
+  assert.equal(context.gesture,null);
+  context.gesture={...fibDrag(),original:{type:'path'}};
+  assert.deepEqual(pointer('pointercancel',200,220,4,overlay,7),[false,false]);
+  assert.equal(context.gesture.original.type,'path'); // a matching ID alone is insufficient
+  context.gesture={mode:'pan',startOffset:40,startPriceCenterOffset:0};
+  assert.deepEqual(pointer('pointercancel',200,220,4,overlay,7),[false,false]);
+  assert.equal(context.gesture.mode,'pan'); // an unrelated chart pan is not forwarded
+  context.gesture=fibDrag();
+  assert.deepEqual(pointer('pointercancel',200,220,5,canvas,7),[false,false]);
+  assert.equal(context.gesture,null); // native canvas handler, not the document fallback
+
   // Fast release slides, while a slow or disabled release leaves drag behavior intact.
   function drag(enabled,lastTime,releaseDelay=2){
     context.viewOffset=40;

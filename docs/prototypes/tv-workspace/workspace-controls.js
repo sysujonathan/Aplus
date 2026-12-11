@@ -613,7 +613,7 @@
     const key=({drawings:'drawings_visible',indicators:'indicators_visible',strategy:'strategy_visible'})[scope];
     const hidden=scope==='all'?!drawingsVisible&&indicatorSettings.indicators_visible===false&&indicatorSettings.strategy_visible===false:
       indicatorSettings[key]===false;
-    return {identity:chartBoot.identity,symbol:chartBoot.symbol,timeframe:activeTimeframeUnit,
+    const state={identity:chartBoot.identity,symbol:chartBoot.symbol,timeframe:activeTimeframeUnit,
       chartType:indicatorSettings.chart_type||'candles',
       dataSource:chartBoot.source,dataAdjustment:chartBoot.adjustment,externalMarket:Boolean(chartBoot.externalMarket),
       researchClock:(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff) ||
@@ -639,6 +639,8 @@
       replayFollower:typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff !== null,
       replayCutoff:typeof replayCutoffDate !== 'undefined' ? replayCutoffDate : null,
       saveError:bridgeSaveFailed?document.querySelector('.save-state').textContent:''};
+    if(window.AplusFibTime)state.drawingCount=window.AplusFibTime.reachable(userObjects).length;
+    return state;
   };
   window.aplusWorkspaceDrawings = (objects, revision) => {
     if (pending || bridgeSaveFailed || activeDrawingTool || closingWorkspace) return false;
