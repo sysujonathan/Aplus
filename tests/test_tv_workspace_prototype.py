@@ -63,7 +63,7 @@ def test_session_volume_tpo_and_footprint_use_verified_minutes(tmp_path):
 
     page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
     html = page.read_text(encoding='utf-8')
-    for script in ('chart-session-profile.js', 'session-profile-view.js'):
+    for script in ('chart-session-profile.js', 'public-footprint-view.js', 'session-profile-view.js'):
         assert html.count(f'src="{script}?build=') == 1
         assert (target / script).read_bytes() == (PROTOTYPE / script).read_bytes()
     assert run_node('chart_session_profile.cjs')['ok']
