@@ -552,6 +552,10 @@ class TradeManagementFrame(ttk.Frame):
     def _set_fund_values(self, visible):
         account_id = self.current_account_id()
         self._show_fund_values = visible
+        if not visible:
+            analysis = getattr(self, '_portfolio_analysis', None)
+            if analysis is not None and analysis.winfo_exists():
+                analysis.destroy()
         self.eye_button.configure(text="👁 隐藏" if self._show_fund_values else "👁 显示")
         self._account_by_label = {self._account_label(row): row["id"] for row in self._accounts}
         labels = list(self._account_by_label)
@@ -570,11 +574,29 @@ class TradeManagementFrame(ttk.Frame):
         menu.add_separator()
         menu.add_command(label="新增资金调整", command=self._add_cash_flow)
         menu.add_command(label="管理资金调整", command=self._manage_cash_flows)
+        menu.add_command(label="区间组合分析（只读）…", command=self._open_portfolio_analysis,
+                         state="normal" if self._show_fund_values and self.current_account_id() else "disabled")
         menu.add_separator()
         menu.add_command(label="刷新", command=self.reload_data)
         menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
 
+    def _open_portfolio_analysis(self):
+        aid = self.current_account_id()
+        if not aid or not self._show_fund_values:
+            return
+        existing = getattr(self, '_portfolio_analysis', None)
+        if existing is not None and existing.winfo_exists():
+            if existing.account_id == aid:
+                existing.lift()
+                return
+            existing.destroy()
+        from .portfolio_analysis import PortfolioAnalysis
+        self._portfolio_analysis = PortfolioAnalysis(self, self.store, aid)
+
     def reload_data(self):
+        analysis = getattr(self, '_portfolio_analysis', None)
+        if analysis is not None and analysis.winfo_exists() and analysis.account_id != self.current_account_id():
+            analysis.destroy()
         self._quote_poller.invalidate()
         self._base_report = None
         self._quote_view_key = None
