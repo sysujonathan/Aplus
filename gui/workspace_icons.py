@@ -100,6 +100,8 @@ def icon(master, name, size, color='#B8BBC2', *, filled=False):
     factor = size * 4 / 24
     image = Image.new('RGBA', (size*4, size*4))
     draw = ImageDraw.Draw(image)
+    if name in ('fibTimeZone', 'fibTrendTime'):
+        name = 'fib'
     stroke = max(1, round(1.2*factor))
     if name == 'regressionTrend':
         name = 'channel'

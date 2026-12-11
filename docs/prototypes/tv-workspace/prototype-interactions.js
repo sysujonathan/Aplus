@@ -36,6 +36,7 @@ const toolNames = {
   short: '空头仓位', rectangle: '矩形', up: '向上箭头', down: '向下箭头',
   arrow: '箭头标记', path: '路径', xabcd: 'XABCD 形态', abcd: 'ABCD 形态', headShoulders:'头肩形态', channel: '平行通道', text: '文字', ruler: '测量',
   anchoredVwap: '锚定 VWAP', fixedVolumeProfile: '固定范围成交量分布图', anchoredVolumeProfile: '锚定成交量分布图',
+  fibTimeZone:'斐波那契时区', fibTrendTime:'斐波那契趋势时间',
   dateRange: '日期范围', datePriceRange: '日期和价格范围'
 };
 toolNames.regressionTrend='回归趋势通道';
@@ -347,6 +348,7 @@ function prependChartHistory(unit, rows, closeDates) {
   const dates = /^m\d+$/.test(unit) ? null :
     [...new Set([...(chartBoot.axisDates[unit] || []), ...rows.map(row => row.date)])].sort();
   repaintCurrentSeries({ prepend: true, axisDates: dates });
+  if (/^m\d+$/.test(unit) && typeof refreshSeriesTitle==='function') refreshSeriesTitle(unit);
 }
 
 async function loadOlderHistoryNearEdge(targetDate = null) {
@@ -563,7 +565,8 @@ function manualPatternAvailable(object) {
 function drawingVisibleInWorkspace(object) {
   if (object?.path_pattern && patternTool(object)) return drawingsVisible && object.visible!==false && objectVisibleAtTimeframe(object) && manualPatternAvailable(object);
   return Boolean(object && drawingsVisible && object.visible !== false && objectVisibleAtTimeframe(object) &&
-    (!replayActive || (object.createdAtDate || bars[object.createdAtIndex ?? bars.length - 1]?.date) <=
+    (object.fibTimeKind ? globalThis.window?.AplusFibTime?.available(object,window.AplusFibTime.scope()) :
+     !replayActive || (object.createdAtDate || bars[object.createdAtIndex ?? bars.length - 1]?.date) <=
       (replayCutoffDate || bars[replayIndex]?.date)));
 }
 
@@ -1308,6 +1311,8 @@ function renderWorkspace(mode = 'all') {
       color: activeDrawingTool === 'arrow' ? '#f23645' : '#2962ff', width: 2, dash: 'solid', alpha: 1, visible: true
     }, true);
   }
+  if(drawingsVisible)globalThis.window?.AplusFibTime?.preview(overlay,canvas._view);
+  globalThis.window?.AplusFibTime?.sync();
   if(rulerMeasurement)drawRulerMeasurement(overlay,canvas._view,rulerMeasurement.a,rulerMeasurement.b);
   overlay.restore();
   if (renderBase) window.aplusChartDataWindow?.refresh();
@@ -1807,6 +1812,14 @@ function drawUserObject(ctx, view, object, draft = false) {
   ctx.setLineDash(dashPattern(object.dash));
   ctx.globalAlpha = (draft ? .65 : 1) * (object.strokeAlpha ?? object.alpha ?? 1);
 
+  if (object.fibTimeKind) {
+    const tools=globalThis.window?.AplusFibTime;
+    if(tools?.available(object,tools.scope())){
+      tools.paint(ctx,view,object,selectedObjectNow,draft);
+      if(selectedObjectNow&&!draft)drawSelectionHandles(ctx,object,ax,ay,bx,by);
+    }
+    ctx.restore();return;
+  }
   if (object.type === 'anchoredVwap') {
     drawAnchoredVwap(ctx, view, object, selectedObjectNow && !draft);
     ctx.restore();
@@ -2066,6 +2079,8 @@ function selectObject(id, x, y, refreshTree = true) {
     showToast('策略证据为只读；不会被人工标绘覆盖');
     return;
   }
+  const timeObject=userObjects.find(item=>item.id===id&&item.fibTimeKind);
+  if(timeObject&&!globalThis.window?.AplusFibTime?.available(timeObject,window.AplusFibTime.scope()))id=null;
   const selectionChanged = selectedId !== id;
   if(selectionChanged)selectedToolbarMoved=false;
   selectedId = id;
@@ -2099,6 +2114,8 @@ function startTool(type, button) {
     showToast('价格驱动图按价格事件定位。画线请切回普通 K 线。');
     return false;
   }
+  const timeTools=globalThis.window?.AplusFibTime;
+  if(timeTools?.isTool(type)&&(!timeTools.scope().ok||replayPlaying)){showToast('请暂停并选有确认行情的图格。'+timeTools.hint);return false;}
   rulerMeasurement=null;
   for(const id of ['drawingTextHint','drawingTextTooltip']){const hint=document.querySelector(`#${id}`);if(hint)hint.hidden=true;}
   if(globalThis.AplusPitchfork?.isTool(type) && (!globalThis.AplusPitchfork.scope().ok || replayPlaying)){showToast(globalThis.AplusPitchfork.hint);return false;}
@@ -2137,6 +2154,11 @@ function startTool(type, button) {
   }
   document.querySelectorAll('.tool[data-tool]:not(.magnet):not([data-tool="lock"]), [data-favorite]').forEach(item => item.classList.remove('active'));
   if (button) button.classList.add('active');
+  if(timeTools?.isTool(type)){
+    canvas.classList.add('drawing');
+    showToast(toolNames[type]+'：'+(type==='fibTrendTime'?'点 A、B 定柱数，点 C 定投影起点':'点 A、B 确定投影柱数；支持反向'));
+    renderWorkspace('overlay');return;
+  }
   canvas.classList.toggle('drawing', Boolean(activeDrawingTool));
   const instruction = type === 'ruler' ? '按住拖动测量；右键或点击外部结束' : isManualPattern(type) ? '从左到右点击：'+window.AplusXabcd.labels(type).join('、') : type === 'path' ? '依次单击转折点，双击完成' : (type === 'zoom' || type === 'zoomOut') ? '在图上拖框选择区域' : onePointTools.has(type)||['long','short'].includes(type) ? '在图上单击放置' : '依次单击起点和终点';
   showToast(activeDrawingTool ? `${toolNames[type] || button?.title}：${instruction}` : `${button?.title || '十字光标'}已选择`);
@@ -2172,6 +2194,8 @@ function exitDrawingMode() {
 }
 
 function placeDrawing(point, snapPrice = true) {
+  const timeTools=globalThis.window?.AplusFibTime;
+  if(timeTools?.isTool(activeDrawingTool)){timeTools.pick(point,{x:point.x,y:point.y,snapPrice});return;}
   const snapped = snapPrice ? snapDrawingPoint(point) : {index:Math.round(point.index), value:point.value};
   if(isManualPattern(activeDrawingTool)){
     placeAnchorPattern(snapped,point);return;
@@ -2573,6 +2597,7 @@ function moveObjectFromOriginal(object, original, start, point, handle) {
     }
     return;
   }
+  if (original.fibTimeKind){globalThis.window?.AplusFibTime?.move(object,original,start,point,handle);return;}
   if (original.type === 'anchoredVwap') {
     const index = handle ? Math.round(point.index)
       : Math.round(original.a.index + point.index - start.index);
@@ -2694,6 +2719,7 @@ canvas.addEventListener('pointerdown', event => {
       const object = userObjects.find(item => item.id === region.id);
       if (object.locked) { gesture = null; return; }
       gesture = { mode: region.handle ? 'object-handle' : 'object-move', objectId: region.id, handle: region.handle, original: structuredClone(object), before: structuredClone(userObjects), start: point, startX: event.clientX, startY: event.clientY, moved: false };
+      if(object.fibTimeKind)gesture.fibPointerId=event.pointerId;
     } else {
       gesture = { mode: region ? 'select' : 'pan', objectId: region?.id || null, startX: event.clientX, startY: event.clientY,
         startOffset: viewOffset, startPriceCenterOffset: priceCenterOffset,
@@ -2706,7 +2732,18 @@ canvas.addEventListener('pointerdown', event => {
   }
 });
 
-canvas.addEventListener('pointermove', event => {
+// A floating palette can receive the final event on WebView2 despite the
+// drawing canvas requesting capture. Forward only an active time-tool drag,
+// only from this pane, and only for the matching pointer ID.
+function listenCanvasDrawing(name,handler,onCanvas=true){
+  if(onCanvas)canvas.addEventListener(name,handler);
+  document.addEventListener(name,event=>{
+    if(event.target===canvas||!gesture?.original?.fibTimeKind||gesture.fibPointerId!==event.pointerId)return;
+    event.preventDefault();event.stopPropagation();handler(event);
+  },true);
+}
+listenCanvasDrawing('pointercancel',cancelChartGesture,false);
+listenCanvasDrawing('pointermove', event => {
   if(!canvas._view)return;
   const point = eventPoint(event);
   updateCrosshair(point);
@@ -2746,7 +2783,7 @@ canvas.addEventListener('pointermove', event => {
   }
 });
 
-canvas.addEventListener('pointerup', event => {
+listenCanvasDrawing('pointerup', event => {
   if(event.button!==0)return;
   if (!gesture) return;
   if (gesture.original?.type==='pitchfork' && gesture.moved) {
@@ -2756,6 +2793,10 @@ canvas.addEventListener('pointerup', event => {
   const pannedToOlder = gesture.mode === 'pan' && gesture.moved &&
     event.clientX > gesture.startX;
   const point = eventPoint(event);
+  if(gesture.moved&&gesture.original?.fibTimeKind){
+    globalThis.window?.AplusFibTime?.finish(userObjects.find(o=>o.id===gesture.objectId),gesture.original,gesture.start,point,
+      gesture.mode==='object-handle'?gesture.handle:null);
+  }
   if(gesture.mode==='ruler'){
     rulerMeasurement.b=snapDrawingPoint(point);
     if(!gesture.moved||(rulerMeasurement.a.index===rulerMeasurement.b.index&&rulerMeasurement.a.value===rulerMeasurement.b.value))rulerMeasurement=null;
@@ -3530,6 +3571,7 @@ function openObjectSettings() {
   const fit=objectAtSelection();if(fit?.type==='regressionTrend'){globalThis.window?.AplusRegression?.settings(fit);return;}
   const object = objectAtSelection();
   if (!object) { showToast('先在图上单击一个人工标绘'); return; }
+  if(object.fibTimeKind){globalThis.window?.AplusFibTime?.settings(object);return;}
   objectSettingsSnapshot = structuredClone(object);
   userObjects.forEach(item=>chartCoordinates.capture(item,bars,activeTimeframeUnit));
   objectSettingsHistory = {objects:structuredClone(userObjects),dirty:false};
@@ -3585,6 +3627,7 @@ function updateObjectTree() {
     ${studyRows}
     ${userObjects.filter(item=>!patternTool(item) || manualPatternAvailable(item)).map(item => `<label data-object-id="${escaped(item.id)}" class="${item.id === selectedId ? 'selected' : ''}"><input type="checkbox" ${item.visible === false ? '' : 'checked'}><span class="tree-eye">${item.visible === false ? '○' : '◉'}</span><b>${escaped(item.name || toolNames[patternTool(item) ? item.path_pattern : item.fibExtension ? 'fibExtension' : item.type] || item.type)}</b><button data-object-lock title="${item.locked ? '解锁图形' : '锁定图形'}" aria-pressed="${Boolean(item.locked)}"><svg><use href="#i-lock"/></svg></button></label>`).join('')}
     ${chartAlerts.map(alert => `<div class="alert-tree-row" data-alert-id="${escaped(alert.id)}"><input type="checkbox" aria-label="启用提醒" ${alert.enabled === false ? '' : 'checked'}><button data-alert-edit title="编辑提醒">${escaped(alert.name)}</button><small>${({daily:'日',weekly:'周',monthly:'月'})[alert.timeframe] || escaped(alert.timeframe)} · ${(alert.events || []).length}次</small><button data-alert-delete title="删除提醒">×</button></div>`).join('')}`;
+  globalThis.window?.AplusFibTime?.prune(tree);
   tree.querySelectorAll('[data-alert-id]').forEach(row => {
     row.querySelector('[data-alert-edit]').onclick = () => window.openAlertEditor(row.dataset.alertId);
     row.querySelector('input').onchange = async event => {
@@ -3659,9 +3702,33 @@ function refreshSeriesTitle(unit = activeTimeframeUnit) {
   const quoteTime = (minute || chartBoot.externalMarket) && chartBoot.live?.quote?.quote_time ?
     ` · 报价 ${chartBoot.live.quote.quote_time}` : '';
   const title = document.querySelector('.instrument-title b');
+  const blind=minute && ((typeof replayActive!=='undefined' && replayActive) ||
+    (typeof linkedReplayCutoff!=='undefined' && Boolean(linkedReplayCutoff)));
+  if(blind){
+    // Never report the ultimate live range/quote (or its number of missing bars) in blind replay.
+    title.textContent=`${chartBoot.name} · ${periodLabel(unit)} · ${source} / ${adjustment} · 回放中，隐藏实时覆盖`;
+    title.title=title.textContent;return;
+  }
+  const coverage=minute && !chartBoot.externalMarket && /^腾讯/.test(source) &&
+    window.AplusMinuteCoverage?.summarize(rows,unit,chartBoot.minuteCalendar);
   title.textContent =
-    `${chartBoot.name} · ${periodLabel(unit)} · ${source} / ${adjustment} · ${label} ${asof || '未知'}${quoteTime}${lag}${blocked}`;
-  title.title = title.textContent;
+    `${chartBoot.name} · ${periodLabel(unit)} · ${source} / ${adjustment} · ${label} ${asof || '未知'}${quoteTime}${lag}${blocked}`
+    +(coverage?' · '+coverage.label:'');
+  title.title = title.textContent+(coverage?'\n'+coverage.detail:'');
+}
+
+// Replay entry/exit and linked-pending states can change without a timeframe switch.
+if (chartBoot.production && typeof MutationObserver!=='undefined') {
+  let previousBlind=false;
+  const observeTitle=new MutationObserver(()=>{
+    const blind=Boolean(replayActive||linkedReplayCutoff);
+    if (blind===previousBlind) return;
+    previousBlind=blind;
+    if (/^m\d+$/.test(activeTimeframeUnit)) refreshSeriesTitle();
+  });
+  const replayBadge=document.querySelector('#replayModeBadge');
+  if (replayBadge) observeTitle.observe(replayBadge,{attributes:true,attributeFilter:['class']});
+  observeTitle.observe(document.body,{attributes:true,attributeFilter:['class']});
 }
 
 function applyDailyReference(quote) {
@@ -3958,6 +4025,7 @@ function setPeriodPicker(open) {
     row.append(choice, star);
     periodPicker.append(row);
   }
+  window.AplusCustomMinuteView?.addChoice(periodPicker, () => setPeriodPicker(false));
   refreshPeriodChoices();
   const rect = periodPickerButton.getBoundingClientRect();
   periodPicker.style.left = `${Math.max(0, Math.min(rect.left, innerWidth - periodPicker.offsetWidth - 4))}px`;
@@ -4031,6 +4099,7 @@ document.querySelector('#cancelObjectSettings').addEventListener('click', () => 
 document.querySelector('#confirmObjectSettings').addEventListener('click', () => closeObjectSettings(false));
 function openDrawingTemplateMenu(anchor) {
   const object = objectAtSelection();
+  if(object?.fibTimeKind){globalThis.window?.AplusFibTime?.settings(object);return;}
   if (!object) return;
   const menu = document.querySelector('#templateMenu');
   menu.classList.toggle('show');
@@ -4224,11 +4293,12 @@ document.querySelector('#togglePanel').addEventListener('click', () => {
 function removeChartObjects(scope) {
   const beforeRegression=userObjects,protectedRegression=new Set(globalThis.window?.AplusRegression?.absent(userObjects)||[]);
   if(!['drawings','indicators','all'].includes(scope))return;
-  if(scope!=='indicators' && window.aplusWorkspaceConfirmDelete?.(userObjects.filter(object=>
+  const eligible=new Set(globalThis.window?.AplusFibTime?.reachable(userObjects)||userObjects);
+  if(scope!=='indicators' && window.aplusWorkspaceConfirmDelete?.([...eligible].filter(object=>
       indicatorSettings.remove_locked || !(object.locked||indicatorSettings.lock_drawings))) === false)return;
   rememberObjects();
-  if(scope!=='indicators')userObjects=userObjects.filter(object=>!indicatorSettings.remove_locked&&
-    (object.locked||indicatorSettings.lock_drawings));
+  if(scope!=='indicators')userObjects=userObjects.filter(object=>!eligible.has(object)||(!indicatorSettings.remove_locked&&
+    (object.locked||indicatorSettings.lock_drawings)));
   if(scope!=='drawings'){
     indicatorSettings.technical_studies=null;
     indicatorSettings.ema=false;indicatorSettings.volume=false;

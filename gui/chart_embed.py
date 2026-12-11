@@ -360,6 +360,19 @@ class ChartSessionBridge:
         if self._close_window:
             self._close_window()
 
+    def read_custom_minute_view(self, minutes, day=None, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            current = self.current
+        if current is None:
+            raise ValueError('尚未选择真实行情')
+        result = current.read_custom_minute_view(minutes, day)
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is not current:
+                raise ValueError('已切换标的，请重新读取')
+        return result
+
     def copy_snapshot(self, data_url):
         if not getattr(self, '_copy_snapshot', None):
             raise RuntimeError('快照剪贴板尚未就绪')
