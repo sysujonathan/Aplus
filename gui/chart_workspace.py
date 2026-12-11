@@ -26,7 +26,7 @@ from workbench.chart_workspace import (
     make_drawing, minute_frame, risk_readout, session_counts, validate_document,
 )
 from .chart_bridge import _edit_fields
-from .chart_renderer import render_chart
+from .chart_renderer import display_volumes, render_chart
 from .replay_navigation import candle_readout
 from .workspace_icons import control_icon
 from .theme import ACCENT, APP_BG, BORDER, CHART_BG, CONTROL_BG, MUTED, PANEL_BG, TEXT
@@ -104,10 +104,15 @@ def resample_daily(frame, timeframe):
         return frame.copy()
     rule = {'weekly': 'W-FRI', 'monthly': 'ME'}[timeframe]
     value = frame.copy()
+    value['volume'], value['volume_partial'] = display_volumes(value)
     value.index = pd.to_datetime(value.date)
-    out = value.resample(rule).agg(open=('open', 'first'), high=('high', 'max'),
-                                   low=('low', 'min'), close=('close', 'last'),
-                                   volume=('volume', 'sum')).dropna().reset_index()
+    grouped = value.resample(rule)
+    out = grouped.agg(open=('open', 'first'), high=('high', 'max'),
+                      low=('low', 'min'), close=('close', 'last'))
+    out['volume'] = grouped.volume.sum(min_count=1)
+    known = grouped.volume.count()
+    out['volume_partial'] = known.gt(0) & (known.lt(grouped.size()) | grouped.volume_partial.max())
+    out = out.dropna(subset=['open', 'high', 'low', 'close']).reset_index()
     out.date = out.date.dt.strftime('%Y-%m-%d')
     return out
 
@@ -353,6 +358,7 @@ class ChartWorkspaceDialog:
         self.canvas.bind('<Double-1>', self._double)
         self.canvas.bind('<MouseWheel>', self._wheel)
         self.canvas.bind('<Motion>', self._hover)
+        self.canvas.bind('<Leave>', self._clear_hover)
         self.canvas.bind('<Button-3>', self._pan_start)
         self.canvas.bind('<B3-Motion>', self._pan_motion)
 
@@ -374,6 +380,8 @@ class ChartWorkspaceDialog:
             tk.Button(panel_actions, text=label, command=command, bg=CONTROL_BG, fg=TEXT,
                       relief=tk.FLAT).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
         self.status = tk.StringVar(value='图形是分析草稿；不会写入交易计划或持仓')
+        self._hover_text = None
+        self._status_before_hover = None
         tk.Label(self.top, textvariable=self.status, bg=CONTROL_BG, fg=MUTED,
                  anchor=tk.W, padx=9).pack(fill=tk.X)
         self.refresh_tree()
@@ -438,7 +446,9 @@ class ChartWorkspaceDialog:
             self.top.after(40, self._poll_render); return
         if token != self._render_token:
             self.top.after(1, self._poll_render); return
+        self._clear_hover()
         if error:
+            self._info = {}
             self.canvas.delete('all'); self.canvas.create_text(30, 70, text='图表绘制失败：'+error,
                                                                fill=TEXT, anchor=tk.NW)
             return
@@ -803,9 +813,22 @@ class ChartWorkspaceDialog:
 
     def _hover(self, event):
         if self._drag or self.tool:
+            self._clear_hover()
             return
         text = candle_readout(self._info, event.x, event.y)
-        if text: self.status.set(text+' · 滚轮缩放 · Shift+滚轮缩放价格轴 · 右键拖动平移')
+        if not text:
+            self._clear_hover()
+            return
+        if self.status.get() != self._hover_text:
+            self._status_before_hover = self.status.get()
+        self._hover_text = text+' · 滚轮缩放 · Shift+滚轮缩放价格轴 · 右键拖动平移'
+        self.status.set(self._hover_text)
+
+    def _clear_hover(self, _event=None):
+        if self._hover_text is not None and self.status.get() == self._hover_text:
+            self.status.set(self._status_before_hover)
+        self._hover_text = None
+        self._status_before_hover = None
 
     def _pan_start(self, event):
         self._pan_origin = (event.x, self.view_offset)
