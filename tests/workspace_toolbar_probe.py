@@ -455,6 +455,7 @@ def child(session):
                           }
                         })()""")
                         assert result is True,result
+                        assert window.evaluate_js((ROOT/'tests/footprint_stack_workspace.js').read_text(encoding='utf-8')) is True
                     elif operation=='normalize-shared-comparison':
                         assert window.evaluate_js("""(() => {
                           const check=(value,message)=>{if(!value)throw Error(message);};
@@ -539,6 +540,15 @@ def child(session):
                           if (!value) return false;
                           value.value=VALUE;
                           value.dispatchEvent(new Event('change'));
+                          if(SETTING!=='lineBreak_lines'){
+                            const mode=()=>document.querySelector('#chartControlBody select');
+                            for(const key of ['initialATR','lastPercent','fixed']){
+                              const choice=mode();if(!choice)return false;
+                              choice.value=key;choice.dispatchEvent(new Event('change'));
+                              const title=surface.getAttribute('aria-label')||'';
+                              if(!title.includes({initialATR:'起始 ATR',lastPercent:'截至当前收盘 1%',fixed:'固定步长'}[key]))return false;
+                            }
+                          }
                           closeWorkspaceModal();
                           const full=surface.toDataURL('image/png');
                           enterReplay(24);
@@ -549,6 +559,15 @@ def child(session):
                           return indicatorSettings[SETTING]===VALUE && !panel.hidden;
                         })()""".replace('SETTING', json.dumps(setting)).replace('VALUE', json.dumps(value))
                         assert window.evaluate_js(expression)
+                    elif operation=='trade-tape':
+                        window.evaluate_js("window.aplusTestTapeResult = null; true")
+                        window.evaluate_js((ROOT/'tests'/'trade_tape_workflow.js').read_text(encoding='utf-8'))
+                        result=None
+                        for _ in range(80):
+                            result=window.evaluate_js("window.aplusTestTapeResult")
+                            if result:break
+                            time.sleep(.04)
+                        assert result and result.get('ok'),result
                     elif operation=='time-chart':
                         assert window.evaluate_js("document.querySelector('#priceMovementView').hidden")
                     elif operation!='inspect':raise AssertionError('unknown probe operation')
@@ -693,11 +712,12 @@ def run(folder):
                 for index,kind in enumerate(('ohlcBars','hlcBars','stepLine','heikinAshi',
                                              'hollowCandles','highLow','markedLine','hlcArea',
                                              'baseline','columns','volumeCandles','renko',
-                                             'lineBreak','kagi','pointFigure')):
+                                             'lineBreak','kagi','pointFigure','range','tradeTicks','tradeSeconds')):
                     menu.invoke(index)
                     wait(lambda:(host._last_workspace_state or {}).get('chartType')==kind,'chart type menu '+kind)
                     if kind=='baseline':ask(host,'change-baseline')
                     if kind in ('renko','lineBreak','kagi','pointFigure'):ask(host,'price-driven',kind=kind)
+                    if kind in ('range','tradeTicks','tradeSeconds'):ask(host,'trade-tape')
             grid.controls.chart_types['candles'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='candles','candles icon command')
             if count==1:ask(host,'time-chart')

@@ -800,6 +800,25 @@ class Store:
                          ('ui:' + namespace, dumps(document)))
         return document
 
+    def import_layout_exchange(self, value, expected_digest, pristine=None, *, include_geometry=False):
+        """All three personal preference writes commit together after the user's preview."""
+        from .layout_exchange import NAMES, plan, read_docs
+        with self.atomic_write():
+            self.execute('BEGIN IMMEDIATE')
+            result = plan(self, value, pristine, include_geometry=include_geometry)
+            if result['digest'] != expected_digest:
+                raise ValueError('本机布局、图形、指标、收藏或行情绑定在预览后已更改，请重新预览；没有写入')
+            docs = read_docs(self)
+            for i, namespace in enumerate(NAMES):
+                if result['payload'][i] != docs[i]['data']:
+                    docs[i] = {'revision': docs[i]['revision'] + 1, 'data': result['payload'][i]}
+                    self.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                                 ('ui:' + namespace, dumps(docs[i])))
+            if result.get('geometry') is not None:
+                from .layout_geometry import commit
+                commit(self, result['geometry'])
+            return docs[0]
+
     def shape_templates(self):
         from .shape_store import templates
         return templates(self)
