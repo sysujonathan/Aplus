@@ -401,6 +401,8 @@ def workspace_boot(store, context):
         "quoteCurrency": context.get("quote_currency"),
         "marketLabel": context.get("market_label"),
     }
+    from workbench.chart_replay_practice import provenance
+    boot["paperDataset"] = provenance(record, boot["symbol"], timeframe, boot["externalMarket"])
     _restore_strategy_visibility(store, boot)
     return boot
 
