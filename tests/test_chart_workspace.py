@@ -295,6 +295,10 @@ def test_custom_chart_style_can_hide_volume_and_reports_ema_coordinates():
                          'ema_color':'#f0a202','volume':False,'up':'#ffffff','down':'#2962ff'})
     info = image.info['replay_view']
     assert len(info['ema_values']) == min(120,len(frame))
+    assert info['volume_y'] is None and 'volume' not in info['candles'][0]
+    from gui.replay_navigation import candle_readout
+    text = candle_readout(info, info['candle_x'][-1], sum(info['price_y'])/2)
+    assert 'EMA 5' in text and '成交量' not in text
     assert info['price_bounds'][0] < min(frame.low) and info['price_bounds'][1] > max(frame.high)
 
 
@@ -326,6 +330,48 @@ def test_weekly_and_monthly_views_are_derived_only_from_real_daily_bars():
     weekly = resample_daily(frame,'weekly'); monthly = resample_daily(frame,'monthly')
     assert weekly.volume.sum() == frame.volume.sum() == monthly.volume.sum()
     assert weekly.iloc[0].open == frame.iloc[0].open
+
+
+@pytest.mark.parametrize(('period', 'dates'), [
+    ('weekly', ['2026-03-02','2026-03-03','2026-03-09','2026-03-16','2026-03-23']),
+    ('monthly', ['2026-01-05','2026-01-06','2026-02-02','2026-03-02','2026-04-01']),
+])
+def test_native_period_readout_keeps_missing_partial_and_real_zero(period, dates):
+    from gui.replay_navigation import candle_readout
+
+    frame = bars(dates)
+    frame['volume'] = [40., float('nan'), float('nan'), 0., 8.]
+    frame['volumePartial'] = [False, False, False, False, True]
+    grouped = resample_daily(frame, period)
+    info = render_chart(grouped, {}, '', {}, size=(900, 500)).info['replay_view']
+    for i, expected in enumerate(('40（部分）','—（缺失）','0（完整）','8（部分）')):
+        x = info['candle_x'][i]
+        price = candle_readout(info, x, sum(info['price_y'])/2)
+        volume = candle_readout(info, x, sum(info['volume_y'])/2)
+        assert price == volume and volume.endswith(f'成交量 {expected}')
+
+
+def test_native_hover_does_not_restore_an_obsolete_action_status():
+    from types import SimpleNamespace
+    from gui.chart_workspace import ChartWorkspaceDialog
+
+    chart = ChartWorkspaceDialog.__new__(ChartWorkspaceDialog)
+    class Status:
+        def get(self): return self.value
+        def set(self, value): self.value = value
+    chart.status = Status()
+    chart.status.set('绘图已保存')
+    chart._hover_text = chart._status_before_hover = chart._drag = chart.tool = None
+    chart._info = dict(price_x=(0,100), price_y=(0,70), volume_y=(70,90), candle_x=[50],
+                       candles=[dict(date='2026-11-03', open=1, low=1, high=1, close=1, volume=0)])
+    chart._hover(SimpleNamespace(x=50, y=80))
+    assert '成交量 0（完整）' in chart.status.get()
+    chart._hover(SimpleNamespace(x=50, y=99))
+    assert chart.status.get() == '绘图已保存'
+    chart._hover(SimpleNamespace(x=50, y=20))
+    chart.status.set('对象已锁定')
+    chart._clear_hover()
+    assert chart.status.get() == '对象已锁定'
 
 
 def test_production_web_workspace_uses_real_context_and_persists_objects(tmp_path):

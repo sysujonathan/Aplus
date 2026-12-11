@@ -6,7 +6,7 @@ import time
 
 from .background_status import LatestRefresh
 from .chart_renderer import render_chart
-from workbench.watch_history import chart_day, local_history, fetch_history
+from workbench.watch_history import chart_day, chart_source, local_history, fetch_history
 
 
 class _Cancellation:
@@ -89,16 +89,24 @@ class WatchChartController:
         store = panel.store
         timeframe = item.timeframe or panel._tf or 'daily'
         service = getattr(panel.winfo_toplevel(), 'service', None)
-        source = item.source
+        source = None
         code = item.code
         self.timeframe = timeframe
         from .chart_embed import EmbeddedChartHost
         interactive = getattr(panel, '_interactive', False) is True and EmbeddedChartHost.available()
         workspace = getattr(panel, '_workspace_descriptor', None)
         name = item.name
-        self.reader = LatestRefresh(lambda phase, check: load_chart(
-            store, service, code, source, timeframe, phase, check,
-            interactive=interactive, workspace=workspace, name=name))
+        def load(phase, check):
+            nonlocal source
+            # Watch rows are cached. Re-selecting a symbol must pick up a
+            # confirmed source change without a synchronous DB read on Tk.
+            if source is None:
+                check()
+                source = chart_source(store, code)
+            return load_chart(store, service, code, source, timeframe, phase, check,
+                              interactive=interactive, workspace=workspace, name=name)
+
+        self.reader = LatestRefresh(load)
         self.poll_id = None
         self.closed = False
         self.shown = False
@@ -124,6 +132,7 @@ class WatchChartController:
         panel = self.panel
         if error:
             if panel._image is None and not self.shown:
+                panel._title_var.set(f'{self.item.code} {self.item.name} · 手动关注 · K图暂未取得')
                 panel.chart_label.configure(image='', text=f'K图暂未取得：{error}\n可稍后点击“更新K线”。')
             else:
                 panel.readout.set(f'保留已有K图；本次更新未完成：{error}')
