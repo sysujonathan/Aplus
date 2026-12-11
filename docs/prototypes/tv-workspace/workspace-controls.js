@@ -519,6 +519,9 @@
         if (!window.pywebview?.api?.save_chart_data) return false;
         downloadChartData();return true;
       }
+      if (value==='snapshotPortable') {
+        return window.aplusOpenSnapshotPreview();
+      }
       if (value==='snapshotSave') {
         downloadChartSnapshot();return true;
       }
@@ -649,4 +652,70 @@
     if (!incoming.some(object=>object.id===selectedId)) selectedId=null;
     bridgeRevision=Number(revision); updateObjectTree(); renderWorkspace(); return true;
   };
+})();
+
+// Only confirmed market rows can cross this boundary. Raw chart boot,
+// canvases (which may contain account levels), and user objects never do.
+(() => {
+  function preview() {
+    const api = window.pywebview?.api;
+    if (!chartBoot.production || !api?.preview_chart_share) return false;
+    if (document.querySelector('#portableSnapshotDialog')) return true;
+    const token = chartBoot.sessionToken ?? null;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'portableSnapshotDialog';
+    dialog.setAttribute('aria-label','固定行情快照预览');
+    dialog.style.cssText = 'width:min(55rem,92vw);max-height:92vh;background:#18202a;color:#edf2f6;border:1px solid #586676;border-radius:8px;padding:16px';
+    dialog.innerHTML = '<h3>固定行情快照 · 只读</h3><p>预览当前图格的已确认基础行情。不会包含绘图、策略、账户或账本，不上传任何文件。</p>' +
+      '<p data-status role="status"></p><iframe sandbox="" title="实际导出内容" style="width:100%;height:46vh;border:0;background:white" hidden></iframe>' +
+      '<p><button type="button" data-open>打开 .apchart 文件…</button> ' +
+      '<button type="button" data-data disabled>保存快照包…</button> <button type="button" data-html disabled>保存只读网页…</button> ' +
+      '<button type="button" data-close>关闭</button></p>';
+    document.body.append(dialog);
+    const status = dialog.querySelector('[data-status]'), frame = dialog.querySelector('iframe');
+    const open = dialog.querySelector('[data-open]'), data = dialog.querySelector('[data-data]'), html = dialog.querySelector('[data-html]');
+    let digest = null, busy = false;
+    function buttons() {open.disabled=busy; data.disabled=html.disabled=busy || !digest;}
+    function setPreview(result) {
+      if (!result?.ok) return;
+      // The only allowed preview source is HTML built from validated, whitelisted
+      // quote fields by the native backend. The iframe has no script or origin grant.
+      digest = result.sha; frame.srcdoc = result.html; frame.hidden = false;
+      status.textContent = '下方是文件的实际内容。保存后的离线副本无法撤回。'; buttons();
+    }
+    async function action(work) {
+      if (busy) return; busy=true; buttons();
+      try {await work();} catch (err) {status.textContent = '未完成：' + String(err?.message || err);}
+      finally {busy=false; buttons();}
+    }
+    open.onclick=()=>action(async()=>{setPreview(await api.open_chart_share(token));});
+    for (const [btn,kind] of [[data,'apchart'],[html,'html']]) btn.onclick=()=>action(async()=>{
+      const r=await api.save_chart_share(digest,kind,token);
+      status.textContent = r?.ok ? '已保存指定的快照文件，未上传。' : '已取消保存，未写入文件。';
+    });
+    dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+    dialog.onclose=()=>dialog.remove();
+    dialog.showModal();
+    action(async()=>{
+      const blind = replayActive || Boolean(linkedReplayCutoff);
+      const cutoff = blind ? (linkedReplayCutoff || replayCutoffDate || bars[replayIndex]?.date) : null;
+      if (blind && (!cutoff || document.body.classList.contains('linked-replay-pending'))) {
+        status.textContent='此回放时点没有已确认行情。仍可打开已有快照。'; return;
+      }
+      const dates = visibleWindow().data.map(r=>r.date);
+      if (!dates.length) {status.textContent='未找到当前可见 K 线。仍可打开已有快照。'; return;}
+      setPreview(await api.preview_chart_share({unit:activeTimeframeUnit,dates,replay:cutoff},token));
+    });
+    return true;
+  }
+  window.aplusOpenSnapshotPreview=preview;
+  // The standalone WebView has no outer Tk camera menu.
+  if (chartBoot.production && !chartBoot.workspace) {
+    const camera=document.querySelector('#snapshot');
+    if (!camera) return;
+    const btn=document.createElement('button');
+    btn.type='button';btn.id='standalonePortableSnapshot';btn.className='icon-label';
+    btn.textContent='只读快照';btn.title='预览或打开只读行情快照';btn.onclick=preview;
+    camera.after(btn);
+  }
 })();

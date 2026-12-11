@@ -151,6 +151,7 @@ class WorkspaceControls:
             ('复制图片','snapshot','Ctrl+Shift+S'),
             ('复制本地图片链接','snapshotLink','Alt+S'),
             ('在浏览器新标签页打开','snapshotOpen',''),
+            ('预览或打开只读行情快照…','snapshotPortable',''),
         ]:
             snapshot.add_command(label=label,accelerator=shortcut,command=lambda a=action:self.command('action',a))
         snapshot.add_separator()
