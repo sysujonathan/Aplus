@@ -53,6 +53,7 @@ const fibVisibilityDefaults = {
   days: { enabled: true, min: 1, max: 366 }, weeks: { enabled: true, min: 1, max: 52 },
   months: { enabled: true, min: 1, max: 12 }, ranges: { enabled: true }
 };
+Object.assign(toolNames,globalThis.AplusPitchfork?.labels);
 const defaultObjects = chartBoot.production ? [] : [
   { id: 'trend-1', type: 'trend', a: { index: focusIndex(20), value: 3.43 }, b: { index: focusIndex(70), value: 5.34 }, color: '#f23645', width: 1, dash: 'solid', visible: true, createdAtIndex: focusIndex(70) },
   { id: 'fib-1', type: 'fib', a: { index: focusIndex(21), value: 3.14 }, b: { index: focusIndex(60), value: 4.98 }, color: '#4caf50', width: 1, dash: 'solid', visible: true, createdAtIndex: focusIndex(70) },
@@ -209,6 +210,7 @@ function savePrototypeState(flushOnly = false) {
     window.flushChartInlineEditor?.(true,false);
     window.aplusWorkspaceBeforeSave?.();
     userObjects.forEach(object => chartCoordinates.capture(object, bars, activeTimeframeUnit));
+    globalThis.AplusPitchfork?.beforeSave(userObjects,drawingTemplates);
     const toolbar = document.querySelector('#favoriteTools');
     const persistentView = replayActive && typeof preReplayView !== 'undefined' && preReplayView ? preReplayView :
       {count:viewCount,offset:viewOffset,priceZoom,priceCenterOffset,timeframe:activeTimeframeUnit,
@@ -257,6 +259,7 @@ function savePrototypeState(flushOnly = false) {
 }
 
 function rememberObjects() {
+  globalThis.AplusPitchfork?.rememberForRemoval(userObjects);
   if (objectSettingsSnapshot && objectSettingsHistory) { objectSettingsHistory.dirty=true; return; }
   userObjects.forEach(object => chartCoordinates.capture(object, bars, activeTimeframeUnit));
   undoStack.push(structuredClone(userObjects));
@@ -460,6 +463,7 @@ function saveFibTemplate(object) {
 }
 
 function objectVisibleAtTimeframe(object) {
+  if (object.type === 'pitchfork' && !globalThis.AplusPitchfork?.available(object)) return false;
   if (object.visibility?.[activeTimeframeUnit] === false) return false;
   if (object.type !== 'fib') return true;
   const visibility = ensureFibSettings(object).fibVisibility;
@@ -959,6 +963,7 @@ function renderWorkspace(mode = 'all') {
     });
   }
   document.querySelector('#selectedObject').classList.toggle('visible', visibleObjects.some(item => item.id === selectedId));
+  globalThis.AplusPitchfork?.sync();
   if(typeof syncDrawingQuickbar==='function')syncDrawingQuickbar(visibleObjects.find(item=>item.id===selectedId)||null);
   const rect = wrap.getBoundingClientRect();
   const ratio = window.devicePixelRatio || 1;
@@ -1782,6 +1787,8 @@ function drawUserObject(ctx, view, object, draft = false) {
   if (!object || !object.a) return;
   const { left, width, right, top, height, bottom, y, xGlobal, candleWidth } = view;
   const plotRight = width - right;
+  if (draft && globalThis.AplusPitchfork?.isTool(activeDrawingTool)) { globalThis.AplusPitchfork.preview(ctx,view); return; }
+  if (object.type === 'pitchfork') { globalThis.AplusPitchfork?.paint(ctx,view,object,draft); return; }
   const ax = xGlobal(object.a.index);
   const ay = y(object.a.value);
   const b = object.b || object.a;
@@ -2087,6 +2094,7 @@ function startTool(type, button) {
   }
   rulerMeasurement=null;
   for(const id of ['drawingTextHint','drawingTextTooltip']){const hint=document.querySelector(`#${id}`);if(hint)hint.hidden=true;}
+  if(globalThis.AplusPitchfork?.isTool(type) && (!globalThis.AplusPitchfork.scope().ok || replayPlaying)){showToast(globalThis.AplusPitchfork.hint);return false;}
   if(type?.startsWith('cursor-')&&['dot','arrow','highlight','eraser'].includes(type.slice(7))){
     exitDrawingMode();setChartCursor(type.slice(7));return true;
   }
@@ -2161,6 +2169,7 @@ function placeDrawing(point, snapPrice = true) {
     placeAnchorPattern(snapped,point);return;
   }
   const timeOnly = ['anchoredVwap','dateRange','fixedVolumeProfile','anchoredVolumeProfile'].includes(activeDrawingTool);
+  if(globalThis.AplusPitchfork?.isTool(activeDrawingTool)){globalThis.AplusPitchfork.pick(snapped,point);return;}
   if (timeOnly || activeDrawingTool === 'datePriceRange') {
     const anchor = snapped.index >= 0 && snapped.index <= replayIndex ? bars[snapped.index] : null;
     if (!anchor) {
@@ -2563,6 +2572,7 @@ function moveObjectFromOriginal(object, original, start, point, handle) {
     object.a = object.b = {index,value:row.close,date:row.date};
     return;
   }
+  if(original.type==='pitchfork'){globalThis.AplusPitchfork?.move(object,original,start,point,handle);return;}
   if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(original.type)) {
     const fixed = original.type === 'fixedVolumeProfile';
     const previous = fixed ? [original.a,original.b] : [original.a];
@@ -2729,6 +2739,10 @@ canvas.addEventListener('pointermove', event => {
 canvas.addEventListener('pointerup', event => {
   if(event.button!==0)return;
   if (!gesture) return;
+  if (gesture.original?.type==='pitchfork' && gesture.moved) {
+    const target=userObjects.find(item=>item.id===gesture.objectId),p=eventPoint(event);
+    if (target) globalThis.AplusPitchfork?.release(target,gesture,p,canvas._view);
+  }
   const pannedToOlder = gesture.mode === 'pan' && gesture.moved &&
     event.clientX > gesture.startX;
   const point = eventPoint(event);
@@ -3307,6 +3321,7 @@ function renderToolSpecificSettings(object) {
   if(object.type==='fib'){renderFibSettings(object);return;}
   if(['long','short'].includes(object.type)){renderPositionStyle(object);return;}
   if(object.type==='trend'||(object.type==='arrow'&&!object.arrow_marker_version)){renderTrendSettings(object);return;}
+  if(object.type==='pitchfork'){globalThis.AplusPitchfork?.style(object,document.querySelector('#toolSpecificSettings'));return;}
   if(object.type==='channel'){renderChannelSettings(object);return;}
   const host=document.querySelector('#toolSpecificSettings');
   if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) {
@@ -3379,6 +3394,7 @@ function renderToolSpecificSettings(object) {
 
 function renderCoordinateSettings(object) {
   const host = document.querySelector('#coordinateSettings');
+  if(object.type==='pitchfork'){globalThis.AplusPitchfork?.coordinates(object,host);return;}
   if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) {
     const keys = object.type === 'fixedVolumeProfile' ? ['a','b'] : ['a'];
     host.innerHTML = keys.map((key,i)=>{
@@ -3470,6 +3486,7 @@ function renderCoordinateSettings(object) {
 
 function renderVisibilitySettings(object) {
   const host = document.querySelector('#visibilitySettings');
+  if(object.type==='pitchfork'){host.textContent='仅在原行情来源、原复权口径、锚点间隔未改变的已确认日线上显示。';return;}
   if (object.type !== 'fib') {
     object.visibility = object.visibility || {daily:true,weekly:true,monthly:true};
     host.innerHTML = `<p class="visibility-note">在所选周期中显示</p><div class="visibility-grid">${[['daily','日'],['weekly','周'],['monthly','月']].map(([unit,label])=>`<label><input data-visible-unit="${unit}" type="checkbox" ${object.visibility[unit]===false?'':'checked'}>${label}</label>`).join('')}</div><p class="notice">分钟周期待真实数据源接入</p>`;
@@ -3529,6 +3546,7 @@ function closeObjectSettings(revert = false) {
 
 function deleteSelectedDrawing() {
   if (!selectedId) return;
+  if(userObjects.some(o=>o.id===selectedId&&o.type==='pitchfork'&&!globalThis.AplusPitchfork?.available(o)))return;
   if (window.aplusWorkspaceConfirmDelete?.(userObjects.filter(item=>item.id===selectedId)) === false) return;
   rememberObjects();
   userObjects = userObjects.filter(item => item.id !== selectedId);
@@ -3584,7 +3602,9 @@ function updateObjectTree() {
       setTechnicalStudy(label.dataset.technicalStudy,{enabled:event.target.checked}));
     label.addEventListener('dblclick',()=>openTechnicalStudySettings(label.dataset.technicalStudy));
   });
+  const hiddenForkIds = new Set(userObjects.filter(o=>o.type==='pitchfork'&&!globalThis.AplusPitchfork?.available(o)).map(o=>o.id));
   tree.querySelectorAll('[data-object-id]').forEach(label => {
+    if (hiddenForkIds.has(label.dataset.objectId)) { label.remove(); return; }
     label.querySelector('[data-object-lock]').addEventListener('click', event => {
       event.preventDefault(); event.stopPropagation();
       const object = userObjects.find(item => item.id === label.dataset.objectId); if (!object) return;
@@ -3958,16 +3978,16 @@ document.querySelector('#openAlert').addEventListener('click', () => openWorkspa
 document.querySelector('#openObject').addEventListener('click', openObjectSettings);
 function refreshRemoveMenu() {
   const options=document.querySelectorAll('#removeModal .remove-option');
-  const count=userObjects.length;
+  const count=userObjects.filter(o=>o.type!=='pitchfork'||globalThis.AplusPitchfork?.available(o)).length;
   const indicators=Number(Boolean(indicatorSettings.ema))+Number(Boolean(indicatorSettings.volume))+
     Number(Boolean(indicatorSettings.auto_vwap?.enabled))+(indicatorSettings.extra_emas?.length || 0)+
     (globalThis.AplusTechnicalStudies?.enabledCount(indicatorSettings) ?? 0);
   options[0].textContent=`移除${count}个绘图`;
   options[1].textContent=`移除${indicators}个指标`;
   options[2].textContent=`移除${count}个绘图和${indicators}个指标`;
-  options[0].disabled=userObjects.length===0;
+  options[0].disabled=count===0;
   options[1].disabled=!indicators;
-  options[2].disabled=userObjects.length===0&&!indicators;
+  options[2].disabled=count===0&&!indicators;
   document.querySelector('#removeLockedDrawings').checked=Boolean(indicatorSettings.remove_locked);
 }
 function positionRemoveMenu() {
@@ -4205,6 +4225,7 @@ function removeChartObjects(scope) {
   }
   selectedId=null;document.querySelector('#selectedObject').classList.remove('visible');
   document.querySelector('#removeModal').classList.remove('show');
+  if (scope!=='indicators' && globalThis.AplusPitchfork) userObjects=globalThis.AplusPitchfork.retainUnavailable(userObjects);
   savePrototypeState();updateObjectTree();renderWorkspace();
 }
 document.querySelectorAll('[data-remove-scope]').forEach(button=>button.addEventListener('click',()=>removeChartObjects(button.dataset.removeScope)));
