@@ -212,7 +212,8 @@ def test_edit_popup_chart_and_automatic_archive_double_click_are_read_only(tmp_p
     result=subprocess.run([sys.executable,'-c',
         'from pathlib import Path; from tests.test_closed_chart import check_native_closed_viewer; '
         f'check_native_closed_viewer(Path({str(tmp_path)!r}))'],
-        cwd=Path(__file__).resolve().parents[1],capture_output=True,text=True,timeout=45)
+        cwd=Path(__file__).resolve().parents[1],capture_output=True,encoding='utf-8',
+        env={**os.environ, 'PYTHONIOENCODING':'utf-8'},timeout=45)
     assert result.returncode==0,result.stdout+result.stderr
 
 
@@ -265,6 +266,23 @@ def check_native_closed_viewer(tmp_path, _embedded_available):
         assert chart._photo.width() == chart.chart.winfo_width()
         assert chart._photo.height() == chart.chart.winfo_height()
         assert chart.chart.bind("<MouseWheel>") and chart.chart.bind("<B1-Motion>")
+        # Tk redirects synthetic motion outside a modal grab according to the
+        # actual desktop pointer. Release just for injection; never warp the
+        # user's mouse. The modal grab itself was checked above.
+        chart.top.grab_release()
+        root.update()
+        info = chart.navigation.info
+        x = round(info['candle_x'][min(5, len(info['candles'])-1)])
+        chart.chart.event_generate('<Motion>', x=x, y=round(sum(info['price_y'])/2))
+        root.update()
+        price_readout = chart.readout.get()
+        chart.chart.event_generate('<Motion>', x=x, y=round(sum(info['volume_y'])/2))
+        root.update()
+        assert '成交量' in price_readout and chart.readout.get() == price_readout
+        chart.chart.event_generate('<Leave>')
+        root.update()
+        assert chart.readout.get() != price_readout
+        chart.top.grab_set()
         chart.events_tree.selection_set("0")
         chart._locate()
         chart.navigation.offset = 99

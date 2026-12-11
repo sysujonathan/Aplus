@@ -94,7 +94,8 @@ class WorkspaceControls:
                            ('heikinAshi','平均K线'),('hollowCandles','空心蜡烛'),('highLow','高低价图'),
                            ('markedLine','带标记折线'),('hlcArea','HLC 面积图'),('baseline','基准线图'),
                            ('columns','价格柱状图'),('volumeCandles','成交量蜡烛'),('renko','砖形图'),
-                           ('lineBreak','新价线'),('kagi','卡吉图'),('pointFigure','点数图')]:
+                           ('lineBreak','新价线'),('kagi','卡吉图'),('pointFigure','点数图'),
+                           ('range','Range 价格区间'),('tradeTicks','逐笔 K 线'),('tradeSeconds','秒 K 线')]:
             more_types.add_radiobutton(label=label,variable=self._extra_chart_type,
                 value=kind,command=lambda k=kind:self.command('chartType',k))
         more_types.add_radiobutton(label='成交量足迹',variable=self._extra_chart_type,value='footprint',
@@ -125,6 +126,11 @@ class WorkspaceControls:
                                       command=self.set_link_group)
         sync_menu.add_cascade(label='活动图格分组（标的／周期）', menu=link_menu)
         sync_menu.add_checkbutton(label='回放整套布局', variable=self.replay_all, command=self.set_replay_scope)
+        sync_menu.add_command(label='回放书签（保存／恢复）', command=lambda:self.command('replayLedger'))
+        from .replay_spread_lab import open_spread, show_clocks
+        sync_menu.add_command(label='各图格回放时点', command=lambda:show_clocks(self))
+        sync_menu.add_command(label='公式价差研究（本地日收盘）', command=lambda:open_spread(self))
+        sync_menu.add_command(label='移除活动图格的公式副图', command=lambda:self.command('spreadCloseStudy',None))
         sync_menu.add_separator()
         scope_menu = self._menu(sync_menu)
         for key, label in [('pane','本图'),('layout','当前布局'),('global','全部布局')]:
@@ -145,6 +151,7 @@ class WorkspaceControls:
             ('复制图片','snapshot','Ctrl+Shift+S'),
             ('复制本地图片链接','snapshotLink','Alt+S'),
             ('在浏览器新标签页打开','snapshotOpen',''),
+            ('预览或打开只读行情快照…','snapshotPortable',''),
         ]:
             snapshot.add_command(label=label,accelerator=shortcut,command=lambda a=action:self.command('action',a))
         snapshot.add_separator()
@@ -778,6 +785,7 @@ class WorkspaceControls:
         menu.add_command(label='重命名…', command=self.rename)
         menu.add_command(label='保存布局', command=self.save)
         menu.add_command(label='导出图表数据…', command=lambda: self.command('action', 'exportChartData'))
+        menu.add_command(label='导出策略与绘图…', command=lambda: self.command('action', 'exportAnnotations'))
         favorite = self.current['id'] in self.favorite_layouts
         menu.add_command(label='从常用布局移除' if favorite else '设为常用布局',
                          command=self._toggle_favorite_layout)

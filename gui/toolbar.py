@@ -1204,8 +1204,7 @@ class ToolBar(ttk.Frame):
         self._desktop_sync_running = True
         self._desktop_sync_notice = None
         self.btn_desktop_sync.state(['disabled'])
-        stage = '查找同步源'
-        self._header_data_var.set(stage)
+        self._header_data_var.set('正在同步行情和匹配结果…')
         started = time.monotonic()
         timed_out = False
         log = logging.getLogger('aplus.desktop_sync')
@@ -1222,10 +1221,8 @@ class ToolBar(ttk.Frame):
                 self._desktop_sync_notice = (result['asof'], result['message'])
             self.btn_desktop_sync.state(['!disabled'])
             if timed_out and result['status'] in ('missing', 'rejected'):
-                self._header_data_var.set(f'{stage} · 超时后的同步读写已结束，请检查同步结果或重试')
+                self._header_data_var.set('同步失败，已保留原有数据。请稍后重试。')
                 return
-            if result['status'] == 'rejected':
-                result = {**result, 'message': f"{stage} · {result['message']}"}
             try:
                 if result['status'] in ('applied', 'up-to-date'):
                     log.info('刷新桌面 · %.1f 秒', time.monotonic() - started)
@@ -1241,29 +1238,21 @@ class ToolBar(ttk.Frame):
             self._header_data_var.set(message)
 
         def poll():
-            nonlocal stage, timed_out
+            nonlocal timed_out
             try:
-                while True:
-                    result = replies.get_nowait()
-                    if isinstance(result, str):
-                        if not timed_out:
-                            stage = result
-                            self._header_data_var.set(result)
-                    else:
-                        finished(result)
-                        return
+                result = replies.get_nowait()
+                finished(result)
             except queue.Empty:
                 if not timed_out and time.monotonic() - started >= 300:
                     timed_out = True
                     cancelled.set()
-                    message = f'{stage} · 同步超时（300 秒），等待当前读写结束并完成回滚，请稍候'
+                    message = '同步超时，正在收尾，请稍候…'
                     log.warning('%s', message)
                     self._header_data_var.set(message)
                 self.after(50 if not timed_out else 500, poll)
 
         def progress(message):
             log.info('%s', message)
-            replies.put_nowait(message)
 
         def run():
             from workbench.sync_client import locate_sync_source, apply_sync_source, rejection_message, missing_sync_message
@@ -1286,9 +1275,9 @@ class ToolBar(ttk.Frame):
                 if cancelled.is_set():
                     return
                 if source is None:
-                    logging.getLogger(__name__).warning(
-                        'No desktop synchronization source: %s', os.environ.get('APLUS_SYNC_DIR'))
-                    result = {'status': 'missing', 'message': missing_sync_message(self.store)}
+                    log.warning('%s', missing_sync_message(self.store))
+                    result = {'status': 'missing', 'message': rejection_message(
+                        self.store, '未找到可用的同步数据，请确认 Google Drive 已连接后重试')}
                 else:
                     progress(f'读取本地版本 · {time.monotonic() - started:.1f} 秒')
                     result = apply_sync_source(self.store, source, progress=progress,
@@ -1299,7 +1288,7 @@ class ToolBar(ttk.Frame):
                     message = rejection_message(self.store)
                 except Exception:
                     logging.getLogger(__name__).exception('Synchronization failure date unavailable')
-                    message = '同步失败，仍为 原有 数据。请检查 Google Drive 连接及本地磁盘空间后重试；仍失败时请提供桌面日志'
+                    message = '同步失败，已保留原有数据。请稍后重试。'
                 result = {'status': 'rejected', 'message': message}
             finally:
                 # Keep the reservation until all writes and rollback have ended.
@@ -1317,7 +1306,7 @@ class ToolBar(ttk.Frame):
             self._desktop_sync_worker.start()
         except Exception:
             logging.getLogger(__name__).exception('Desktop synchronization could not start')
-            replies.put_nowait({'status': 'rejected', 'message': '同步失败，仍为 原有 数据。请检查 Google Drive 连接及本地磁盘空间后重试；仍失败时请提供桌面日志'})
+            replies.put_nowait({'status': 'rejected', 'message': '同步失败，已保留原有数据。请稍后重试。'})
 
     def _on_sync(self, chained=False):
         if self.store and market_source(self.store) not in UPDATE_SOURCES:
