@@ -228,3 +228,60 @@ window.AplusChartCoordinates = (() => {
   }
   return { configure, bounds, indexForDate, axisReader, dateAt, capture, project, projectObject, move };
 })();
+
+/* Report the actual loaded time grid, never fill a missing price/volume. */
+window.AplusMinuteCoverage = (() => {
+  const stampPattern=/^(\d{4}-\d{2}-\d{2})[ T](\d\d):(\d\d)(?::00)?$/;
+  const sizes={m1:1,m5:5,m15:15,m30:30,m60:60}, dayMs=86400000;
+  function read(value){
+    const m=stampPattern.exec(String(value));if(!m)return null;
+    const time=Date.parse(m[1]+'T00:00:00Z'), h=Number(m[2]), n=Number(m[3]);
+    if(!Number.isFinite(time)||new Date(time).toISOString().slice(0,10)!==m[1]||h>23||n>59)return null;
+    return {day:m[1],time,slot:60*h+n,key:m[1]+' '+m[2]+':'+m[3]};
+  }
+  const state=(day,cal)=>{
+    const mon=day.slice(0,7),flag=1<<(Number(day.slice(8,10))-1);
+    return !(cal.known?.[mon]&flag)?null:Boolean(cal.open?.[mon]&flag);
+  };
+  function summarize(rows,unit,cal){
+    if(!sizes[unit]||!Array.isArray(rows)||!rows.length||cal?.zone!=='Asia/Shanghai'||
+       !Array.isArray(cal.sessions)||!cal.sessions.length)return null;
+    const size=sizes[unit],seen=new Set();
+    let begin=null,end=null,valid=0,odd=0,auction=0,unknown=0,covered=0,expected=0;
+    // Bound scans even for older workspaces or unusually deep local history.
+    if(rows.length>100000)return {label:'已载 '+rows.length+' 柱 · 区间过大未核时段',detail:'不据此判断分钟覆盖完整'};
+    for(const row of rows){
+      const s=read(row.date);
+      if(!s||seen.has(s.key)){odd++;continue;}
+      seen.add(s.key);
+      if(!begin||s.key<begin.key)begin=s;
+      if(!end||s.key>end.key)end=s;
+      const dayState=state(s.day,cal);
+      if(dayState===null)continue;
+      if(!dayState){odd++;continue;}
+      if(size===1&&s.slot===cal.sessions[0][0]){auction++;continue;}
+      if(cal.sessions.some(([a,b])=>s.slot>a && s.slot<=b && (s.slot-a)%size===0))valid++;else odd++;
+    }
+    if(!begin||!end)return {label:'载入 '+rows.length+' 柱 · 时间待核',detail:'未取得有效的沪深分钟日期，不推断覆盖'};
+    if(end.time-begin.time>3653*dayMs)return {label:'载入 '+rows.length+' 柱 · 区间过大未核时段',detail:'不据此判断分钟覆盖完整'};
+    for(let t=begin.time;t<=end.time;t+=dayMs){
+      const day=new Date(t).toISOString().slice(0,10), st=state(day,cal);
+      if(st===null){unknown++;continue;}
+      covered++;if(!st)continue;
+      const left=day===begin.day?begin.slot:0,right=day===end.day?end.slot:1439;
+      for(const [a,b] of cal.sessions){
+        const last=Math.floor((Math.min(right,b)-a)/size);
+        const first=Math.max(1,Math.ceil((left-a)/size));
+        expected+=Math.max(0,last-first+1);
+      }
+    }
+    const missing=covered?Math.max(0,expected-valid):null;
+    const parts=['载入 '+rows.length+' 柱', missing===null?'无可核时段':'可核时段缺 '+missing+' 柱'];
+    if(unknown)parts.push(unknown+' 日无日历');if(odd)parts.push(odd+' 行时间待核');
+    return {label:parts.join(' · '),first:begin.key,last:end.key,missing,unknown,odd,auction,
+      detail:begin.key+' 至 '+end.key+'（上海 UTC+8）。只核首末实际标签之间的常规收盘格，午休/已知休市不计，'
+        +'缺柱不补价量，也不能据此断定停牌。'+(size===1?'另收到 '+auction+' 根 09:30 来源行；未返回不等于零成交。':'')
+        +'末柱是供应商时间标签，不等于正式收盘；悬停所见不是供应商全部历史。'};
+  }
+  return {summarize};
+})();
