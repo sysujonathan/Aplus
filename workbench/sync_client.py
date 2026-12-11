@@ -100,24 +100,13 @@ def _windows_shortcut_target(shortcut):
     """Read a Windows shell link without executing its target or arguments."""
     if sys.platform != 'win32' or not shortcut.is_file():
         return None
-    script = (
-        '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); '
-        '$shell = New-Object -ComObject WScript.Shell; '
-        '[Console]::Write($shell.CreateShortcut($env:APLUS_SYNC_SHORTCUT).TargetPath)'
-    )
-    env = {key: value for key, value in os.environ.items() if key.casefold() != 'psmodulepath'}
-    env['APLUS_SYNC_SHORTCUT'] = str(shortcut)
-    powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    from workbench.windows_shell_link import read_target
+
     try:
-        result = subprocess.run(
-            [str(powershell), '-NoProfile', '-NonInteractive', '-Command', script],
-            env=env, capture_output=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
-            encoding='utf-8', errors='replace', check=True,
-        )
-        target = Path(result.stdout.strip())
+        target = Path(os.path.expandvars(read_target(shortcut)))
         if target.is_absolute():
             return target
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError) as exc:
         logger.warning('Could not read desktop synchronization shortcut %s: %s', shortcut, exc)
     return None
 

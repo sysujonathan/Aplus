@@ -373,6 +373,12 @@ def workspace_boot(store, context):
         if external_series:
             live.update(adjustment=adjustment, stale=True)
     from workbench.holding_quotes import china_now
+    from workbench.minute_chart_calendar import calendar_evidence
+    from workbench.custom_minute_view import available as custom_view_available
+    from workbench.live_minutes import CUSTOM_MINUTE_WINDOWS
+    code = str(context['code'])
+    minute_calendar = (deepcopy(calendar_evidence()) if not external_series and code.startswith(('sh.', 'sz.'))
+                       and context_kind in ('candidate','watch','holding','closed') else None)
     bar_clock = (_bar_close_calendar(store.root, china_now().date())
                  if not external_series and context_kind in ('candidate', 'watch', 'holding') else None)
     try:
@@ -395,6 +401,9 @@ def workspace_boot(store, context):
         "minuteHistory": minute_history,
         "seriesCloseDates": close_dates,
         "barClock": bar_clock,
+        "minuteCalendar": minute_calendar,
+        "customMinuteView": (list(CUSTOM_MINUTE_WINDOWS) if
+                             custom_view_available(code, bool(external_series), context_kind) else []),
         "axisDates": {} if external_series else {unit: _coordinate_dates(data, unit) for unit, data in series.items()},
         "externalMarket": bool(external_series),
         "contextKind": context_kind, "contextTitle": title,
@@ -468,6 +477,15 @@ class ChartBridge:
 
     def set_chart_period_favorite(self, period, favorite):
         return save_period_favorite(self.store, period, favorite)
+
+    def read_custom_minute_view(self, minutes, day=None):
+        from workbench.custom_minute_view import available, read_custom_minutes
+        code = self.boot['symbol']
+        if not available(code, self.boot.get('externalMarket'), self.boot.get('contextKind')):
+            raise ValueError('当前图表没有沪深股票一分钟查看权限')
+        moment = self._clock()
+        moment = datetime.fromisoformat(moment) if isinstance(moment, str) else moment
+        return read_custom_minutes(self.store, code, minutes, day, moment)
 
     def read_alerts(self):
         """Observe monitor progress without advancing this editor's CAS baseline."""

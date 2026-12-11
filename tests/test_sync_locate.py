@@ -99,29 +99,29 @@ def test_discover_and_remember_shared_drive_shortcut(store, tmp_path, monkeypatc
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows shell link')
 def test_real_windows_shortcut_is_resolved_without_opening_it(store, tmp_path):
-    import subprocess
+    import ctypes as c
+    from workbench.windows_shell_link import _call, _checked, _shell_link
 
     target = source(tmp_path / '共享同步文件')
     shortcut = (tmp_path / RELATIVE).with_suffix('.lnk')
     shortcut.parent.mkdir(parents=True)
-    # CI starts pytest from pwsh. Its PSModulePath is not the module path
-    # for the Windows PowerShell process used to create this real shell link.
-    env = {key: value for key, value in os.environ.items() if key.casefold() != 'psmodulepath'}
-    env.update(APLUS_TEST_SHORTCUT=str(shortcut), APLUS_TEST_SHORTCUT_TARGET=str(target))
-    powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    created = subprocess.run(
-        [str(powershell), '-NoProfile', '-NonInteractive', '-Command',
-         '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); '
-         "$ErrorActionPreference = 'Stop'; "
-         '$s = New-Object -ComObject WScript.Shell; '
-         '$link = $s.CreateShortcut($env:APLUS_TEST_SHORTCUT); '
-         '$link.TargetPath = $env:APLUS_TEST_SHORTCUT_TARGET; $link.Save()'],
-        env=env, capture_output=True, encoding='utf-8', errors='replace',
-        timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    assert created.returncode == 0, f'Creating .lnk failed: {created.stderr or created.stdout}'
-    assert shortcut.is_file(), 'WScript.Shell did not write the .lnk fixture'
+    # Create a real Unicode Windows file rather than calling WSH's ANSI
+    # TargetPath setter, which can reject Chinese paths on en-US runners.
+    with _shell_link() as (shell, persist):
+        _checked(_call(shell, 20, (c.c_wchar_p,), str(target)))  # IShellLinkW.SetPath
+        _checked(_call(persist, 6, (c.c_wchar_p, c.c_int), str(shortcut), 1))  # IPersistFile.Save
+    assert shortcut.is_file()
     assert sync_client.locate_sync_source(store, [tmp_path]) == target
+    assert remembered(store) == [{'value': str(target.resolve())}]
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows shell link')
+def test_corrupt_windows_shortcut_is_ignored(store, tmp_path):
+    shortcut = (tmp_path / RELATIVE).with_suffix('.lnk')
+    shortcut.parent.mkdir(parents=True)
+    shortcut.write_bytes(b'not a shell link')
+    assert sync_client.locate_sync_source(store, [tmp_path]) is None
+    assert remembered(store) == []
 
 
 def test_non_windows(store, monkeypatch):
