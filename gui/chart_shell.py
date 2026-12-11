@@ -173,7 +173,7 @@ window.aplusSwitchContext=async()=>{if(switching)return;switching=true;try{
 }catch(e){switching=false;await window.pywebview.api.cancel_context_switch(String(e));}};
 window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', encoding='utf-8')
         return page, target
-    for name in ("prototype.css", "historical-bars-v2.js", "prototype.js",
+    for name in ("chart-xabcd.js", "prototype.css", "historical-bars-v2.js", "prototype.js",
                  "chart-session-profile.js", "session-profile-view.js",
                  "chart-coordinates.js", "chart-indicators.js", "chart-position.js", "chart-range.js", "chart-volume-profile.js",
                  "drawing-settings.js", "drawing-quickbar.js", "chart-price-movement.js", "price-movement-view.js",
