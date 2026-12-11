@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -82,6 +83,37 @@ def test_skip_empty_candidate(store, tmp_path):
     assert sync_client.locate_sync_source(store, [tmp_path]) == expected
 
 
+def test_discover_and_remember_shared_drive_shortcut(store, tmp_path, monkeypatch):
+    target = source(tmp_path / '共享目标')
+    folder = tmp_path / '我的云端硬盘' / RELATIVE
+    folder.parent.mkdir(parents=True)
+    shortcut = folder.with_suffix('.lnk')
+    shortcut.touch()
+    monkeypatch.setattr(sync_client, '_windows_shortcut_target',
+                        lambda path: target if path == shortcut else None)
+
+    assert sync_client.locate_sync_source(store, [tmp_path]) == target
+    assert sync_client.locate_sync_source(store, []) == target
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows shell link')
+def test_real_windows_shortcut_is_resolved_without_opening_it(store, tmp_path):
+    import subprocess
+
+    target = source(tmp_path / '共享同步文件')
+    shortcut = (tmp_path / RELATIVE).with_suffix('.lnk')
+    shortcut.parent.mkdir(parents=True)
+    subprocess.run(
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+         '$s = New-Object -ComObject WScript.Shell; '
+         '$link = $s.CreateShortcut($env:APLUS_TEST_SHORTCUT); '
+         '$link.TargetPath = $env:APLUS_TEST_SHORTCUT_TARGET; $link.Save()'],
+        env=dict(os.environ, APLUS_TEST_SHORTCUT=str(shortcut), APLUS_TEST_SHORTCUT_TARGET=str(target)),
+        check=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert sync_client.locate_sync_source(store, [tmp_path]) == target
+
+
 def test_non_windows(store, monkeypatch):
     monkeypatch.setattr(sync_client.sys, 'platform', 'linux')
     assert sync_client.locate_sync_source(store) is None
@@ -160,11 +192,14 @@ def drain(toolbar):
 
 
 def test_toolbar_explains_missing_source_without_showing_diagnostics(toolbar, monkeypatch, caplog):
+    from tkinter import filedialog
     from unittest.mock import Mock
     from gui.toolbar import ToolBar
 
     bar, _ = toolbar
     locator = Mock(return_value=None)
+    chooser = Mock(return_value='')
+    monkeypatch.setattr(filedialog, 'askdirectory', chooser)
     monkeypatch.setattr(sync_client, 'locate_sync_source', locator)
     ToolBar._on_desktop_sync(bar)
     drain(toolbar)
@@ -172,12 +207,38 @@ def test_toolbar_explains_missing_source_without_showing_diagnostics(toolbar, mo
     bar._header_data_var.set.assert_called_with(
         '同步失败，已保留原有数据。未找到可用的同步数据，请确认 Google Drive 已连接后重试')
     assert sync_client.missing_sync_message(bar.store) in caplog.text
+    chooser.assert_called_once()
+    assert remembered(bar.store) == []
     bar._on_job_finished.assert_not_called()
     locator.reset_mock()
     bar._job_id = 'busy'
     ToolBar._on_desktop_sync(bar)
     locator.assert_not_called()
     bar._header_data_var.set.assert_called_with('正在忙，稍后再试')
+
+
+@pytest.mark.parametrize('outcome', ['applied', 'rejected'])
+def test_toolbar_chooses_folder_and_remembers_only_success(toolbar, tmp_path, monkeypatch, outcome):
+    from tkinter import filedialog
+    from unittest.mock import Mock
+    from gui.toolbar import ToolBar
+
+    bar, _ = toolbar
+    chosen = source(tmp_path / '手动选择')
+    bar._on_desktop_sync = lambda **kwargs: ToolBar._on_desktop_sync(bar, **kwargs)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _: None)
+    chooser = Mock(return_value=str(chosen))
+    monkeypatch.setattr(filedialog, 'askdirectory', chooser)
+    apply = Mock(return_value={'status': outcome, 'message': '同步结果'})
+    monkeypatch.setattr(sync_client, 'apply_sync_source', apply)
+
+    bar._on_desktop_sync()
+    drain(toolbar)
+
+    chooser.assert_called_once()
+    apply.assert_called_once()
+    assert apply.call_args.args == (bar.store, chosen)
+    assert remembered(bar.store) == ([{'value': str(chosen.resolve())}] if outcome == 'applied' else [])
 
 
 @pytest.mark.parametrize('slow', ['database', 'drive'])

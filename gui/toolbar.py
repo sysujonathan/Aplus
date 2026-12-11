@@ -1197,7 +1197,7 @@ class ToolBar(ttk.Frame):
         self._auto_sources_saved = sources
         self.set_status('一键盘前来源：' + '、'.join(SOURCES[s] for s in sources))
 
-    def _on_desktop_sync(self):
+    def _on_desktop_sync(self, *, selected_folder=None):
         if self._job_id or self._desktop_sync_running:
             self._header_data_var.set('正在忙，稍后再试')
             return
@@ -1236,6 +1236,14 @@ class ToolBar(ttk.Frame):
             message = result['message']
             log.info('同步结束 %s · %.1f 秒 · %s', result['status'], time.monotonic() - started, message)
             self._header_data_var.set(message)
+            if result.get('choose_folder'):
+                from tkinter import filedialog
+
+                folder = filedialog.askdirectory(
+                    parent=self, mustexist=True, title='请选择「Aplus桌面同步源」文件夹',
+                )
+                if folder:
+                    self._on_desktop_sync(selected_folder=folder)
 
         def poll():
             nonlocal timed_out
@@ -1255,7 +1263,12 @@ class ToolBar(ttk.Frame):
             log.info('%s', message)
 
         def run():
-            from workbench.sync_client import locate_sync_source, apply_sync_source, rejection_message, missing_sync_message
+            import sqlite3
+
+            from workbench.sync_client import (
+                apply_sync_source, find_sync_source, locate_sync_source, missing_sync_message,
+                rejection_message, remember_sync_source,
+            )
             from workbench.release_identity import read_identity
 
             reserved = False
@@ -1271,17 +1284,24 @@ class ToolBar(ttk.Frame):
                 log.info('查找同步源 · %.1f 秒', time.monotonic() - started)
                 self.service.reserve_idle('正在同步桌面成果，请等待同步结束后再开始任务')
                 reserved = True
-                source = locate_sync_source(self.store)
+                source = find_sync_source(selected_folder) if selected_folder else locate_sync_source(self.store)
                 if cancelled.is_set():
                     return
                 if source is None:
                     log.warning('%s', missing_sync_message(self.store))
-                    result = {'status': 'missing', 'message': rejection_message(
-                        self.store, '未找到可用的同步数据，请确认 Google Drive 已连接后重试')}
+                    reason = ('所选文件夹没有可用的同步数据，请选择「Aplus桌面同步源」文件夹'
+                              if selected_folder else '未找到可用的同步数据，请确认 Google Drive 已连接后重试')
+                    result = {'status': 'missing', 'message': rejection_message(self.store, reason),
+                              'choose_folder': not selected_folder and 'APLUS_SYNC_DIR' not in os.environ}
                 else:
                     progress(f'读取本地版本 · {time.monotonic() - started:.1f} 秒')
                     result = apply_sync_source(self.store, source, progress=progress,
                                                cancelled=cancelled.is_set)
+                    if selected_folder and result['status'] in ('applied', 'up-to-date'):
+                        try:
+                            remember_sync_source(self.store, source)
+                        except (OSError, sqlite3.Error):
+                            log.exception('同步已完成，但无法记住所选文件夹')
             except Exception:
                 logging.getLogger(__name__).exception('Desktop synchronization failed')
                 try:

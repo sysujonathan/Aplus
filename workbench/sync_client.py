@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 from zipfile import BadZipFile
@@ -65,34 +66,65 @@ def _sync_candidates(roots):
                 yield Path(root) / layer / parent / '02-交易原件' / 'Aplus桌面同步源'
 
 
+def _windows_shortcut_target(shortcut):
+    """Read a Windows shell link without executing its target or arguments."""
+    if sys.platform != 'win32' or not shortcut.is_file():
+        return None
+    script = (
+        '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); '
+        '$shell = New-Object -ComObject WScript.Shell; '
+        '[Console]::Write($shell.CreateShortcut($env:APLUS_SYNC_SHORTCUT).TargetPath)'
+    )
+    env = {key: value for key, value in os.environ.items() if key.casefold() != 'psmodulepath'}
+    env['APLUS_SYNC_SHORTCUT'] = str(shortcut)
+    powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    try:
+        result = subprocess.run(
+            [str(powershell), '-NoProfile', '-NonInteractive', '-Command', script],
+            env=env, capture_output=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
+            encoding='utf-8', errors='replace', check=True,
+        )
+        target = Path(result.stdout.strip())
+        if target.is_absolute():
+            return target
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        logger.warning('Could not read desktop synchronization shortcut %s: %s', shortcut, exc)
+    return None
+
+
+def remember_sync_source(store, source):
+    source = source.resolve()
+    store.execute(
+        "INSERT INTO meta(key,value) VALUES('sync_dir',?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(source),))
+    return source
+
+
 def locate_sync_source(store, search_roots=None) -> Path | None:
     """Prefer an explicit override, then memory, then known Drive locations."""
     if 'APLUS_SYNC_DIR' in os.environ:
         return find_sync_source(os.environ['APLUS_SYNC_DIR'])
 
-    def remember(source):
-        source = source.resolve()
-        store.execute(
-            "INSERT INTO meta(key,value) VALUES('sync_dir',?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(source),))
-        return source
-
     saved = store.rows("SELECT value FROM meta WHERE key='sync_dir'")
     if saved:
         source = find_sync_source(saved[0]['value'])
         if source is not None:
-            return remember(source)
+            return remember_sync_source(store, source)
     roots = _sync_search_roots() if search_roots is None else search_roots
-    for candidate in _sync_candidates(roots):
-        # Discovery requires the manifest in this exact directory, not a child.
+    candidates = list(_sync_candidates(roots))
+    for candidate in candidates:
         try:
-            if not _has_sync_pointer(candidate):
-                continue
+            if _has_sync_pointer(candidate):
+                return remember_sync_source(store, candidate)
         except OSError:
             continue
-        source = find_sync_source(candidate)
-        if source == candidate:
-            return remember(source)
+    for candidate in candidates:
+        try:
+            target = _windows_shortcut_target(candidate.with_suffix('.lnk'))
+            if target is not None and _has_sync_pointer(target):
+                return remember_sync_source(store, target)
+        except OSError:
+            continue
     return None
 
 
