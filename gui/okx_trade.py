@@ -6,10 +6,13 @@ from tkinter import messagebox
 
 import ttkbootstrap as ttk
 
+from workbench.okx_public_demo import public_demo_check
 from workbench.okx_spot import Credentials, HOSTS, OKXClient, OKXError, OrderUnconfirmed
 
 
 class OKXTradeDialog(tk.Toplevel):
+    PUBLIC_KIND = 'SPOT'
+
     def __init__(self, parent, *, client_factory=OKXClient):
         super().__init__(parent)
         self.title('OKX · BTC/USDT 现货')
@@ -25,7 +28,12 @@ class OKXTradeDialog(tk.Toplevel):
         self.side = tk.StringVar(self)
         self.price, self.quantity, self.client_id = (tk.StringVar(self) for _ in range(3))
         self.status = tk.StringVar(self, '输入 OKX API 凭据连接账户。凭据仅用于本次会话。')
+        self.public_note = tk.StringVar(self)
+        self._public_source = None
         self._build()
+        self._reset_public()
+        self.environment.trace_add('write', self._reset_public)
+        self.region.trace_add('write', self._reset_public)
         self._paint()
         self.protocol('WM_DELETE_WINDOW', self._close)
         self.bind('<Escape>', lambda _event: self._close())
@@ -50,6 +58,10 @@ class OKXTradeDialog(tk.Toplevel):
             entry = ttk.Entry(account, show='•', width=32)
             entry.grid(row=row, column=1, sticky=tk.EW, padx=(12, 0))
             self._credentials.append(entry)
+        self.public_button = ttk.Button(account, text='模拟公开预检（免凭据）', command=self._check_public)
+        self.public_button.grid(row=5, column=0, sticky=tk.W, pady=(6, 0))
+        ttk.Label(account, textvariable=self.public_note, wraplength=480, justify='left').grid(
+            row=6, column=0, columnspan=2, sticky='w', pady=(5, 0))
         self.connect_button = ttk.Button(account, text='连接账户', command=self._connect)
         self.connect_button.grid(row=5, column=1, sticky=tk.E, pady=(6, 0))
 
@@ -93,12 +105,30 @@ class OKXTradeDialog(tk.Toplevel):
             selector.configure(state='readonly' if idle and not connected else 'disabled')
         for entry in self._credentials:
             entry.configure(state='normal' if idle and not connected else 'disabled')
+        self.public_button.configure(state='normal' if idle and not connected and not self._unconfirmed
+                                     and self.environment.get() == '模拟' else 'disabled')
         self.connect_button.configure(text='断开账户' if connected else '连接账户',
                                       state='normal' if idle and not self._unconfirmed else 'disabled')
         for widget in self._order_inputs:
             widget.configure(state='normal' if idle and connected and not self._unconfirmed else 'disabled')
         self.lookup_button.configure(state='normal' if idle and connected else 'disabled')
         self.receipt_entry.configure(state='normal' if idle and connected and not self._unconfirmed else 'readonly')
+
+    def _reset_public(self, *_unused):
+        self._public_source = None
+        text = ('只读取当前地区的公开规格与一次报价，不连接账户，不下单。'
+                if self.environment.get() == '模拟' else '公开预检仅限模拟；不会改用实盘或另一个地区。')
+        self.public_note.set(text)
+        self._paint()
+
+    def _check_public(self):
+        if (self.environment.get() != '模拟' or self._future is not None or self._client is not None
+                or self._rules is not None or self._unconfirmed):
+            return
+        region, kind = self.region.get(), self.PUBLIC_KIND
+        self._public_source = (region, self.environment.get())
+        self.public_note.set('正在读取所选地区的模拟公开规格与报价…')
+        self._start('public', lambda: public_demo_check(region, kind), '仅查询模拟公开数据，不连接账户。')
 
     def _connect(self):
         if self._future is not None or self._unconfirmed:
@@ -163,6 +193,17 @@ class OKXTradeDialog(tk.Toplevel):
             self.after(75, self._poll, operation)
             return
         future, self._future = self._future, None
+        if operation == 'public':
+            if self._public_source == (self.region.get(), self.environment.get()):
+                try:
+                    self.public_note.set(future.result())
+                except OKXError as error:
+                    self.public_note.set(f'模拟公开预检未通过：{error}。账户未连接。')
+                except Exception:
+                    self.public_note.set('模拟公开预检未通过；未确认公开规格或报价，账户未连接。')
+            self.status.set('公开预检结束；未核验账户权限、费率或模拟交易资格。')
+            self._paint()
+            return
         try:
             result = future.result()
         except OKXError as error:

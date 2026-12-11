@@ -520,6 +520,10 @@
     if (kind==='chartType') return setChartType(value);
     if (kind==='defaultScope') { if (!['pane','layout','global'].includes(value)) return false; workspace.defaultScope=value; return true; }
     if (kind==='action') {
+      if (value==='exportAnnotations') {
+        if (!window.pywebview?.api?.save_chart_annotations) return false;
+        window.aplusExportAnnotations();return true;
+      }
       if (value==='exportChartData') {
         if (!window.pywebview?.api?.save_chart_data) return false;
         downloadChartData();return true;

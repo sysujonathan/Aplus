@@ -19,8 +19,9 @@ def load_shape_chart(store, item, options, *, check=lambda: None):
     frame = frame[frame.date <= shape['end']].copy()
     if frame.empty:
         raise ValueError('匹配截止日之前没有行情')
+    pinned = shape.get('kind') == 'layout-pinned'
     context = dict(frame=frame, record=record, code=item.code, name=item.name,
-                   timeframe='daily', payload={}, metadata={}, strategy_type='', context_kind='shape',
+                   timeframe='daily', payload={}, metadata={}, strategy_type='', context_kind='pinned' if pinned else 'shape',
                    shape=dict(label=shape.get('label'), score=shape.get('score'),
                               start=shape.get('start'), end=shape['end']))
     check()
@@ -39,6 +40,8 @@ def load_shape_chart(store, item, options, *, check=lambda: None):
     check()
     title = (f"{item.code} {item.name} · {shape.get('label','形态模板')}"
              f" · 相似 {shape.get('score',100):.1f} · 截至 {shape['end']} · 研究")
+    if pinned:
+        title=f"{item.code} · 布局绑定行情快照 · 截至 {shape['end']}（固定，不自动续接）"
     return dict(context=context, image=image, title=title, boot=boot)
 
 
