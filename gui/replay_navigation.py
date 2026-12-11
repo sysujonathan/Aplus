@@ -1,5 +1,5 @@
 """Local chart viewport controls; they never change the event/data cutoff."""
-from math import exp
+from math import exp, isfinite
 from bisect import bisect_left
 
 
@@ -84,9 +84,9 @@ def candle_readout(info, x, y):
     positions, rows = info.get('candle_x', []), info.get('candles', [])
     if not positions or not rows:
         return ''
-    top, bottom = info['plot_y']
+    axes = (info['price_y'], info['volume_y']) if 'volume_y' in info else (info['plot_y'],)
     left, right = info['price_x']
-    if not (left <= x <= right and top <= y <= bottom):
+    if not (left <= x <= right and any(axis and axis[0] <= y <= axis[1] for axis in axes)):
         return ''
     i = bisect_left(positions, x)
     if i == len(positions) or i and x-positions[i-1] <= positions[i]-x:
@@ -95,6 +95,18 @@ def candle_readout(info, x, y):
     if abs(x-positions[i]) > spacing/2:
         return ''
     bar, decimals = rows[i], info.get('decimals', 2)
-    return str(bar['date'])[:10] + '   ' + '  '.join(
-        f'{label} {bar[key]:.{decimals}f}' for label, key in
-        [('开', 'open'), ('高', 'high'), ('低', 'low'), ('收', 'close')])
+    fields = [f'{label} {bar[key]:.{decimals}f}' for label, key in
+              [('开', 'open'), ('高', 'high'), ('低', 'low'), ('收', 'close')]]
+    if 'volume' in bar:
+        volume = bar['volume']
+        if volume is None or not isfinite(volume) or volume < 0:
+            fields.append('成交量 —（缺失）')
+        else:
+            # Do not round tiny non-zero volume down to a displayed zero.
+            amount = f'{int(volume):,}' if volume == int(volume) else f'{volume:,}'
+            status = '部分' if bar.get('volume_partial') else '完整'
+            fields.append(f'成交量 {amount}（{status}）')
+    ema = info.get('ema_values', [])
+    if i < len(ema) and ema[i] is not None and isfinite(ema[i]):
+        fields.append(f"{info.get('ema_label', 'EMA')} {ema[i]:.{decimals}f}")
+    return str(bar['date']).replace('T', ' ') + '   ' + '  '.join(fields)

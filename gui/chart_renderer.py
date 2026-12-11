@@ -27,6 +27,17 @@ from .theme import (
 )
 
 
+def display_volumes(frame):
+    """Volume and completeness for the chart only; never repair trading data."""
+    import pandas as pd
+    volume = pd.to_numeric(frame['volume'], errors='coerce').astype(float)
+    volume = volume.where(volume.ge(0) & volume.lt(float('inf')))
+    partial = frame.get('volume_partial', frame.get('volumePartial'))
+    if partial is None:
+        partial = pd.Series(False, index=frame.index)
+    return volume, partial.fillna(False).astype(bool)
+
+
 @serialized_render
 def render_chart(frame, payload, title, meta, *, strategy=None, strategy_type="",
                  replay_events=(), view_bars=120, size=None, price_scale=1.0, view_offset=0,
@@ -73,6 +84,7 @@ def render_chart(frame, payload, title, meta, *, strategy=None, strategy_type=""
     )
     adds = []
     legend_handles = []
+    ema = None
     if options.get('ema', True):
         if display_options is not None:
             from workbench.chart_indicators import configured_ema
@@ -180,6 +192,14 @@ def render_chart(frame, payload, title, meta, *, strategy=None, strategy_type=""
             line_colors.append(level['color'])
             styles.append(level['style'])
     kwargs = {}
+    if show_volume:
+        volumes, partial = display_volumes(visible)
+        # plot has a DatetimeIndex; assign positionally, not by source labels.
+        plot['volume'] = volumes.to_numpy()
+        if not volumes.gt(0).any():
+            # mplfinance normally infers its axis from finite heights. Keep a
+            # real, empty/zero volume pane without inventing a positive bar.
+            kwargs['volume_ylim'] = (0, 1)
     if adds:
         kwargs["addplot"] = adds
     if lines:
@@ -427,14 +447,21 @@ def render_chart(frame, payload, title, meta, *, strategy=None, strategy_type=""
         image = Image.open(buf).copy()
         box = ax.get_window_extent()
         volume_box = axes[2].get_window_extent() if show_volume else box
+        candles = visible[['date', 'open', 'high', 'low', 'close']].to_dict('records')
+        if show_volume:
+            for candle, volume, is_partial in zip(candles, volumes, partial):
+                candle.update(volume=float(volume), volume_partial=bool(is_partial))
         image.info['replay_view'] = dict(total=len(frame), bars=len(visible), offset=len(frame)-end,
             price_x=(box.x0*factor-crop_x, box.x1*factor-crop_x),
             price_y=(image.height-(box.y1*factor-crop_y), image.height-(box.y0*factor-crop_y)),
             plot_y=(image.height-(box.y1*factor-crop_y), image.height-(volume_box.y0*factor-crop_y)),
             candle_x=[float(ax.transData.transform((i, 0))[0])*factor-crop_x for i in range(len(plot))],
-            candles=visible[['date', 'open', 'high', 'low', 'close']].to_dict('records'),
+            candles=candles,
+            volume_y=(image.height-(volume_box.y1*factor-crop_y),
+                      image.height-(volume_box.y0*factor-crop_y)) if show_volume else None,
             decimals=decimals, price_bounds=(view_low, view_high),
-            ema_values=ema.fillna(float('nan')).tolist() if display_options is not None and options.get('ema', True) else [])
+            ema_label=f"EMA {options.get('ema_length', 20)}",
+            ema_values=ema.to_numpy(dtype=float, na_value=float('nan')).tolist() if ema is not None else [])
         return image
     finally:
         if fig is not None:
