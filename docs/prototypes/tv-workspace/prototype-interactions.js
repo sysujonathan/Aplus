@@ -3782,6 +3782,7 @@ window.aplusApplyHistory = incoming => {
     chartBoot.axisDates[unit] = incoming.axisDates?.[unit] || [];
   }
   chartCoordinates.configure(chartBoot.axisDates);
+  chartBoot.paperDataset = incoming.paperDataset || null;
   chartBoot.latest = incoming.series.daily.at(-1);
   delete chartBoot.baseDailySeries;
   delete chartBoot.dailyReference;
@@ -4333,6 +4334,7 @@ function enterReplay(index, date = null) {
 }
 
 function finishReplayEntry() {
+  window.aplusPaperReplayEntered?.(replayCutoffDate);
   viewCount = Math.min(DEFAULT_VISIBLE_BARS, replayIndex + 1);
   replayBar.classList.add('visible');
   document.querySelector('#replayWatermark').classList.add('visible');
