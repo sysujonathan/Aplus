@@ -191,7 +191,7 @@ def drawing_to_frontend(obj, dates, timeframe="daily"):
         value["a"] = _front_point(points[0], dates, timeframe)
         if len(points) > 1:
             value["b"] = _front_point(points[1], dates, timeframe)
-        if kind == "channel" or (kind == "fib" and len(points) == 3):
+        if kind in ("channel", "pitchfork") or (kind == "fib" and len(points) == 3):
             value["c"] = _front_point(points[2], dates, timeframe)
             if kind == "fib":
                 value["fibExtension"] = True
@@ -232,6 +232,10 @@ def drawing_from_frontend(value, rows):
         stop = float(value.get("stop"))
         edge_date = b[0]
         points = [a, [a[0], stop], [edge_date, b[1]], [edge_date, a[1]]]
+    elif kind == "pitchfork":
+        if not value.get("c"):
+            raise ValueError("分叉线需要三个锚点")
+        points = [a, b, _store_point(value["c"], rows)]
     elif kind == "channel":
         offset = max(.000001, abs(b[1] - a[1]) * .34)
         third = _store_point(value["c"], rows) if value.get("c") else [a[0], a[1] + offset]
@@ -290,6 +294,7 @@ def workspace_boot(store, context):
         "view": deepcopy(saved.get("view") or {}),
         "indicators": deepcopy(saved.get("indicators") or {}),
         "templates": deepcopy(saved.get("templates") or {}),
+        "replayMarks": deepcopy(saved.get("replayMarks") or []),
         "replayDate": saved.get("replayDate"),
         "timeframe": saved.get("timeframe") or context.get("display_timeframe") or context.get("timeframe") or "daily",
     }
@@ -297,6 +302,8 @@ def workspace_boot(store, context):
     context_kind = str(context.get("context_kind") or "candidate")
     title = {"candidate": "策略匹配", "watch": "自选标的",
              "holding": "当前持仓", "closed": "已清仓"}.get(context_kind, "图表分析")
+    if context_kind == 'pinned':
+        title = '布局绑定行情快照（固定）'
     if context_kind == 'shape':
         match = context.get('shape') or {}
         title = f"形态研究 · {match.get('label','')} · 相似 {match.get('score',100):.1f} · {match.get('start','')}—{match.get('end','')}"
@@ -354,7 +361,7 @@ def workspace_boot(store, context):
             close_dates[unit] = calendar_close_dates(data, unit)
     # Each candidate/watch/position selection starts in its base daily/weekly
     # view, even if an older saved view for that symbol was a minute chart.
-    base_start = timeframe if context.get('context_kind') in ('candidate', 'watch', 'holding', 'closed', 'shape') else ''
+    base_start = timeframe if context.get('context_kind') in ('candidate', 'watch', 'holding', 'closed', 'shape', 'pinned') else ''
     start_timeframe = str(context.get('display_timeframe') or base_start)
     if start_timeframe not in series:
         start_timeframe = ''
@@ -366,6 +373,12 @@ def workspace_boot(store, context):
         if external_series:
             live.update(adjustment=adjustment, stale=True)
     from workbench.holding_quotes import china_now
+    from workbench.minute_chart_calendar import calendar_evidence
+    from workbench.custom_minute_view import available as custom_view_available
+    from workbench.live_minutes import CUSTOM_MINUTE_WINDOWS
+    code = str(context['code'])
+    minute_calendar = (deepcopy(calendar_evidence()) if not external_series and code.startswith(('sh.', 'sz.'))
+                       and context_kind in ('candidate','watch','holding','closed') else None)
     bar_clock = (_bar_close_calendar(store.root, china_now().date())
                  if not external_series and context_kind in ('candidate', 'watch', 'holding') else None)
     try:
@@ -388,6 +401,9 @@ def workspace_boot(store, context):
         "minuteHistory": minute_history,
         "seriesCloseDates": close_dates,
         "barClock": bar_clock,
+        "minuteCalendar": minute_calendar,
+        "customMinuteView": (list(CUSTOM_MINUTE_WINDOWS) if
+                             custom_view_available(code, bool(external_series), context_kind) else []),
         "axisDates": {} if external_series else {unit: _coordinate_dates(data, unit) for unit, data in series.items()},
         "externalMarket": bool(external_series),
         "contextKind": context_kind, "contextTitle": title,
@@ -401,6 +417,8 @@ def workspace_boot(store, context):
         "quoteCurrency": context.get("quote_currency"),
         "marketLabel": context.get("market_label"),
     }
+    from workbench.chart_replay_practice import provenance
+    boot["paperDataset"] = provenance(record, boot["symbol"], timeframe, boot["externalMarket"])
     _restore_strategy_visibility(store, boot)
     return boot
 
@@ -423,6 +441,7 @@ def refresh_workspace_boot(store, boot):
         indicators=deepcopy(saved.get('indicators') or {}))
     value['state']['templates'] = deepcopy(saved.get('templates') or {})
     value['state']['replayDate'] = saved.get('replayDate')
+    value['state']['replayMarks'] = deepcopy(saved.get('replayMarks') or [])
     _restore_strategy_visibility(store, value)
     return value
 
@@ -458,6 +477,15 @@ class ChartBridge:
 
     def set_chart_period_favorite(self, period, favorite):
         return save_period_favorite(self.store, period, favorite)
+
+    def read_custom_minute_view(self, minutes, day=None):
+        from workbench.custom_minute_view import available, read_custom_minutes
+        code = self.boot['symbol']
+        if not available(code, self.boot.get('externalMarket'), self.boot.get('contextKind')):
+            raise ValueError('当前图表没有沪深股票一分钟查看权限')
+        moment = self._clock()
+        moment = datetime.fromisoformat(moment) if isinstance(moment, str) else moment
+        return read_custom_minutes(self.store, code, minutes, day, moment)
 
     def read_alerts(self):
         """Observe monitor progress without advancing this editor's CAS baseline."""
@@ -528,7 +556,26 @@ class ChartBridge:
                 # Each pane owns its viewport/settings; alerts remain the shared
                 # identity's real monitor state and are never copied by sync.
                 pane_key = self.boot['workspace']['layout'] + ':' + self.boot['workspace']['pane']
-                updated['settings'].setdefault('pane_states', {})[pane_key] = _native({key:value for key,value in state.items() if key != 'objects'})
+                pane = _native({key:value for key,value in state.items() if key != 'objects'})
+                current_pane = current['settings'].get('pane_states', {}).get(pane_key, {})
+                remote_marks = current_pane.get('replayMarks', [])
+                if 'replayMarks' not in pane:
+                    # Older clients / unrelated partial saves must not erase named positions.
+                    if remote_marks:
+                        pane['replayMarks'] = deepcopy(remote_marks)
+                else:
+                    incoming = pane['replayMarks']
+                    if not isinstance(incoming, list) or len(incoming) > 30 or any(
+                        not isinstance(m, dict) or set(m) != {'name','unit','clock'} or
+                        not all(isinstance(m[k], str) for k in ('name','unit','clock')) or
+                        not 1 <= len(m['name'].strip()) <= 40 or not 1 <= len(m['unit']) <= 12 or
+                        not 10 <= len(m['clock']) <= 35 for m in incoming
+                    ):
+                        raise ValueError('回放书签格式无效；原记录未改')
+                    base_marks = baseline.get('settings', {}).get('pane_states', {}).get(pane_key, {}).get('replayMarks', [])
+                    if remote_marks != base_marks and remote_marks != incoming:
+                        raise ValueError('回放书签已在另一窗口更改，请重开图格后继续')
+                updated['settings'].setdefault('pane_states', {})[pane_key] = pane
                 updated = validate_document(updated)
                 try:
                     revision = self._save_document(updated, current['revision'], strategy_visibility)
@@ -576,6 +623,39 @@ class ChartBridge:
                 return {"ok": True, "revision": self.revision,
                         "alerts": _native(document["alerts"])}
             raise ValueError("提醒状态持续更新，请稍后重试保存；本窗口修改仍保留")
+
+    def read_estimated_footprint(self, request, session_token=None):
+        from .estimated_footprint import project
+        from workbench.live_minutes import cached_tencent_period
+        with self._write_lock:
+            return project(self.boot, request, self._clock(),
+                           lambda unit: cached_tencent_period(self.store, self.boot['symbol'], unit))
+
+    def read_public_footprint(self, reload, unit, cutoff=None, ticks=1, ratio=300, stacks=0, session_token=None):
+        from time import monotonic
+        from workbench.public_trade_footprint import CODE, SOURCE, load_window, project
+        if not self.boot.get('externalMarket') or self.boot.get('symbol') != CODE or self.boot.get('source') != 'Binance':
+            raise ValueError('仅 Binance BTC/USDT 现货图支持此公共逐笔来源')
+        if type(reload) is not bool or (reload and cutoff is not None):
+            raise ValueError('盲回放不能读取新的实时逐笔；只能裁切已读窗口')
+        if reload:
+            with self._write_lock:
+                if getattr(self, '_public_busy', False) or monotonic() < getattr(self, '_public_next', 0):
+                    raise ValueError('正在读取或请求间隔不足；请在 15 秒后重试')
+                self._public_next = monotonic() + 15
+                self._public_busy = True
+            try:
+                window = load_window()
+                with self._write_lock:
+                    self._public_window = window
+            finally:
+                with self._write_lock:
+                    self._public_busy = False
+        with self._write_lock:
+            window = getattr(self, '_public_window', None)
+        if window is None:
+            return {'state': 'unread', 'source': SOURCE, 'symbol': CODE, 'count': 0, 'bars': [], 'levels': []}
+        return project(window, unit, cutoff, ticks, ratio, stacks)
 
     def read_older_minutes(self, unit, before, session_token=None):
         from workbench.live_minutes import cached_tencent_period

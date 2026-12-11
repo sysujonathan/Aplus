@@ -339,7 +339,7 @@ class Workspace:
 
     @network_operation
     @timed('catalogue.case_sync')
-    def sync_case(self, case_id, required_event=None):
+    def sync_case(self, case_id, required_event=None, *, public_only=False):
         """Refresh one case; legacy events still use the one metadata index.
 
         Other cases keep their last valid snapshots. This is not a full-library
@@ -390,7 +390,14 @@ class Workspace:
             self.set(self.space_key('collaboration'), merged)
             self.set(self.space_key('catalogue_stamp'), uuid.uuid4().hex)
             self.set(key, dict(current, writable=writable, owners=owners, shared=getattr(self.drive, 'folder_shared', None)))
+        if public_only:
+            return value  # A read-only reference must not load either account's private notes.
         return self.case(case_id) if access.get('granted') else dict(value, notes=[], trials=[])
+
+    @network_operation
+    def case_reference(self, mode, value, image_index=0):
+        from .pa_reference import resolve_reference
+        return resolve_reference(self, mode, value, image_index)
 
     def _cache_published(self, original):
         # put_once already read back every byte; only cache this verified commit.
@@ -939,7 +946,7 @@ def validate_manifest(value, info):
 def dispatch(store, operation, *args, drive=None):
     workspace = Workspace(store, drive or GoogleDrive(profile=store.root))
     if operation not in ('status', 'refresh', 'catalogue', 'search', 'case', 'image', 'publish', 'personal', 'record',
-                         'export_learning', 'restore_learning', 'collaborate'):
+                         'export_learning', 'restore_learning', 'collaborate', 'case_reference'):
         raise ValueError('未知共享操作')
     session = getattr(workspace.drive, 'session', None)
     with session.operation() if isinstance(session, GoogleSession) else nullcontext():

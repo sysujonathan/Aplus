@@ -159,7 +159,7 @@ def drain(toolbar):
     bar.btn_desktop_sync.state.assert_called_with(['!disabled'])
 
 
-def test_toolbar_uses_locator_and_preserves_missing_message(toolbar, monkeypatch):
+def test_toolbar_explains_missing_source_without_showing_diagnostics(toolbar, monkeypatch, caplog):
     from unittest.mock import Mock
     from gui.toolbar import ToolBar
 
@@ -169,7 +169,9 @@ def test_toolbar_uses_locator_and_preserves_missing_message(toolbar, monkeypatch
     ToolBar._on_desktop_sync(bar)
     drain(toolbar)
     locator.assert_called_once_with(bar.store)
-    bar._header_data_var.set.assert_called_with(sync_client.missing_sync_message(bar.store))
+    bar._header_data_var.set.assert_called_with(
+        '同步失败，已保留原有数据。未找到可用的同步数据，请确认 Google Drive 已连接后重试')
+    assert sync_client.missing_sync_message(bar.store) in caplog.text
     bar._on_job_finished.assert_not_called()
     locator.reset_mock()
     bar._job_id = 'busy'
@@ -287,9 +289,8 @@ def test_toolbar_sync_failures_restore_button(toolbar, monkeypatch, stage):
     ToolBar._on_desktop_sync(bar)
     drain(toolbar)
     message = bar._header_data_var.set.call_args.args[0]
-    assert '同步失败，仍为 原有 数据。' in message
-    assert message.startswith('读取本地版本' if stage == 'apply' else '查找同步源')
-    assert '重试' in message and '日志' in message
+    assert message.startswith('同步失败，已保留原有数据。')
+    assert '重试' in message
     bar._on_job_finished.assert_called_once_with('同步', 'failed', {'status': 'rejected', 'message': message})
 
 

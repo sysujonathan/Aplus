@@ -26,13 +26,14 @@ from workbench.chart_workspace import (
     make_drawing, minute_frame, risk_readout, session_counts, validate_document,
 )
 from .chart_bridge import _edit_fields
-from .chart_renderer import render_chart
+from .chart_renderer import display_volumes, render_chart
 from .replay_navigation import candle_readout
 from .workspace_icons import control_icon
 from .theme import ACCENT, APP_BG, BORDER, CHART_BG, CONTROL_BG, MUTED, PANEL_BG, TEXT
 
 
 DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围', 'anchoredVwap': '锚定 VWAP',
+                  'pitchfork': '干草叉',
                   'fixedVolumeProfile': '固定范围成交量分布图', 'anchoredVolumeProfile': '锚定成交量分布图',
                   'dateRange': '日期范围', 'datePriceRange': '日期和价格范围'}
 MINUTE_UNITS = {'1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'm60'}
@@ -104,10 +105,15 @@ def resample_daily(frame, timeframe):
         return frame.copy()
     rule = {'weekly': 'W-FRI', 'monthly': 'ME'}[timeframe]
     value = frame.copy()
+    value['volume'], value['volume_partial'] = display_volumes(value)
     value.index = pd.to_datetime(value.date)
-    out = value.resample(rule).agg(open=('open', 'first'), high=('high', 'max'),
-                                   low=('low', 'min'), close=('close', 'last'),
-                                   volume=('volume', 'sum')).dropna().reset_index()
+    grouped = value.resample(rule)
+    out = grouped.agg(open=('open', 'first'), high=('high', 'max'),
+                      low=('low', 'min'), close=('close', 'last'))
+    out['volume'] = grouped.volume.sum(min_count=1)
+    known = grouped.volume.count()
+    out['volume_partial'] = known.gt(0) & (known.lt(grouped.size()) | grouped.volume_partial.max())
+    out = out.dropna(subset=['open', 'high', 'low', 'close']).reset_index()
     out.date = out.date.dt.strftime('%Y-%m-%d')
     return out
 
@@ -353,6 +359,7 @@ class ChartWorkspaceDialog:
         self.canvas.bind('<Double-1>', self._double)
         self.canvas.bind('<MouseWheel>', self._wheel)
         self.canvas.bind('<Motion>', self._hover)
+        self.canvas.bind('<Leave>', self._clear_hover)
         self.canvas.bind('<Button-3>', self._pan_start)
         self.canvas.bind('<B3-Motion>', self._pan_motion)
 
@@ -374,6 +381,8 @@ class ChartWorkspaceDialog:
             tk.Button(panel_actions, text=label, command=command, bg=CONTROL_BG, fg=TEXT,
                       relief=tk.FLAT).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
         self.status = tk.StringVar(value='图形是分析草稿；不会写入交易计划或持仓')
+        self._hover_text = None
+        self._status_before_hover = None
         tk.Label(self.top, textvariable=self.status, bg=CONTROL_BG, fg=MUTED,
                  anchor=tk.W, padx=9).pack(fill=tk.X)
         self.refresh_tree()
@@ -438,7 +447,9 @@ class ChartWorkspaceDialog:
             self.top.after(40, self._poll_render); return
         if token != self._render_token:
             self.top.after(1, self._poll_render); return
+        self._clear_hover()
         if error:
+            self._info = {}
             self.canvas.delete('all'); self.canvas.create_text(30, 70, text='图表绘制失败：'+error,
                                                                fill=TEXT, anchor=tk.NW)
             return
@@ -584,6 +595,7 @@ class ChartWorkspaceDialog:
         tag = ('overlay', 'object', 'obj:'+obj['id'])
         color, width = obj.get('color', '#26b9c5'), int(obj.get('width', 2))
         kind = obj['kind']; x_right = self._info.get('price_x', (0, self.canvas.winfo_width()))[1]
+        if kind == 'pitchfork': return
         if kind == 'anchoredVwap':
             line = self._anchored_vwap_coordinates(obj)
             if len(line) > 1:
@@ -805,9 +817,22 @@ class ChartWorkspaceDialog:
 
     def _hover(self, event):
         if self._drag or self.tool:
+            self._clear_hover()
             return
         text = candle_readout(self._info, event.x, event.y)
-        if text: self.status.set(text+' · 滚轮缩放 · Shift+滚轮缩放价格轴 · 右键拖动平移')
+        if not text:
+            self._clear_hover()
+            return
+        if self.status.get() != self._hover_text:
+            self._status_before_hover = self.status.get()
+        self._hover_text = text+' · 滚轮缩放 · Shift+滚轮缩放价格轴 · 右键拖动平移'
+        self.status.set(self._hover_text)
+
+    def _clear_hover(self, _event=None):
+        if self._hover_text is not None and self.status.get() == self._hover_text:
+            self.status.set(self._status_before_hover)
+        self._hover_text = None
+        self._status_before_hover = None
 
     def _pan_start(self, event):
         self._pan_origin = (event.x, self.view_offset)
@@ -850,6 +875,11 @@ class ChartWorkspaceDialog:
             doc['settings']['ema'] = doc['settings']['bar_count'] = False
         if doc == self.history.value:
             return
+        if scope in ('drawings', 'all'):
+            retain = {o['id'] for o in doc['drawings']}
+            doc['drawings'] = [o for o in self.history.value['drawings']
+                               if o['id'] in retain or o['kind'] == 'pitchfork']
+            if doc == self.history.value: return
         label = {'drawings':'全部图形', 'indicators':'全部指标', 'all':'图形与指标'}[scope]
         if messagebox.askyesno('移除对象', f'移除{label}？可用 Ctrl+Z 恢复。', parent=self.top):
             self.history.commit(doc); self._save(); self.selected_id = None; self.schedule_render()
@@ -1191,6 +1221,11 @@ class ChartWorkspaceDialog:
         for alert in self.history.value['alerts']:
             state = '启用' if alert.get('enabled') else '停用'
             self.tree.insert('',tk.END,iid='a:'+alert['id'],text='闹钟 · '+alert['name'],values=(state,))
+        # This renderer has no source/session proof for WebView-only pitchforks.
+        for fork in self.history.value['drawings']:
+            iid = 'd:' + fork['id']
+            if fork['kind'] == 'pitchfork' and self.tree.exists(iid):
+                self.tree.delete(iid)
         for iid in selected:
             if self.tree.exists(iid): self.tree.selection_add(iid)
 
@@ -1275,6 +1310,7 @@ class ChartWorkspaceDialog:
             if any(p is None for p in pts): continue
             color=obj.get('color','#26b9c5'); width=int(obj.get('width',2)); kind=obj['kind']
             right=self._info.get('price_x',(0,image.width))[1]
+            if kind=='pitchfork': continue
             if kind=='anchoredVwap':
                 line = self._anchored_vwap_coordinates(obj)
                 if len(line) > 1:

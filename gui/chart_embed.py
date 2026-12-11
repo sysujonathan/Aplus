@@ -131,6 +131,21 @@ class ChartSessionBridge:
         boot['sessionToken'] = self.active_token
         return boot
 
+    def chart_paper(self, request, action, args, session_token):
+        from workbench.chart_replay_practice import ChartReplayDesk
+        from .background_status import ReadView
+        with self._lock:
+            if (type(session_token) is not int or session_token != self.active_token
+                    or (self.pending and self.pending.get('token') != self.active_token)
+                    or self.busy or self.close_requested or self.current is None):
+                raise ValueError('图格正在切换，旧回放请求未执行')
+            chart = self.current
+            with chart._write_lock:
+                if not hasattr(chart, '_paper_desk'):
+                    chart._paper_desk = ChartReplayDesk()
+                return chart._paper_desk.handle(ReadView(self.store.root, chart.boot.get('source')),
+                                               chart.boot, request, action, args)
+
     def read_chart_period_favorites(self):
         from workbench.workspace_layouts import load_period_favorites
         return load_period_favorites(self.store)
@@ -206,6 +221,32 @@ class ChartSessionBridge:
             if self.current is not current:
                 return {'rows': []}
         return result
+
+    def read_estimated_footprint(self, request, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            current = self.current
+            if current is None:
+                raise ValueError('没有当前足迹图格')
+        result = current.read_estimated_footprint(request)
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is not current:
+                raise ValueError('图格已切换，不接收旧估算')
+            return result
+
+    def read_public_footprint(self, reload, unit, cutoff=None, ticks=1, ratio=300, stacks=0, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            current = self.current
+            if current is None:
+                raise ValueError('没有当前图格')
+        result = current.read_public_footprint(reload, unit, cutoff, ticks, ratio, stacks)
+        with self._lock:
+            self._check_token(session_token)
+            if current is not self.current:
+                raise ValueError('图格已切换，不接收旧逐笔响应')
+            return result
 
     def create_price_alert(self, value, condition='cross_up', name='', target='price',
                            timeframe=None, ema_length=20, frequency='bar_close', expires=None,
@@ -304,6 +345,19 @@ class ChartSessionBridge:
     def finish_close(self):
         if self._close_window:
             self._close_window()
+
+    def read_custom_minute_view(self, minutes, day=None, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            current = self.current
+        if current is None:
+            raise ValueError('尚未选择真实行情')
+        result = current.read_custom_minute_view(minutes, day)
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is not current:
+                raise ValueError('已切换标的，请重新读取')
+        return result
 
     def copy_snapshot(self, data_url):
         if not getattr(self, '_copy_snapshot', None):
@@ -493,8 +547,10 @@ class EmbeddedChartHost:
         if boot['identity'] != self._history_identity:
             return False
         # Market data only: saved drawings/settings/baselines never travel here.
+        paper_dataset = boot.get('paperDataset')
         boot = {key: boot[key] for key in ('identity', 'symbol', 'source', 'adjustment',
                 'contextKind', 'strategyType', 'timeframe', 'series', 'seriesCloseDates', 'axisDates')}
+        boot['paperDataset'] = paper_dataset
         request = dict(id=uuid.uuid4().hex, token=self.token, boot=boot)
         atomic_json(self.history, request)
         self._history_request_id = request['id']
@@ -752,7 +808,7 @@ def run_embedded_transport(window, bridge, session, parent_hwnd, native=None):
                         # revision, save baseline, pending objects, or session token.
                         with current._write_lock:
                             rows = boot['series']['daily']
-                            current.boot.update(bars=rows, latest=rows[-1])
+                            current.boot.update(bars=rows, latest=rows[-1], paperDataset=boot.get('paperDataset'))
                             for key in ('series', 'seriesCloseDates', 'axisDates'):
                                 current.boot.setdefault(key, {}).update(boot[key])
                             current.rows = rows
