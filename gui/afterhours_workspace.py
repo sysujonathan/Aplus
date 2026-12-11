@@ -148,6 +148,9 @@ def build_workspace(page):
         label(left, caption).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Entry(left, textvariable=var, width=10, font=(UI_FONT, 10)).pack(side=tk.LEFT, padx=(0, 10))
     button(left, '研究条件', p._settings_dialog).pack(side=tk.LEFT)
+    from .market_explorer import show_market
+    p.market_research_button = button(left, '市场研究', lambda: show_market(p))
+    p.market_research_button.pack(side=tk.LEFT, padx=(4, 0))
     actions = ttk.Frame(bar)
     actions.pack(side=tk.RIGHT)
     button(actions, '成交口径', p._receipt_dialog).pack(side=tk.LEFT, padx=6)

@@ -332,7 +332,7 @@
       <footer><button class="secondary close-modal">取消</button><button class="primary" id="saveAutoVwap">确认</button></footer>
     </section>
 
-    <section class="modal" id="chartLayoutModal"><header><b>图表布局</b><button class="close-modal">×</button></header><div class="modal-body layout-choices"><button data-chart-layout="1">单图</button><button data-chart-layout="4">4 图</button><button data-chart-layout="6">6 图</button><button data-chart-layout="9">9 图</button><p id="layoutAvailability"></p><button id="exportChartDataButton" type="button" hidden>导出图表数据…</button></div></section>
+    <section class="modal" id="chartLayoutModal"><header><b>图表布局</b><button class="close-modal">×</button></header><div class="modal-body layout-choices"><button data-chart-layout="1">单图</button><button data-chart-layout="4">4 图</button><button data-chart-layout="6">6 图</button><button data-chart-layout="9">9 图</button><p id="layoutAvailability"></p><button id="exportChartDataButton" type="button" hidden>导出图表数据…</button><button id="exportChartAnnotationsButton" type="button" hidden>导出策略与绘图…</button></div></section>
 
     <section class="modal object-modal" id="objectModal">
       <header><b id="objectModalTitle">斐波那契回撤</b><input id="objectNameInput" aria-label="图形名称" maxlength="60" hidden><button class="rename-glyph" id="renameObject" title="重命名" aria-label="重命名图形">✎</button><button id="closeObjectSettings"><svg><use href="#i-close"/></svg></button></header>
@@ -449,6 +449,7 @@
   <script src="prototype-interactions.js?v=20261021-1"></script>
   <script src="production-controls.js?v=20261019-1"></script>
   <script src="chart-replay-practice.js"></script>
+  <script src="chart-annotation-export.js"></script>
   <script src="chart-palette.js?v=20261019-1"></script>
 </body>
 </html>
