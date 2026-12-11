@@ -160,6 +160,57 @@ class WatchViews:
             favorites.append(identity)
         self._save_preferences(data)
 
+    def transfer(self, source_id, codes, action, target_id=None):
+        """Change named-list membership in one preference revision, never the watch pool."""
+        if action not in ('copy', 'move', 'remove') or not self.store:
+            raise ValueError('自选表批量操作无效')
+        if action != 'copy' and source_id == 'all':
+            raise ValueError('不能从全部关注批量移除；请先选择命名自选表')
+        members = self.store.watchlist_alert_members(source_id)
+        selected = list(dict.fromkeys(watch_code(code) for code in codes))
+        if not selected or members is None or not set(selected).issubset(members):
+            raise ValueError('未选择标的或当前成员已改变，请刷新列表后重试')
+        data = deepcopy(self.data)
+        by_id = {item['id']: item for item in data['lists']}
+        if action != 'remove':
+            if target_id == source_id or target_id not in by_id:
+                raise ValueError('请指定另一个仍存在的命名自选表')
+            target = by_id[target_id]['codes']
+            existing = set(target)
+            added = [code for code in selected if code not in existing]
+            if added:
+                current = data['order'].get(target_id, [])
+                data['order'][target_id] = list(dict.fromkeys((*current, *target, *added)))
+                target.extend(added)
+        if action != 'copy':
+            source = by_id.get(source_id)
+            if source is None:
+                raise ValueError('原自选表已经失效')
+            removed = set(selected)
+            source['codes'] = [code for code in source['codes'] if code not in removed]
+            data['order'][source_id] = [code for code in data['order'].get(source_id, [])
+                                        if code not in removed]
+            data['sections'][source_id] = {code: group for code, group in
+                                           data['sections'].get(source_id, {}).items() if code not in removed}
+        if data != self.data:
+            self._save_preferences(data)
+
+    def reorder_favorite(self, identity, delta):
+        data = deepcopy(self.data)
+        favorites = data['favorite_lists']
+        if identity not in favorites or delta not in (-1, 1):
+            raise ValueError('当前自选表不是星标或移动方向无效')
+        index = favorites.index(identity)
+        other = index + delta
+        if 0 <= other < len(favorites):
+            favorites[index], favorites[other] = favorites[other], favorites[index]
+            self._save_preferences(data)
+
+    def menu_entries(self):
+        stars = self.data['favorite_lists']
+        ranks = {identity: i for i, identity in enumerate(stars)}
+        return sorted(self.data['lists'], key=lambda item: ranks.get(item['id'], len(stars)))
+
     @staticmethod
     def _name(name):
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 40 or any(ord(c) < 32 for c in name):
