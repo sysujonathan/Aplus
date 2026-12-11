@@ -192,6 +192,7 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
         1,
     )
     (target / "prototype.js").write_text(chart_script, encoding="utf-8")
+    shutil.copyfile(ASSETS / 'chart-profile-periods.js', target / 'chart-profile-periods.js')
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
     encoded = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
     for name in ("chart-regression-channel.js", "regression-channel.css"):
