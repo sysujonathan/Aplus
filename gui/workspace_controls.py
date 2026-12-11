@@ -9,6 +9,7 @@ from workbench.workspace_layouts import (DEFAULT_PERIOD_FAVORITES, LINK_GROUPS, 
                                          load_period_favorites, new_layout, panes_linked,
                                          save_period_favorite, validate_layout)
 from .chart_items import ChartItem
+from workbench.layout_exchange import CHART_TYPES
 from .theme import APP_BG, CONTROL_BG, TEXT, MUTED
 from .workspace_icons import control_icon, icon
 
@@ -94,7 +95,8 @@ class WorkspaceControls:
                            ('heikinAshi','平均K线'),('hollowCandles','空心蜡烛'),('highLow','高低价图'),
                            ('markedLine','带标记折线'),('hlcArea','HLC 面积图'),('baseline','基准线图'),
                            ('columns','价格柱状图'),('volumeCandles','成交量蜡烛'),('renko','砖形图'),
-                           ('lineBreak','新价线'),('kagi','卡吉图'),('pointFigure','点数图')]:
+                           ('lineBreak','新价线'),('kagi','卡吉图'),('pointFigure','点数图'),
+                           ('range','Range 价格区间'),('tradeTicks','逐笔 K 线'),('tradeSeconds','秒 K 线')]:
             more_types.add_radiobutton(label=label,variable=self._extra_chart_type,
                 value=kind,command=lambda k=kind:self.command('chartType',k))
         more_types.add_radiobutton(label='成交量足迹',variable=self._extra_chart_type,value='footprint',
@@ -125,6 +127,11 @@ class WorkspaceControls:
                                       command=self.set_link_group)
         sync_menu.add_cascade(label='活动图格分组（标的／周期）', menu=link_menu)
         sync_menu.add_checkbutton(label='回放整套布局', variable=self.replay_all, command=self.set_replay_scope)
+        sync_menu.add_command(label='回放书签（保存／恢复）', command=lambda:self.command('replayLedger'))
+        from .replay_spread_lab import open_spread, show_clocks
+        sync_menu.add_command(label='各图格回放时点', command=lambda:show_clocks(self))
+        sync_menu.add_command(label='公式价差研究（本地日收盘）', command=lambda:open_spread(self))
+        sync_menu.add_command(label='移除活动图格的公式副图', command=lambda:self.command('spreadCloseStudy',None))
         sync_menu.add_separator()
         scope_menu = self._menu(sync_menu)
         for key, label in [('pane','本图'),('layout','当前布局'),('global','全部布局')]:
@@ -145,6 +152,7 @@ class WorkspaceControls:
             ('复制图片','snapshot','Ctrl+Shift+S'),
             ('复制本地图片链接','snapshotLink','Alt+S'),
             ('在浏览器新标签页打开','snapshotOpen',''),
+            ('预览或打开只读行情快照…','snapshotPortable',''),
         ]:
             snapshot.add_command(label=label,accelerator=shortcut,command=lambda a=action:self.command('action',a))
         snapshot.add_separator()
@@ -580,6 +588,8 @@ class WorkspaceControls:
                 slot._workspace_restore = None
             elif (not sent and not state.get('dirty')
                   and not state.get('replay') and restore.get('timeframe') in state.get('available', [])):
+                if restore.get('chartType') in CHART_TYPES and state.get('chartType') != restore['chartType']:
+                    slot._embedded.command('chartType',restore['chartType'])
                 if slot._embedded.command('sync',
                         {key:restore[key] for key in ('timeframe','range') if restore.get(key)}):
                     slot._workspace_restore_sent = slot._embedded._command_number
@@ -607,7 +617,7 @@ class WorkspaceControls:
                     if changes:
                         slot._embedded.command('sync', changes)
         if not state.get('replay') and not state.get('replayFollower') and any(
-            state.get(key) != old.get(key) for key in ('timeframe','range','time')
+            state.get(key) != old.get(key) for key in ('timeframe','range','time','chartType')
         ):
             self.schedule_save()
 
@@ -618,8 +628,9 @@ class WorkspaceControls:
             self.grid.after_cancel(self._save_timer)
         self._save_timer = self.grid.after(700, self._save_background)
 
-    def _layout_payload(self):
-        self._save_timer = None
+    def _layout_payload(self, *, clear_timer=True):
+        if clear_timer:
+            self._save_timer = None
         if self._load_error:
             self.caption.set('原布局设置未覆盖，请恢复设置备份后重试；图表仍可使用')
             return
@@ -634,6 +645,11 @@ class WorkspaceControls:
             panes.append(dict(item=asdict(item) if item else None,
                 timeframe=restore.get('timeframe', state.get('timeframe','daily')),
                 range=restore.get('range', state.get('range'))))
+            if not item and restore.get('pendingBinding'):
+                panes[-1]['pendingBinding'] = restore['pendingBinding']
+            chart_type=restore.get('chartType') or state.get('chartType')
+            if chart_type in CHART_TYPES:
+                panes[-1]['chartType']=chart_type
         self.current['panes'] = panes
         self.current['rows'], self.current['columns'] = self.grid._shape
         self.current['active'] = self.grid._active_slot
@@ -777,7 +793,12 @@ class WorkspaceControls:
         menu.add_command(label='复制当前布局…', command=lambda:self.new(True))
         menu.add_command(label='重命名…', command=self.rename)
         menu.add_command(label='保存布局', command=self.save)
+        from .layout_exchange import exchange_dialog
+        menu.add_command(label='导出当前个人布局包…', command=lambda:exchange_dialog(self, 'export'))
+        menu.add_command(label='另存布局包（含布局内简单几何）…', command=lambda:exchange_dialog(self, 'export-geometry'))
+        menu.add_command(label='预览并导入个人布局包…', command=lambda:exchange_dialog(self, 'import'))
         menu.add_command(label='导出图表数据…', command=lambda: self.command('action', 'exportChartData'))
+        menu.add_command(label='导出策略与绘图…', command=lambda: self.command('action', 'exportAnnotations'))
         favorite = self.current['id'] in self.favorite_layouts
         menu.add_command(label='从常用布局移除' if favorite else '设为常用布局',
                          command=self._toggle_favorite_layout)
@@ -918,7 +939,9 @@ class WorkspaceControls:
                 self.grid.after(0 if index==layout['active'] else 180+index*80,
                     lambda i=index,value=item,generation=token:
                         self.grid._render_slot(i,value,generation))
-            else:slot.show_placeholder()
+            else:
+                pending=slot._workspace_restore.get('pendingBinding')
+                slot.show_placeholder(f"待绑定 · {pending['code']}（未载入行情）" if pending else '空位')
         self.grid._refresh_active_styles()
         self._restoring=False
         self._layout_menu()
