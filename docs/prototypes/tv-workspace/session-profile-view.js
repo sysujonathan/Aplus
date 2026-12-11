@@ -103,6 +103,16 @@
     }
   }
 
+  function drawStacks(ctx,view,stacks,center) {
+    const half=view.candleWidth*.46, width=Math.min(6,half,Math.max(1,half*.35));
+    for (const stack of stacks) {
+      const [top,height]=levelRect(view,stack);
+      const up=stack.side==='up';
+      ctx.fillStyle=up ? '#35dac7' : '#ff838d';
+      ctx.fillRect(up ? center+half-width : center-half,top,width,height);
+    }
+  }
+
   window.aplusDrawSessionStudies = (ctx,view,options) => {
     const {settings,rows,unit,latest,clock,replayAt,source}=options;
     const config=settings.session_profile || {};
@@ -123,6 +133,10 @@
       ctx.fillText(names+' · '+text,view.left+4,view.height-view.bottom+13,Math.max(1,view.plotWidth-8));
       ctx.restore();
     };
+    if(showFootprint && window.aplusOfficialFootprint?.available()){
+      window.aplusOfficialFootprint.draw(ctx,view,options,notice);
+      return;
+    }
     if (!sessions?.length || !/^腾讯/.test(source || '')) {
       inspector?.error('此图格没有已核对的 A 股腾讯分钟行情。');
       notice('需要 A 股腾讯分钟行情');
@@ -130,7 +144,9 @@
     }
     if (!size) {inspector?.error('请选择有来源的分钟周期');notice('请选择分钟周期');return;}
     const cutoff=model.cutoffMinute(Date.now(),replayAt,sessions);
-    const candidates=model.sources(series,history);
+    const replayEnd=volume.minuteStamp(rows[latest]?.date);
+    const candidates=model.sources(series,history,replayAt && Number.isFinite(replayEnd)
+      ? Math.min(cutoff,replayEnd) : replayAt ? cutoff : Infinity);
     const bins=Number(config.bins)||24, area=Number(config.area)||70;
     const finest=new Set();
     let gaps=false, forming=false, missingTpo=false, footprintCount=0;
@@ -207,25 +223,32 @@
       }
     }
     const compact=view.candleWidth<18;
+    const stackSize=showFootprint && config.stacked===true ? model.stackSize(config.stack_levels) : 0;
     if (showFootprint) {
+      window.AplusEstimatedFootprint?.begin(view,options,cutoff);
       const digits=new Intl.NumberFormat('zh-CN',{notation:'compact',maximumFractionDigits:1}).format;
       view.rows.forEach((row,i)=>{
         const stamp=volume.minuteStamp(row.date);
-        if (!(stamp<=cutoff) || model.sessionIndex(stamp,size,sessions)<0) return;
+        if (view.begin+i>latest || !(stamp<=cutoff) || model.sessionIndex(stamp,size,sessions)<0) return;
         const sample=model.bestFiner([row],size,candidates,sessions[0][0]);
         if (!sample) {gaps=true;return;}
         const profile=model.footprint(sample.rows,bins,area,(Number(config.imbalance)||300)/100);
         if (!profile) {gaps=true;return;}
+        window.AplusEstimatedFootprint?.capture(row,sample,profile,config,stackSize);
         footprintCount++;
         finest.add(sample.size);
-        if(!compact)drawFootprint(ctx,view,profile,view.xGlobal(view.begin+i),digits,sample.size);
+        const center=view.xGlobal(view.begin+i);
+        if (!compact) drawFootprint(ctx,view,profile,center,digits,sample.size);
+        if (stackSize) drawStacks(ctx,view,model.stackedImbalances(profile.levels,stackSize),center);
       });
+      window.AplusEstimatedFootprint?.finish();
     }
     ctx.restore();
     const details=[...finest].sort((a,b)=>a-b).map(value=>value+'分').join('/');
     notice([advancedNote,details && details+'行情估算', gaps && '部分数据缺失', forming && '会话进行中',
       missingTpo && 'TPO 需要等于或短于区块的分钟行情',
-      showFootprint && (!footprintCount ? '足迹缺少可核对的低周期数据' : compact ? '放大查看足迹' : '左跌量 / 右涨量')
+      showFootprint && (!footprintCount ? '足迹缺少可核对的低周期数据' : compact ? '放大查看足迹' : '左跌量 / 右涨量'),
+      stackSize && footprintCount && '本柱连续失衡 ≥'+stackSize+' 档'
     ].filter(Boolean).join(' · ') || '当前视图暂无已收盘样本');
   };
 })();

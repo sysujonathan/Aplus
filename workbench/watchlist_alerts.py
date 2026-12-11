@@ -14,6 +14,8 @@ from .sources import UPDATE_SOURCES
 
 CONDITIONS = {'cross_up': '向上穿越', 'cross_down': '向下穿越', 'cross': '双向穿越',
               'above': '高于', 'below': '低于', 'rise_pct': '上涨至少 %', 'fall_pct': '下跌至少 %'}
+MINUTE_SOURCE = '腾讯分钟行情'
+MINUTE_FRAMES = {'1m': '1分钟', '5m': '5分钟', '15m': '15分钟', '30m': '30分钟', '1h': '1小时'}
 TIMEFRAMES = {'daily': '日线', 'weekly': '周线', 'monthly': '月线'}
 ADJUSTMENTS = ('前复权', '不复权')
 
@@ -22,12 +24,12 @@ def _member(now):
     return {'active_after': str(now), 'cursor': '', 'triggered': False}
 
 
-def create_watchlist_alert(store, list_id, name, source, adjustment, timeframe,
-                           condition, value, bars, frequency, until, now):
+def _options(list_id, name, source, adjustment, timeframe, condition, value, bars, frequency, until, now):
     name = str(name or '').strip()
     if len(name) > 80 or any(ord(char) < 32 for char in name):
         raise ValueError('请输入不超过 80 个可见字符的提醒名称')
-    if source not in UPDATE_SOURCES or adjustment not in ADJUSTMENTS or timeframe not in TIMEFRAMES:
+    if not ((source in UPDATE_SOURCES and adjustment in ADJUSTMENTS and timeframe in TIMEFRAMES)
+            or (source == MINUTE_SOURCE and adjustment == '不复权' and timeframe in MINUTE_FRAMES)):
         raise ValueError('行情来源、复权或周期无效')
     if condition not in CONDITIONS or frequency not in ('once', 'bar_close'):
         raise ValueError('提醒条件或频率无效')
@@ -43,15 +45,61 @@ def create_watchlist_alert(store, list_id, name, source, adjustment, timeframe,
     expires = str(pd.Timestamp(until, tz='Asia/Shanghai') + timedelta(days=1)) if until else ''
     if expires and _expired({'expires': expires}, now):
         raise ValueError('到期日期已过')
+    return dict(list_id=list_id, name=name or f'自选表 · {CONDITIONS[condition]} {value:g}',
+                source=source, adjustment=adjustment, timeframe=timeframe, condition=condition,
+                value=value, bars=bars, frequency=frequency, expires=expires)
+
+
+def create_watchlist_alert(store, list_id, name, source, adjustment, timeframe,
+                           condition, value, bars, frequency, until, now):
+    options = _options(list_id, name, source, adjustment, timeframe, condition, value, bars, frequency, until, now)
     codes = store.watchlist_alert_members(list_id)
     if codes is None:
         raise ValueError('自选表不存在，请刷新后重试')
-    rule = dict(id=uuid.uuid4().hex, list_id=list_id, name=name or f'自选表 · {CONDITIONS[condition]} {value:g}',
-                source=source, adjustment=adjustment, timeframe=timeframe, condition=condition,
-                value=value, bars=bars, frequency=frequency, expires=expires, enabled=True,
+    rule = dict(id=uuid.uuid4().hex, **options, enabled=True,
                 members={code: _member(now) for code in sorted(codes)}, events=[], waiting=None)
     store.save_watchlist_alert(rule['id'], rule, 0, list_snapshot=(list_id, codes))
     return rule['id']
+
+
+def update_watchlist_alert(store, previous, *, now, **fields):
+    """Edit only the selected rule; retain historical deliveries and the user's pause state."""
+    options = _options(**fields, now=now)
+    current = store.watchlist_alert(previous['id'])
+    if current is None:
+        raise ValueError('原提醒已删除，请刷新列表')
+    if options['list_id'] != current['list_id']:
+        raise ValueError('编辑时不能改变原名单，请使用复制')
+    if any(current[key] != previous[key] for key in options):
+        raise ValueError('规则已在另一窗口编辑，请刷新后重试')
+    codes = store.watchlist_alert_members(current['list_id'])
+    if codes is None:
+        raise ValueError('原自选表已删除')
+    if all(current[key] == value for key, value in options.items()):
+        return current['id']
+    calculation = ('source', 'adjustment', 'timeframe', 'condition', 'value', 'bars', 'frequency')
+    reset = any(current[key] != options[key] for key in calculation) or _expired(current, now)
+    # Editing the trigger starts a NEW monitoring interval, not a historical backfill.
+    # A cosmetic edit preserves the per-symbol once/cursor state, even if the worker advanced during edit.
+    members = {code: (_member(now) if reset else current['members'].get(code, _member(now))) for code in sorted(codes)}
+    events = [{**event, 'timeframe': event.get('timeframe') or current['timeframe']} for event in current['events']]
+    edited = {**current, **options, 'members': members, 'events': events,
+              'waiting': None if reset else current.get('waiting')}
+    store.save_watchlist_alert(current['id'], edited, current['revision'], list_snapshot=(current['list_id'], codes))
+    return current['id']
+
+
+def watchlist_minute_symbols(store, now):
+    """Use the same live membership as evaluation; never ask Tencent for external symbols."""
+    codes = set()
+    for rule in store.watchlist_alerts():
+        if rule['source'] != MINUTE_SOURCE or not rule['enabled'] or _expired(rule, now):
+            continue
+        for code in store.watchlist_alert_members(rule['list_id']) or ():
+            if (re.fullmatch(r'(?:sh|sz|bj)\.\d{6}', code) and
+                    not rule['members'].get(code, {}).get('triggered')):
+                codes.add(code)
+    return codes
 
 
 def _expired(rule, now):
@@ -109,6 +157,9 @@ def evaluate_watchlist_alerts(store, load_frame, now):
             members[code] = previous if previous is not None else _member(now)
             if members[code]['triggered']:
                 continue
+            if rule['source'] == MINUTE_SOURCE and not re.fullmatch(r'(?:sh|sz|bj)\.\d{6}', code):
+                waiting += 1
+                continue
             try:
                 frame = frame_for(code, rule['source'], rule['adjustment'], rule['timeframe'])
             except (OSError, TypeError, KeyError, ValueError):
@@ -121,7 +172,7 @@ def evaluate_watchlist_alerts(store, load_frame, now):
             updated, event = evaluate_alert(alert, frame, now=now)
             members[code] = {**members[code], 'cursor': updated['cursor'], 'triggered': not updated['enabled']}
             if event:
-                events.append({**event, 'code': code, 'text': f"{rule['name']} · {code}"})
+                events.append({**event, 'code': code, 'timeframe': rule['timeframe'], 'text': f"{rule['name']} · {code}"})
 
         if members != rule['members'] or events or waiting != rule.get('waiting'):
             updated = {**rule, 'members': members, 'waiting': waiting, 'events': [*rule['events'], *events][-100:]}
@@ -148,5 +199,7 @@ def watchlist_alert_rows(store):
                   f'已触发 {fired}/{count}' if complete else f'监测 {count} 只 · 已触发 {fired} 只')
         if exists and rule['enabled'] and rule.get('waiting'):
             status += f" · {rule['waiting']} 只等待同源行情"
+        if rule['source'] == MINUTE_SOURCE:
+            status += ' · 本机已收盘分钟缓存；独立监控运行时按队列刷新'
         yield None, {**rule, 'code': names.get(rule['list_id'], '已删除自选表'), 'status': status,
                      'enabled': bool(rule['enabled'] and exists and not complete), 'list_exists': exists}
