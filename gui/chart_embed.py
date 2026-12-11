@@ -136,7 +136,8 @@ class ChartSessionBridge:
         from .background_status import ReadView
         with self._lock:
             if (type(session_token) is not int or session_token != self.active_token
-                    or self.pending or self.busy or self.close_requested or self.current is None):
+                    or (self.pending and self.pending.get('token') != self.active_token)
+                    or self.busy or self.close_requested or self.current is None):
                 raise ValueError('图格正在切换，旧回放请求未执行')
             chart = self.current
             with chart._write_lock:

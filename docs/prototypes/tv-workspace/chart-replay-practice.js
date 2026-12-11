@@ -29,7 +29,7 @@
   panel.style.cssText='background:#151b25;color:#e5e9f0;border:1px solid #546174;border-radius:8px;padding:16px;max-width:min(500px,88vw);font:13px sans-serif';
   document.body.append(panel);
   const title=document.createElement('h3'); title.textContent='当前回放 · 独立模拟练单';panel.append(title);
-  const desc=document.createElement('p'); desc.textContent='仅此轮图表回放：收盘后预览，确认后最早下一根已见日线撮合。重新选起点即新账本；不读取或覆盖研究实验室旧账本，不向券商发单。';panel.append(desc);
+  const desc=document.createElement('p'); desc.textContent='仅此轮图表回放：收盘后预览，确认后最早下一根已见日线撮合。重新选起点即新账本；不读取或覆盖研究实验室旧账本，不向券商发单。改单只换剩余数量和原单类型的价格，撤单不改已成交部分。';panel.append(desc);
   const summary=document.createElement('pre');summary.style.whiteSpace='pre-wrap';panel.append(summary);
   const fields=document.createElement('div');fields.style.cssText='display:flex;gap:6px;flex-wrap:wrap;align-items:center';panel.append(fields);
   function field(label, values, initial='') {
@@ -68,6 +68,7 @@
   function paint(x){
     const a=x.account;
     summary.textContent=`${a.symbol}  ${x.source.source} / ${x.source.adjustment}  截止 ${a.date}（起 ${x.anchor}）
+快照 ${x.source.id.slice(0,12)} / SHA ${x.source.sha256.slice(0,12)}
 权益 ${a.equity.toFixed(2)} 元，现金 ${a.cash.toFixed(2)}，持仓 ${a.position} 股，最大回撤 ${x.maxDrawdown.toFixed(2)}%
 模拟参数：本金 ${a.terms.cash}，每手 ${a.terms.lot}，每柱最多 ${a.terms.cap} 股，手续费 ${a.terms.fee_bps}bp，滑点 ${a.terms.slip_bps}bp`;
     order.replaceChildren();
@@ -93,7 +94,11 @@
     invalidate();panel.showModal();run('open',null,paint);
   });
   open.id='replayPractice';open.className='replay-text-button';
-  panel.addEventListener('close',()=>{invalidate();painted=null;summary.textContent='';ledger.textContent='';});
+  panel.addEventListener('close',()=>{
+    // close is queued by the browser; a quick re-open already owns its request.
+    if(panel.open)return;
+    invalidate();painted=null;summary.textContent='';ledger.textContent='';
+  });
   // A native pane switch or shortcut can supersede an outstanding bridge reply.
   // Close and clear visible account data; never leave a later ledger over an earlier chart.
   let timer=0;

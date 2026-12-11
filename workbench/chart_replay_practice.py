@@ -3,8 +3,6 @@ from copy import deepcopy
 import re
 from secrets import token_hex
 
-from .research_lab import Assumptions, Practice, daily_snapshot, iso
-
 FIELDS = ('id', 'sha256', 'code', 'source', 'adjustment', 'timeframe')
 OHLCV = ('open', 'high', 'low', 'close', 'volume')
 
@@ -34,6 +32,7 @@ class ChartReplayDesk:
         self.practice = self.pending = None
 
     def handle(self, store, boot, request, action, args=None):
+        from .research_lab import Assumptions, Practice, daily_snapshot, iso
         if (not isinstance(request, dict) or request.get('paused') is not True
                 or request.get('unit') != 'daily' or request.get('identity') != boot.get('identity')
                 or not boot.get('workspace') or not boot.get('paperDataset')

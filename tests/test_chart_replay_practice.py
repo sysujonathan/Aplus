@@ -30,6 +30,8 @@ def fixture(root):
     boot['embedded'] = True
     bridge = ChartSessionBridge(s, boot, lambda _:None)
     bridge.active_token = 3
+    # The real transport retains the accepted control request until the next selection.
+    bridge.pending = {'token':3, 'boot':boot}
     return s, boot, bridge, rival
 
 
@@ -119,6 +121,30 @@ def test_ineligible_sources_and_incomplete_snapshots(tmp_path):
     assert provenance(m,'sh.600001','daily',False) is None
     b.current.boot['workspace']=None
     with pytest.raises(ValueError):b.chart_paper(request(boot),'open',None,3)
+
+def test_undated_or_not_yet_confirmed_row_is_never_passed_to_the_account(tmp_path,monkeypatch):
+    _,boot,b,_=fixture(tmp_path)
+    monkeypatch.setattr('workbench.market.completed_date',lambda:'2025-09-01')
+    first=request(boot)
+    assert b.chart_paper(first,'open',None,3)['account']['date']=='2025-09-01'
+    with pytest.raises(ValueError):b.chart_paper(request(boot,1),'open',None,3)
+    assert len(b.current._paper_desk.practice.bars)==1
+    with pytest.raises(ValueError):b.chart_paper(first|{'cutoff':None},'open',None,3)
+
+
+def test_in_page_history_transport_carries_only_its_new_snapshot_identity(tmp_path):
+    from gui.chart_embed import EmbeddedChartHost, read_notification
+    _,boot,_,rival=fixture(tmp_path)
+    host=EmbeddedChartHost.__new__(EmbeddedChartHost)
+    host.closed=lambda:False
+    host.closing=False;host.token=7;host._history_identity=boot['identity']
+    host.history=tmp_path/'history.json'
+    newmeta=provenance(rival,boot['symbol'],'daily',False)
+    assert host.push_history({'context_kind':'watch'},prepared_boot=boot|{'paperDataset':newmeta})
+    sent=read_notification(host.history)
+    assert sent['token']==7 and sent['boot']['paperDataset']==newmeta
+    assert 'drawings' not in sent['boot'] and 'workspace' not in sent['boot']
+
 
 @pytest.mark.skipif(os.name!='nt',reason='actual Windows WebView2 renderer')
 def test_native_replay_can_place_paper_order_without_future_ledger(tmp_path):
