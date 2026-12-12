@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 from zipfile import BadZipFile
@@ -65,34 +66,86 @@ def _sync_candidates(roots):
                 yield Path(root) / layer / parent / '02-交易原件' / 'Aplus桌面同步源'
 
 
+def start_google_drive():
+    """Start an installed Windows Drive client if it is not already running."""
+    if sys.platform != 'win32':
+        return False
+    programs = 'Microsoft/Windows/Start Menu/Programs'
+    for key in ('APPDATA', 'ProgramData'):
+        folder = os.environ.get(key)
+        if not folder:
+            continue
+        shortcut = Path(folder) / programs / 'Google Drive.lnk'
+        if shortcut.is_file():
+            break
+    else:
+        return False
+
+    tasklist = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/tasklist.exe'
+    try:
+        running = subprocess.run(
+            [str(tasklist), '/FI', 'IMAGENAME eq GoogleDriveFS.exe', '/FO', 'CSV', '/NH'],
+            capture_output=True, timeout=3, creationflags=subprocess.CREATE_NO_WINDOW, check=True,
+        )
+        if b'"googledrivefs.exe"' in running.stdout.lower():
+            return False
+        os.startfile(shortcut)
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning('Could not start Google Drive for desktop: %s', exc)
+        return False
+
+
+def _windows_shortcut_target(shortcut):
+    """Read a Windows shell link without executing its target or arguments."""
+    if sys.platform != 'win32' or not shortcut.is_file():
+        return None
+    from workbench.windows_shell_link import read_target
+
+    try:
+        target = Path(os.path.expandvars(read_target(shortcut)))
+        if target.is_absolute():
+            return target
+    except (OSError, ValueError) as exc:
+        logger.warning('Could not read desktop synchronization shortcut %s: %s', shortcut, exc)
+    return None
+
+
+def remember_sync_source(store, source):
+    source = source.resolve()
+    store.execute(
+        "INSERT INTO meta(key,value) VALUES('sync_dir',?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(source),))
+    return source
+
+
 def locate_sync_source(store, search_roots=None) -> Path | None:
     """Prefer an explicit override, then memory, then known Drive locations."""
     if 'APLUS_SYNC_DIR' in os.environ:
         return find_sync_source(os.environ['APLUS_SYNC_DIR'])
 
-    def remember(source):
-        source = source.resolve()
-        store.execute(
-            "INSERT INTO meta(key,value) VALUES('sync_dir',?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(source),))
-        return source
-
     saved = store.rows("SELECT value FROM meta WHERE key='sync_dir'")
     if saved:
         source = find_sync_source(saved[0]['value'])
         if source is not None:
-            return remember(source)
-    roots = _sync_search_roots() if search_roots is None else search_roots
-    for candidate in _sync_candidates(roots):
-        # Discovery requires the manifest in this exact directory, not a child.
+            return remember_sync_source(store, source)
+    roots = _sync_search_roots() if search_roots is None else list(search_roots)
+    candidates = list(_sync_candidates(roots))
+    candidates.extend(Path(root) / layer / 'Aplus桌面同步源'
+                      for root in roots for layer in ('我的云端硬盘', 'My Drive'))
+    for candidate in candidates:
         try:
-            if not _has_sync_pointer(candidate):
-                continue
+            if _has_sync_pointer(candidate):
+                return remember_sync_source(store, candidate)
         except OSError:
             continue
-        source = find_sync_source(candidate)
-        if source == candidate:
-            return remember(source)
+    for candidate in candidates:
+        try:
+            target = _windows_shortcut_target(candidate.with_suffix('.lnk'))
+            if target is not None and _has_sync_pointer(target):
+                return remember_sync_source(store, target)
+        except OSError:
+            continue
     return None
 
 
@@ -134,7 +187,7 @@ def _rejection_reason(exc):
     if isinstance(exc, FileNotFoundError):
         return '同步源文件未下载齐；请将同步源设为“可离线使用”，等待 Drive 下载完成后重试'
     if isinstance(exc, PermissionError):
-        return '无法读取同步源；请检查文件权限及 Google Drive 登录状态后重试'
+        return '电脑无法读写同步数据，请确认 Aplus 的数据文件夹可以正常读写后重试'
     if isinstance(exc, OSError):
         return '无法读取同步源；请检查 Google Drive 连接并等待下载完成后重试'
     detail = str(exc)
@@ -145,6 +198,14 @@ def _rejection_reason(exc):
     if detail == 'stale or invalid asof':
         return '同步源日期无效或早于本地数据；请联系服务端发布最新同步源'
     return '同步数据不完整或有误，请稍后重试。若仍失败，请联系发布方重新发布'
+
+
+def _sync_rejected(store, source_dir, exc):
+    if isinstance(exc, PermissionError) and exc.filename:
+        if Path(exc.filename).absolute().is_relative_to(source_dir.absolute()):
+            return dict(status='rejected', source_access_denied=True, message=rejection_message(
+                store, '打不开同步数据，请按提示检查 Google Drive 访问权限'))
+    return dict(status='rejected', message=rejection_message(store, _rejection_reason(exc)))
 
 
 def _validate_manifest(manifest):
@@ -246,7 +307,7 @@ def _apply_legacy(store, source_dir, saved, report):
             return dict(status='up-to-date', message=f'已是最新（{asof}）', asof=asof, datasets_added=0, observations_added=0)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.warning('Synchronization rejected: %s', exc)
-        return dict(status='rejected', message=rejection_message(store, _rejection_reason(exc)))
+        return _sync_rejected(store, source_dir, exc)
     # Mutable inventories share the artifact/DB failure boundary.
     previous = {}
     for relative, _ in writes:
@@ -409,4 +470,4 @@ def apply_sync_source(store, source_dir, *, progress=None, cancelled=None):
             store, '无法保存同步结果，请稍后重试'))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, BadZipFile) as exc:
         logger.warning('Versioned synchronization rejected: %s', exc)
-        return dict(status='rejected', message=rejection_message(store, _rejection_reason(exc)))
+        return _sync_rejected(store, source_dir, exc)

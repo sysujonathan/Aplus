@@ -39,7 +39,10 @@ def test_setup_establishes_dpi_before_first_tcl_interpreter(monkeypatch):
 @pytest.mark.parametrize('mode',['existing','new','failure','cancel','restart'])
 def test_welcome_then_real_desktop(tmp_path,mode):
     script=r'''
+import ctypes
+import gc
 import os,sys
+import threading
 from pathlib import Path
 folder=Path(sys.argv[1]);mode=sys.argv[2]
 os.environ['APLUS_INSTALL_STATE']=str(folder/'profile')
@@ -47,8 +50,18 @@ os.environ['A_WORKBENCH_HOME']=str(folder/'original')
 from workbench.store import Store
 store=Store(folder/'original')
 from tools.onboarding_probe import run
+ctypes.windll.kernel32.SetErrorMode(0x8003)
 if mode!='restart':
-    observed=run(store.root,folder,new=mode=='new',fail=mode=='failure',cancel=mode=='cancel')
+    # The real startup imports the main window on a worker after the welcome.
+    gc.disable()
+    try:
+        run(store.root,folder,new=mode=='new',fail=mode=='failure',cancel=mode=='cancel')
+        collector=threading.Thread(target=gc.collect, name='workbench-startup-gc')
+        collector.start()
+        collector.join(timeout=5)
+        assert not collector.is_alive()
+    finally:
+        gc.enable()
 if mode in ('existing','new','restart'):
     # Import only after welcome: reproduces real installed entry ordering.
     from gui.main_window import AplusMainWindow
