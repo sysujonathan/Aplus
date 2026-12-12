@@ -55,6 +55,31 @@ def test_rejection_explains_next_step_without_writes(sample, monkeypatch, fault,
     assert state(desktop) == before
 
 
+@pytest.mark.parametrize('at_source', [True, False])
+def test_permission_denied_distinguishes_source_from_local_storage(sample, monkeypatch, at_source):
+    from errno import EACCES
+    from pathlib import Path
+
+    _, desktop, out = sample
+    latest = out / 'latest.json'
+    latest.write_text('{}', encoding='utf-8')
+    blocked = latest if at_source else desktop.root / 'market' / 'blocked.csv'
+    original = Path.read_bytes
+
+    def read(path):
+        if path == latest:
+            raise PermissionError(EACCES, 'access denied', str(blocked))
+        return original(path)
+
+    monkeypatch.setattr(Path, 'read_bytes', read)
+    before = state(desktop)
+    result = sync_client.apply_sync_source(desktop, out)
+    assert result['status'] == 'rejected'
+    assert bool(result.get('source_access_denied')) is at_source
+    assert ('Google Drive 访问权限' if at_source else '数据文件夹可以正常读写') in result['message']
+    assert state(desktop) == before
+
+
 def test_seven_day_boundary_and_expired_repeat(sample, monkeypatch):
     _, desktop, out = sample
     monkeypatch.setattr(sync_client, 'sync_age_days', lambda _: 7)
