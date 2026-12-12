@@ -150,7 +150,7 @@ function sizeCanvas(target, width, height, ratio) {
 const indicatorDefaults = {ema:true, ema_length:20, ema_source:'close', ema_offset:0, ema_width:1.5, ema_alpha:1,
   extra_emas:[], volume:false, technical_studies:null, price_scale:'linear',
   ema_color:'#ff9800', chart_type:'candles', magnet:true, strategy_visible:true, drawings_visible:true,
-  horizontal_grid:true, vertical_grid:true, inverted_scale:false, session_breaks:false, cursor_mode:'cross',
+  horizontal_grid:true, vertical_grid:true, inverted_scale:false, session_breaks:false, cursor_mode:'cross', floating_data_window:true,
   ema_daily:true, ema_weekly:true, ema_monthly:true, indicators_visible:true,
   lock_drawings:false, hide_scope:'drawings', favorites_visible:true, sidebar_open:false,
   ema_smoothing:'none', ema_smooth_length:14, ema_bb_deviation:2, ema_smooth_color:'#fdd835',
@@ -2720,6 +2720,9 @@ canvas.addEventListener('pointerdown', event => {
   } else {
     gesture = { mode: 'draw', startX: event.clientX, startY: event.clientY, moved: false };
   }
+  if (gesture?.mode === 'pan' && event.pointerType === 'mouse') {
+    window.aplusChartDataWindow?.beginHold(point, event.pointerId);
+  }
 });
 
 // A floating palette can receive the final event on WebView2 despite the
@@ -2742,6 +2745,7 @@ listenCanvasDrawing('pointermove', event => {
   const dx = event.clientX - gesture.startX;
   const dy = event.clientY - gesture.startY;
   gesture.moved ||= Math.abs(dx) + Math.abs(dy) > 4;
+  if (gesture.moved) window.aplusChartDataWindow?.endHold(event.pointerId);
   if(gesture.mode==='ruler'){
     rulerMeasurement.b=snapDrawingPoint(point);scheduleWorkspaceRender('overlay');
   } else if (gesture.mode === 'price-scale') {
@@ -2775,6 +2779,7 @@ listenCanvasDrawing('pointermove', event => {
 
 listenCanvasDrawing('pointerup', event => {
   if(event.button!==0)return;
+  window.aplusChartDataWindow?.endHold(event.pointerId);
   if (!gesture) return;
   if (gesture.original?.type==='pitchfork' && gesture.moved) {
     const target=userObjects.find(item=>item.id===gesture.objectId),p=eventPoint(event);
@@ -2817,6 +2822,7 @@ listenCanvasDrawing('pointerup', event => {
 });
 
 function cancelChartGesture() {
+  window.aplusChartDataWindow?.endHold();
   rulerMeasurement=null;
   const overlayOnly=gesture?.mode==='object-move'||gesture?.mode==='object-handle';
   if(gesture?.before)userObjects=gesture.before;
@@ -2831,6 +2837,7 @@ function cancelChartGesture() {
   if (typeof seriesRefreshPending !== 'undefined' && seriesRefreshPending) repaintCurrentSeries();
 }
 canvas.addEventListener('pointercancel', cancelChartGesture);
+canvas.addEventListener('lostpointercapture', event => window.aplusChartDataWindow?.endHold(event.pointerId));
 function canAlertAtDrawing(object) {
   if (replayActive || !chartBoot.production || chartBoot.externalMarket) return false;
   if (!object) return true;
@@ -3019,6 +3026,7 @@ canvas.addEventListener('mouseleave', event => {
 });
 canvas.addEventListener('wheel', event => {
   event.preventDefault();
+  globalThis.aplusChartDataWindow?.endHold();
   const view = canvas._view;
   if (!view) return;
   const rect = canvas.getBoundingClientRect();
@@ -3241,11 +3249,22 @@ for(const [mode,label,glyph] of [['cross','十字线','i-cross'],['dot','圆点'
   choice.innerHTML=`<svg><use href="#${glyph}"/></svg><span>${label}</span>`;
   choice.onclick=()=>{exitDrawingMode();setChartCursor(mode);cursorMenu.classList.remove('show');};cursorMenu.append(choice);
 }
+const floatingDataToggle = document.createElement('button');
+floatingDataToggle.type = 'button';
+floatingDataToggle.setAttribute('role', 'menuitemcheckbox');
+floatingDataToggle.textContent = '浮动数据窗口';
+floatingDataToggle.onclick = () => {
+  window.aplusChartDataWindow.setFloating(indicatorSettings.floating_data_window === false);
+  cursorMenu.classList.remove('show');
+};
+cursorMenu.append(floatingDataToggle);
 document.body.append(cursorMenu);
 const cursorMenuButton=document.querySelector('#cursorMenuButton');
 cursorMenuButton?.addEventListener('click',()=>{
   const rect=cursorMenuButton.getBoundingClientRect();cursorMenu.classList.toggle('show');
-  cursorMenu.style.left=`${Math.min(rect.right+4,innerWidth-180)}px`;cursorMenu.style.top=`${Math.min(rect.top,innerHeight-230)}px`;
+  cursorMenu.style.left=`${Math.min(rect.right+4,innerWidth-180)}px`;
+  cursorMenu.style.top=`${Math.max(0, Math.min(rect.top, innerHeight - cursorMenu.offsetHeight - 4))}px`;
+  floatingDataToggle.setAttribute('aria-checked', String(indicatorSettings.floating_data_window !== false));
   cursorMenu.querySelectorAll('[data-cursor-mode]').forEach(button=>button.setAttribute('aria-checked',String(button.dataset.cursorMode===cursorMode)));
 });
 document.addEventListener('pointerdown',event=>{if(!cursorMenu.contains(event.target)&&event.target!==cursorMenuButton&&!cursorMenuButton?.contains(event.target))cursorMenu.classList.remove('show');});
@@ -4467,13 +4486,15 @@ function leaveReplay(saveChoice = true) {
 
 function setLinkedReplayClock(cutoff) {
   const curtain = document.querySelector('#linkedReplayCurtain');
+  window.aplusChartDataWindow?.endHold();
   if (!cutoff) {
     const wasLinked = linkedReplayCutoff !== null;
     linkedReplayCutoff = null;
-    if (wasLinked && replayActive) leaveReplay(false);
     curtain.hidden = true;
     document.body.classList.remove('linked-replay-follower');
     document.body.classList.remove('linked-replay-pending');
+    if (wasLinked && replayActive) leaveReplay(false);
+    else window.aplusChartDataWindow?.refresh();
     return;
   }
   const frame = AplusChartIndicators.linkedReplayFrame(chartBoot.series || {}, activeTimeframeUnit,
@@ -4484,6 +4505,7 @@ function setLinkedReplayClock(cutoff) {
   curtain.hidden = frame.index >= 0;
   if (frame.index < 0) {
     curtain.textContent = `同步回放 · ${cutoff} · 当前周期暂无该时点可用K线`;
+    window.aplusChartDataWindow?.refresh();
     return;
   }
   clearInterval(replayTimer);

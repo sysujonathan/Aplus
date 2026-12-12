@@ -22,7 +22,7 @@ FAVORITE_CHOICES = (*FAVORITES, ('fibExtension','斐波那契趋势扩展'), ('a
                     ('abcd','ABCD 形态'),('headShoulders','头肩形态'))
 GROUPS = {
     'cross': [('十字线','cross'),('圆点','cursor-dot'),('箭头','cursor-arrow'),
-              ('荧光笔','cursor-highlight'),('橡皮擦','cursor-eraser')],
+              ('荧光笔','cursor-highlight'),('橡皮擦','cursor-eraser'),('浮动数据窗口','floatingDataWindow',None)],
     'trend': [('线',),('趋势线','trend'),('射线',None),('信息线',None),('延长线',None),('趋势角度',None),
               ('水平线','horizontal'),('水平射线','ray'),('垂直线','vertical'),('横线',None),
               ('通道',),('平行通道','channel'),('回归趋势',None),('平顶/平底',None),('不相交通道',None),
@@ -259,6 +259,9 @@ class SharedDrawingTools:
             kind=action if len(entry)>2 else 'tool'
             available=action is not None
             enabled=available and self.ready
+            if kind=='floatingDataWindow':
+                value=self.state.get('floatingDataWindow') is False
+                name=('开启' if value else '关闭')+name
             if kind=='remove':
                 drawings=int(self.state.get('drawingCount',0))
                 indicators=int(self.state.get('indicatorCount',0))

@@ -5,7 +5,11 @@
   const closeButton = document.getElementById('closeChartDataWindow');
   let hovered = null;
   let autoVwap = null;
-  let displayed = '';
+  const floating = document.getElementById('floatingChartData');
+  const floatingSelection = floating.querySelector('p');
+  const floatingValues = floating.querySelector('dl');
+  let held = null;
+  let holdTimer = null;
 
   const price = (value, precision) => Number.isFinite(value) ? chartPrice(value, precision) : '—';
   function addPrices(fields, row, prefix = '') {
@@ -14,15 +18,8 @@
     }
   }
 
-  function refresh() {
-    if (panel.hidden) return;
-    const last = Math.min(replayIndex, bars.length - 1);
-    const selected = hovered && hovered.unit === activeTimeframeUnit &&
-      hovered.index <= last && bars[hovered.index]?.date === hovered.date;
-    if (!selected) hovered = null;
-    const index = selected ? hovered.index : last;
+  function readout(index, last, cursorLabel) {
     const row = bars[index];
-    const cursorLabel = selected ? '光标所指' : '末根可见';
     const heading = row
       ? [chartBoot.displaySymbol || chartBoot.symbol, periodLabel(activeTimeframeUnit),
           row.date.replace('T', ' '), replayActive ? '回放' : '', cursorLabel].filter(Boolean).join(' · ')
@@ -42,18 +39,21 @@
         const value = series[index];
         fields.push([label, Number.isFinite(value) ? String(value) : '—']);
       }
-      for (const [symbol, value] of window.aplusComparisonCloses?.(row.date) ?? []) {
-        const formatted = Number.isFinite(value)
-          ? value.toLocaleString('en-US', {useGrouping:false, maximumFractionDigits:8}) : '—';
-        fields.push([`${symbol} 收盘`, formatted]);
+      for (const {label, closes} of window.aplusComparisonColumns?.() ?? []) {
+        const value = closes?.get(row.date);
+        fields.push([label, Number.isFinite(value) ? String(value) : '—']);
       }
     }
 
-    const signature = JSON.stringify([heading, fields]);
-    if (signature === displayed) return;
-    displayed = signature;
-    selection.textContent = heading;
-    values.replaceChildren(...fields.map(([label, value]) => {
+    return {heading, fields};
+  }
+
+  function display(title, list, {heading, fields}) {
+    if (title.textContent !== heading) title.textContent = heading;
+    const signature = JSON.stringify(fields);
+    if (signature === list.dataset.readout) return;
+    list.dataset.readout = signature;
+    list.replaceChildren(...fields.map(([label, value]) => {
       const line = document.createElement('div');
       const term = document.createElement('dt');
       const detail = document.createElement('dd');
@@ -62,6 +62,28 @@
       line.append(term, detail);
       return line;
     }));
+  }
+
+  function refresh() {
+    if (panel.hidden && floating.hidden) return;
+    const last = document.body.classList.contains('linked-replay-pending') ? -1 : Math.min(replayIndex, bars.length - 1);
+    const valid = point => point && point.identity === chartBoot.identity && point.unit === activeTimeframeUnit &&
+      point.index <= last && bars[point.index]?.date === point.date;
+    if (!panel.hidden) {
+      if (!valid(hovered)) hovered = null;
+      display(selection, values, readout(hovered?.index ?? last, last, hovered ? '光标所指' : '末根可见'));
+    }
+    if (floating.hidden) return;
+    if (!valid(held)) { endHold(); return; }
+    display(floatingSelection, floatingValues, readout(held.index, last, '光标所指'));
+    const {clientWidth, clientHeight} = floating.parentElement;
+    const left = held.x + 14 + floating.offsetWidth <= clientWidth
+      ? held.x + 14 : held.x - 14 - floating.offsetWidth;
+    const bottom = clientHeight - 40;
+    const top = held.y + 14 + floating.offsetHeight <= bottom
+      ? held.y + 14 : held.y - 14 - floating.offsetHeight;
+    floating.style.left = `${Math.max(4, left)}px`;
+    floating.style.top = `${Math.max(4, top)}px`;
   }
 
   function appendIndicators(fields, index, last) {
@@ -87,13 +109,14 @@
       const {options, points} = autoVwap;
       const point = points[index - options.offset - (points[0]?.index ?? 0)];
       fields.push(['自动锚定 VWAP', price(point?.value)]);
-      if (point) {
-        const span = options.bandMode === 'percentage' ? point.value / 100 : point.deviation;
-        for (const [band, multiplier] of options.bands.entries()) {
-          if (!(multiplier > 0)) continue;
-          fields.push([`VWAP 上轨 ${band + 1}`, price(point.value + span * multiplier)],
-            [`VWAP 下轨 ${band + 1}`, price(point.value - span * multiplier)]);
-        }
+      const {bands} = options;
+      const span = point && (options.bandMode === 'percentage' ? point.value / 100 : point.deviation);
+      for (const [slot, multiplier] of bands.entries()) {
+        if (!(multiplier > 0)) continue;
+        const suffix = bands.indexOf(multiplier) === bands.lastIndexOf(multiplier)
+          ? multiplier : `${multiplier}（带 ${slot + 1}）`;
+        fields.push([`VWAP 上轨 ${suffix}`, price(point && point.value + span * multiplier)],
+          [`VWAP 下轨 ${suffix}`, price(point && point.value - span * multiplier)]);
       }
     }
   }
@@ -101,8 +124,39 @@
   function point(index) {
     if (panel.hidden) return;
     hovered = Number.isInteger(index) && bars[index]
-      ? {index, date:bars[index].date, unit:activeTimeframeUnit} : null;
+      ? {index, date:bars[index].date, unit:activeTimeframeUnit, identity:chartBoot.identity} : null;
     refresh();
+  }
+
+  function beginHold(point, pointerId) {
+    endHold();
+    if (indicatorSettings.floating_data_window === false) return;
+    const view = canvas._view;
+    const index = Math.round(point.index);
+    if (index < view.begin || index >= view.end || index > replayIndex || !bars[index] ||
+        point.x < view.left || point.x > view.width - view.right ||
+        point.y < view.top || point.y > view.height - view.bottom) return;
+    held = {...point, index, pointerId, identity:chartBoot.identity, unit:activeTimeframeUnit, date:bars[index].date};
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      floating.hidden = false;
+      refresh();
+    }, 360);
+  }
+
+  function endHold(pointerId) {
+    if (pointerId != null && pointerId !== held?.pointerId) return;
+    clearTimeout(holdTimer);
+    holdTimer = null;
+    held = null;
+    floating.hidden = true;
+  }
+
+  function setFloating(enabled) {
+    if (enabled === (indicatorSettings.floating_data_window !== false)) return;
+    indicatorSettings.floating_data_window = enabled;
+    endHold();
+    savePrototypeState();
   }
 
   function close() {
@@ -111,6 +165,7 @@
   }
 
   closeButton.addEventListener('click', close);
+  window.addEventListener('blur', () => endHold());
   panel.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
@@ -124,7 +179,7 @@
       point(index);
       closeButton.focus();
     },
-    point, refresh,
+    point, refresh, beginHold, endHold, setFloating,
     setAutoVwap(options, points) {
       autoVwap = options ? {options, points} : null;
     }
