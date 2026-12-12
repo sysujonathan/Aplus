@@ -138,6 +138,14 @@ def validate_document(value):
                 raise ValueError('仓位分析风险单位无效')
             if str(web.get('qty_precision','default')) not in ('default', *map(str, range(9))):
                 raise ValueError('数量显示精度无效')
+        if 'crossLineVersion' in web:
+            if kind != 'vertical' or type(web['crossLineVersion']) is not int or web['crossLineVersion'] != 1:
+                raise ValueError('交叉线格式无效')
+            if any(key in web and type(web[key]) is not bool
+                   for key in ('crossLineShown', 'crossLineShowPrice', 'crossLineShowTime')):
+                raise ValueError('交叉线显示设置无效')
+            # Compatibility readers must not mistake a crossline for a lone vertical line.
+            obj['visible'] = False
         if 'regression' in web:
             from .regression_channel import validate_regression
             # Down-level clients only know the hidden carrier. Re-hiding it

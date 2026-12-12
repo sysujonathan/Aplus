@@ -579,7 +579,7 @@
         showToast(globalThis.AplusPitchfork.hint);return true;
       }
       if (value==='smile') return startTool(value) === true;
-      if (!['cross','cursor-dot','cursor-arrow','cursor-highlight','cursor-eraser','zoom','zoomOut','magnet','lock','text',...Object.keys(toolNames)].includes(value)) return false;
+      if (!['cross','cursor-dot','cursor-arrow','cursor-highlight','cursor-eraser','zoom','zoomOut','magnet','lock','text','crossLine',...Object.keys(toolNames)].includes(value)) return false;
       startTool(value, document.querySelector(`[data-tool="${value}"]`) || document.querySelector(`[data-favorite="${value}"]`)); return true;
     }
     if(kind==='visibility') {
@@ -732,7 +732,12 @@
   };
   const chartStateForRegression=window.aplusWorkspaceState;
   window.aplusWorkspaceState=()=>{const state=chartStateForRegression();
-    state.drawingCount-=window.AplusRegression?.absent(userObjects).length||0;return state;};
+    state.drawingCount-=window.AplusRegression?.absent(userObjects).length||0;
+    if (typeof crossLineClock === 'function' && crossLineClock()) {
+      state.drawingCount=Math.max(0,state.drawingCount-userObjects
+        .filter(o=>o.type==='crossLine'&&!crossLineAvailable(o)).length);
+    }
+    return state;};
   window.aplusWorkspaceDrawings = (objects, revision) => {
     if (pending || bridgeSaveFailed || activeDrawingTool || closingWorkspace) return false;
     const incoming=structuredClone(objects);

@@ -187,6 +187,9 @@ def drawing_to_frontend(obj, dates, timeframe="daily"):
         # trend line. This reader restores only the verified interactive tool.
         value["type"] = "regressionTrend"
         value["visible"] = value.get("regressionShown") is True
+    if kind == "vertical" and value.get("crossLineVersion") == 1:
+        value["type"] = "crossLine"
+        value["visible"] = value.get("crossLineShown") is True
     if kind == "path":
         value["points"] = [_front_point(point, dates, timeframe) for point in points]
         value["a"], value["b"] = value["points"][0], value["points"][-1]
@@ -196,7 +199,9 @@ def drawing_to_frontend(obj, dates, timeframe="daily"):
         value["stop"] = float(points[1][1])
     else:
         value["a"] = _front_point(points[0], dates, timeframe)
-        if len(points) > 1:
+        if value["type"] == "crossLine":
+            value["b"] = dict(value["a"])
+        elif len(points) > 1:
             value["b"] = _front_point(points[1], dates, timeframe)
         if kind in ("channel", "pitchfork") or (kind == "fib" and len(points) == 3):
             value["c"] = _front_point(points[2], dates, timeframe)
@@ -260,20 +265,24 @@ def drawing_from_frontend(value, rows):
         if not value.get("c"):
             raise ValueError("趋势型斐波那契扩展需要第三个锚点")
         points = [a, b, _store_point(value["c"], rows)]
-    elif kind in ("ray", "horizontal", "vertical", "up", "down", "text", "anchoredVwap", "anchoredVolumeProfile"):
+    elif kind in ("ray", "horizontal", "vertical", "crossLine", "up", "down", "text", "anchoredVwap", "anchoredVolumeProfile"):
         points = [a]
     else:
         points = [a, b]
     created_index = max(0, min(len(rows) - 1, int(value.get("createdAtIndex", len(rows) - 1))))
     levels = [float(item["value"]) for item in value.get("fibLevels", []) if item.get("enabled")]
+    stored_kind = {"regressionTrend": "trend", "crossLine": "vertical"}.get(kind, kind)
+    stored_web = {**value, "crossLineVersion": 1, "crossLineShown": bool(value.get("visible", True))} if kind == "crossLine" else value
+    if kind == "regressionTrend":
+        stored_web = {**value, "regressionShown": bool(value.get("visible", True))}
     return {
-        "id": str(value.get("id") or ""), "kind": "trend" if kind == "regressionTrend" else kind, "points": points,
+        "id": str(value.get("id") or ""), "kind": stored_kind, "points": points,
         "created_at": str(value.get("createdAtDate") or rows[created_index]["date"]),
         "color": str(value.get("color") or "#2962ff"),
-        "text": str(value.get("text") or ""), "visible": False if kind == "regressionTrend" else bool(value.get("visible", True)),
+        "text": str(value.get("text") or ""), "visible": False if kind in ("regressionTrend", "crossLine") else bool(value.get("visible", True)),
         "locked": bool(value.get("locked", False)), "width": int(value.get("width", 2)),
         "levels": levels or [0, .5, 1], "risk_budget": float(value.get("risk_budget", 1000)),
-        "web": _native({**value, "regressionShown": bool(value.get("visible", True))} if kind == "regressionTrend" else value),
+        "web": _native(stored_web),
     }
 
 
