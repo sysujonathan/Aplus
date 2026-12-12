@@ -225,6 +225,25 @@ class ChartSessionBridge:
                         current.rows = current.boot['bars'] = current.boot['series'][unit]
         return {'rows': rows, 'closeDates': close_dates}
 
+    def read_comparison_history(self, symbol, dataset, unit, start, before, session_token=None):
+        from .background_status import display_store
+        from .comparison_history import comparison_page
+
+        with self._lock:
+            self._check_token(session_token)
+            current = self.current
+            if current is None:
+                raise ValueError('尚未选择真实行情')
+        # ReadView makes snapshot reads read-only; the Tencent Store accessor itself is read-only.
+        from workbench.live_minutes import PERIODS
+        reader = self.store if unit in PERIODS else display_store(self.store)
+        result = comparison_page(reader, current.boot, symbol, dataset, unit, start, before)
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is not current:
+                raise ValueError('图表页面已切换')
+        return result
+
     def read_older_minutes(self, unit, before, session_token=None):
         with self._lock:
             self._check_token(session_token)

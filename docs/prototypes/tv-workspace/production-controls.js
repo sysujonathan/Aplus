@@ -454,7 +454,8 @@ document.querySelector('#saveIndicatorTemplate').onclick = () => changeIndicator
   document.querySelector('#indicatorTemplateName').value,displayIndicatorSettings(indicatorSettings));
 document.querySelector('#logPriceScale')?.addEventListener('click', toggleLogPriceScale);
 function collectChartData() {
-  const end = Math.min(bars.length, replayIndex + 1);
+  const unavailable = globalThis.document?.body.classList.contains('linked-replay-pending');
+  const end = unavailable ? 0 : Math.min(bars.length, replayIndex + 1);
   const unit = activeTimeframeUnit;
   const minute = /^m\d+$/.test(unit);
   const replay = replayActive || Boolean(linkedReplayCutoff);
@@ -496,9 +497,14 @@ function collectChartData() {
       add(label, values, options.offset);
     };
     band('自动锚定 VWAP', 0);
-    for (const multiplier of options.bands.filter(value => value > 0)) {
-      band(`VWAP 上轨 ${multiplier}`, multiplier);
-      band(`VWAP 下轨 ${multiplier}`, -multiplier);
+    const {bands} = options;
+    for (const [slot, multiplier] of bands.entries()) {
+      if (!(multiplier > 0)) continue;
+      // Keep existing headers for distinct multipliers; duplicates need their original slot.
+      const suffix = bands.indexOf(multiplier) === bands.lastIndexOf(multiplier)
+        ? multiplier : `${multiplier}（带 ${slot + 1}）`;
+      band(`VWAP 上轨 ${suffix}`, multiplier);
+      band(`VWAP 下轨 ${suffix}`, -multiplier);
     }
   }
   for (const {label, values} of globalThis.aplusTechnicalPanes?.readouts() ?? []) {
@@ -507,9 +513,11 @@ function collectChartData() {
   const now = Date.now();
   const heikinAshi = end > 0 && settings.chart_type === 'heikinAshi';
   const haColumns = heikinAshi ? ['平均 K 开盘', '平均 K 最高', '平均 K 最低', '平均 K 收盘'] : [];
+  const comparisonColumns = (globalThis.aplusComparisonColumns?.() ?? [])
+    .filter(column => !replay || column.historical === true);
   const numeric = value => Number.isFinite(value) ? value : null;
   return {symbol: chartBoot.symbol, period: unit,
-    indicators: [...haColumns, ...studies.map(study => study.label)],
+    indicators: [...haColumns, ...studies.map(study => study.label), ...comparisonColumns.map(column => column.label)],
     rows: bars.slice(0, end).map((bar, index) => {
       const reference = !replay && !minute && index === end - 1 && chartBoot.dailyReference;
       const partialReplay = replay && cutoff && timeframeCloses?.[bar.date] > cutoff;
@@ -525,7 +533,8 @@ function collectChartData() {
         adjustment || '口径待确认', status,
         volume === null ? '缺失' : bar.volumePartial ? '部分' : '完整',
         ...(heikinAshi ? [numeric(ha?.open), numeric(ha?.high), numeric(ha?.low), numeric(ha?.close)] : []),
-        ...studies.map(({values, shift}) => index - shift < end ? numeric(values[index - shift]) : null)];
+        ...studies.map(({values, shift}) => index - shift < end ? numeric(values[index - shift]) : null),
+        ...comparisonColumns.map(({closes}) => numeric(closes?.get(bar.date)))];
     })};
 }
 
@@ -533,7 +542,16 @@ let savingChartData = false;
 async function downloadChartData() {
   if (savingChartData) return;
   savingChartData = true;
+  const identity = chartBoot.identity, token = chartBoot.sessionToken, unit = activeTimeframeUnit;
+  const replayClock = () => linkedReplayCutoff || (replayActive ? replayCutoffDate || bars[replayIndex]?.date : null);
+  const selectedClock = replayClock();
   try {
+    await window.aplusLoadComparisonHistory?.(true);
+    if (identity !== chartBoot.identity || token !== chartBoot.sessionToken || unit !== activeTimeframeUnit ||
+        replayClock() !== selectedClock) {
+      showToast('图表或回放时点已切换，请重新导出');
+      return;
+    }
     const data = collectChartData();
     if (!data.rows.length) {
       showToast('当前图表没有可导出的 K 线');

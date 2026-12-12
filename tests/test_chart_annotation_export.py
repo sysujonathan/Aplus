@@ -82,5 +82,8 @@ def test_rendered_object_export_js_contract():
     if not node:
         pytest.skip('Node.js is required for the chart script tests')
     script = Path(__file__).with_name('chart_annotation_export.cjs')
-    run = subprocess.run([node, str(script)], capture_output=True, text=True, encoding='utf-8', timeout=20)
+    try:
+        run = subprocess.run([node, str(script)], capture_output=True, text=True, encoding='utf-8', timeout=20)
+    except subprocess.TimeoutExpired as exc:
+        pytest.fail(f'Annotation contract exceeded 20s; stdout={exc.stdout!r}; stderr={exc.stderr!r}')
     assert run.returncode == 0, run.stdout + run.stderr

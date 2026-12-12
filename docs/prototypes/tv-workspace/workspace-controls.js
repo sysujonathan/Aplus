@@ -219,34 +219,113 @@
   comparisonLegend.hidden = true;
   document.querySelector('.chart-wrap').append(comparisonLegend);
   const comparisonColors = ['#bda0ff','#5bd7b2','#ffb454','#65baff','#f589b4'];
-  let comparisonIdentity = chartBoot.identity;
+  let comparisonIdentity = chartBoot.identity, comparisonToken = chartBoot.sessionToken;
   const minutePeriod = () => /^m\d+$/.test(activeTimeframeUnit);
   const compatibleComparison = value => minutePeriod()
-    ? !chartBoot.externalMarket && value.minuteSource === '腾讯分钟行情' && value.minuteAdjustment === '不复权'
+    ? !chartBoot.externalMarket && (!chartBoot.live?.source || chartBoot.live.source === '腾讯分钟行情') &&
+      (!chartBoot.live?.adjustment || chartBoot.live.adjustment === '不复权') &&
+      value.minuteSource === '腾讯分钟行情' && value.minuteAdjustment === '不复权'
     : value.source === chartBoot.source && value.adjustment === chartBoot.adjustment;
   function refreshComparisonIdentity() {
-    if (comparisonIdentity !== chartBoot.identity) {
+    if (comparisonIdentity !== chartBoot.identity || comparisonToken !== chartBoot.sessionToken) {
       comparisons.clear();
       comparisonLegend.replaceChildren();
       comparisonIdentity = chartBoot.identity;
+      comparisonToken = chartBoot.sessionToken;
     }
   }
-  window.aplusComparisonCloses = date => {
+  const comparisonReplay = () => replayActive || (typeof linkedReplayCutoff !== 'undefined' && Boolean(linkedReplayCutoff));
+  const minuteStamp = stamp => typeof stamp === 'string' ?
+    (stamp.length === 10 ? stamp + ' 15:00' : stamp.slice(0,16).replace('T',' ')) : '';
+  const comparisonClock = () => minuteStamp(
+    (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff) ||
+    (typeof replayCutoffDate !== 'undefined' && replayCutoffDate));
+  const archival = item => item.history?.version === 1;
+  // Never promote an intraday live update (or a terminal partial week/month) into a historical close.
+  function pricesFor(item) {
+    if (!compatibleComparison(item)) return null;
+    const unit = activeTimeframeUnit;
+    if (!comparisonReplay()) return item.series[unit];
+    if (!archival(item)) return null;
+    const clock = comparisonClock(), cached = item.replayMaps[unit];
+    if (cached?.clock === clock) return cached.prices;
+    const prices = new Map();
+    for (const [date, row] of item.closed[unit] || []) {
+      if (clock && row.at <= clock) prices.set(date, row.close);
+    }
+    item.replayMaps[unit] = {clock, prices};
+    return prices;
+  }
+  function addHistory(item, unit, rows, older = false) {
+    const series = item.series[unit] ||= new Map(), closed = item.closed[unit] ||= new Map();
+    for (const row of rows) {
+      if (!Number.isFinite(row.close) || typeof row.date !== 'string') continue;
+      if (!older || !series.has(row.date)) series.set(row.date, row.close);
+      if (archival(item) && row.confirmedAt) closed.set(row.date, {close:row.close, at:minuteStamp(row.confirmedAt)});
+    }
+    delete item.replayMaps[unit];
+  }
+  // Each pane pins the selected snapshot. Only fetch earlier real closes for the newly exposed
+  // chart range. A request that finishes after a switch/removal cannot mutate the new selection.
+  async function fillHistory(item, unit, start, retry) {
+    const edge = item.history?.older?.[unit];
+    if (!edge || !start || edge.before <= start || edge.before <= edge.first) return;
+    if (item.pending[unit]) await item.pending[unit];
+    if (item.pending[unit]) return fillHistory(item, unit, start, retry);
+    if (edge.before <= start || edge.before <= edge.first || comparisons.get(item.symbol) !== item) return;
+    if (!retry && item.failed[unit] === start) return;
+    const id = chartBoot.identity, token = chartBoot.sessionToken;
+    const current = () => id === chartBoot.identity && token === chartBoot.sessionToken && comparisons.get(item.symbol) === item;
+    const target = start > edge.first ? start : edge.first;
+    const task = (async () => {
+      try {
+        while (current() && edge.before > target) {
+          const before = edge.before;
+          const api = window.pywebview?.api;
+          if (!api?.read_comparison_history) throw Error('比较历史读取入口不可用');
+          const page = await api.read_comparison_history(item.symbol, item.history.dataset, unit, target, before, token);
+          if (!current()) return;
+          if (!Array.isArray(page?.rows) || typeof page.before !== 'string' || page.before < target || page.before >= before ||
+              page.rows.some(row => !row || row.date < page.before || row.date >= before)) throw Error('比较行情分页不匹配');
+          addHistory(item, unit, page.rows, true);
+          edge.before = page.before;
+        }
+        delete item.failed[unit];
+      } catch (error) {
+        if (current()) {
+          item.failed[unit] = start;
+          throw error;
+        }
+      }
+    })();
+    item.pending[unit] = task;
+    try { await task; }
+    finally {
+      if (item.pending[unit] === task) delete item.pending[unit];
+      if (current() && activeTimeframeUnit === unit) renderWorkspace();
+    }
+  }
+  window.aplusLoadComparisonHistory = async (retry = false) => {
     refreshComparisonIdentity();
-    if (replayActive) return [];
-    return [...comparisons.values()].filter(compatibleComparison)
-      .map(item => [item.symbol, item.series[activeTimeframeUnit]?.get(date)]);
+    const unit = activeTimeframeUnit, start = chartBoot.series?.[unit]?.[0]?.date;
+    await Promise.all([...comparisons.values()].filter(compatibleComparison)
+      .map(item => fillHistory(item, unit, start, retry)));
+  };
+  window.aplusComparisonColumns = () => {
+    refreshComparisonIdentity();
+    return [...comparisons.values()].filter(item => !comparisonReplay() || archival(item))
+      .map(item => ({label:`${item.symbol} 收盘`, closes:pricesFor(item), historical:comparisonReplay() && archival(item)}));
   };
   const priceAxisWidth = 62;
   window.aplusComparisonScales = (rows, width, right = 61) => {
     refreshComparisonIdentity();
-    if (replayActive) return [];
+    void window.aplusLoadComparisonHistory().catch(() => {}); // Legend reports failures; export retries explicitly.
     const limit = Math.max(0, Math.floor((width - right - 151) / priceAxisWidth));
     const axes = [];
     for (const item of comparisons.values()) {
       if (axes.length >= limit) break;
       if (item.mode !== 'price' || !compatibleComparison(item)) continue;
-      const prices = item.series[activeTimeframeUnit];
+      const prices = pricesFor(item);
       const points = [];
       rows.forEach((row, index) => {
         const price = prices?.get(row.date);
@@ -263,13 +342,11 @@
   };
   function comparisonReturns(rows, mode) {
     refreshComparisonIdentity();
-    if (replayActive) return null;
-    const eligible = [...comparisons.values()].filter(item => item.mode === mode && compatibleComparison(item) &&
-      item.series[activeTimeframeUnit]?.size);
+    const eligible = [...comparisons.values()].filter(item => item.mode === mode && pricesFor(item)?.size);
     if (!eligible.length) return null;
     const matched = [];
     rows.forEach((row, index) => {
-      if (row.close > 0 && eligible.every(item => item.series[activeTimeframeUnit].get(row.date) > 0)) {
+      if (row.close > 0 && eligible.every(item => pricesFor(item).get(row.date) > 0)) {
         matched.push({row,index});
       }
     });
@@ -286,7 +363,7 @@
       return {symbol,color,points};
     };
     const lines = [line(null, '#d8dce4', row=>row.close),
-      ...eligible.map(item => line(item.symbol,item.color,row=>item.series[activeTimeframeUnit].get(row.date)))];
+      ...eligible.map(item => line(item.symbol,item.color,row=>pricesFor(item).get(row.date)))];
     return {base:matched[0].row.close, date:matched.at(-1).row.date, low, high, lines};
   }
   let priceView = null;
@@ -304,20 +381,22 @@
   window.aplusSharedComparison = rows => comparisonReturns(rows, 'shared');
   window.aplusComparisonPane = (rows, top, bottom, axes = [], left = 8, shared = null, formatShared) => {
     refreshComparisonIdentity();
-    comparisonLegend.hidden = !comparisons.size || replayActive;
+    comparisonLegend.hidden = !comparisons.size || (comparisonReplay() && ![...comparisons.values()].some(archival));
     if (comparisonLegend.hidden) return null;
     const pane = bottom - top >= 130 ? comparisonReturns(rows, 'percent') : null;
     const height = pane ? Math.min(110, Math.round((bottom - top) * .27)) : 0;
     comparisonLegend.style.left = `${left + 4}px`;
     comparisonLegend.style.top = `${pane ? bottom - height + 3 : top + 24}px`;
     for (const item of comparisons.values()) {
+      item.wrapper.hidden = comparisonReplay() && !archival(item);
+      if (item.wrapper.hidden) continue;
       const group = item.mode === 'shared' ? shared : pane;
       const line = group?.lines.find(line => line.symbol === item.symbol);
       const value = line?.points.at(-1).pct;
-      const live = item.live[activeTimeframeUnit];
+      const live = !comparisonReplay() && item.live[activeTimeframeUnit];
       const axis = axes.find(axis => axis.symbol === item.symbol);
       const last = axis?.points.at(-1);
-      const available = compatibleComparison(item) && item.series[activeTimeframeUnit]?.size;
+      const available = pricesFor(item)?.size;
       const missing = !available ? '当前周期无同口径行情'
         : item.mode === 'shared' ? '共同K线不足' : '需共同K线或更大图格';
       const relativeLabel = value == null ? null
@@ -325,8 +404,9 @@
       const label = item.mode === 'price'
         ? `${item.symbol} · ${last ? comparisonPrice(last.price) : missing}`
         : relativeLabel == null ? `${item.symbol} · ${missing}` : `${item.symbol} ${relativeLabel}`;
-      item.label.textContent = `${label}${live?.unavailable ? ' · 待刷新' : ''}`;
-      item.label.title = `共同读数截至 ${last?.date || (line ? group.date : '无')}，比较行情末柱 ${live?.asof || '见本地行情'}`;
+      item.label.textContent = `${label}${item.failed[activeTimeframeUnit] ? ' · 历史补载失败' : live?.unavailable ? ' · 待刷新' : ''}`;
+      item.label.title = comparisonReplay() ? `已确认历史行情 · 回放截至 ${comparisonClock()}`
+        : `共同读数截至 ${last?.date || (line ? group.date : '无')}，比较行情末柱 ${live?.asof || '见本地行情'}`;
     }
     if (!pane) return null;
     const padding = Math.max(.1, pane.high - pane.low) * .08;
@@ -426,8 +506,12 @@
     }
     if (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff &&
         !document.querySelector('#linkedReplayCurtain').hidden) return false;
+    if (kind === 'floatingDataWindow' && typeof value === 'boolean') {
+      window.aplusChartDataWindow.setFloating(value);
+      return true;
+    }
     if(kind==='compare') {
-      if (!value?.series || !value.symbol || !compatibleComparison(value) || replayActive) return false;
+      if (!value?.series || !value.symbol || !compatibleComparison(value) || (comparisonReplay() && !archival(value))) return false;
       if (!comparisons.has(value.symbol) && comparisons.size === comparisonColors.length) {
         showToast('最多同时比较五个标的，请先移除一个');
         return false;
@@ -456,9 +540,9 @@
         wrapper.append(label, picker, remove);
         comparisonLegend.append(wrapper);
       }
-      const series = Object.fromEntries(Object.entries(value.series).map(([unit,rows]) =>
-        [unit,new Map(rows.map(row=>[row.date,row.close]))]));
-      const item = {...value,color,label,picker,wrapper,series,live:{},mode:old?.mode || 'percent'};
+      const item = {...value,color,label,picker,wrapper,series:{},closed:{},replayMaps:{},
+        pending:{},failed:{},live:{},mode:old?.mode || 'percent'};
+      for (const [unit, rows] of Object.entries(value.series)) addHistory(item, unit, rows);
       picker.value = item.mode;
       picker.onchange = () => {
         item.mode = picker.value;
@@ -470,7 +554,7 @@
     }
     if (kind === 'compareLive') {
       const item = comparisons.get(value?.symbol);
-      if (!item || value.unit !== activeTimeframeUnit || !minutePeriod() || replayActive ||
+      if (!item || value.unit !== activeTimeframeUnit || !minutePeriod() || comparisonReplay() ||
           !compatibleComparison(item)) return true;
       const current = item.live[value.unit];
       if (value.unavailable) {
@@ -480,8 +564,9 @@
         const existing = item.series[value.unit] || new Map();
         if ([...existing.keys()].some(date => date > value.asof)) return true;
         for (const row of value.rows) existing.set(row.date, row.close);
-        const dates = [...existing.keys()].sort();
-        item.series[value.unit] = new Map(dates.slice(-8000).map(date=>[date,existing.get(date)]));
+        const onlyLive = [...existing.keys()].filter(date => !item.closed[value.unit]?.has(date)).sort();
+        for (const date of onlyLive.slice(0,Math.max(0, onlyLive.length - 8000))) existing.delete(date);
+        item.series[value.unit] = existing;
         item.live[value.unit] = {asof:value.asof};
       }
       renderWorkspace();
@@ -629,6 +714,7 @@
       tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
       locked:Boolean(indicatorSettings.lock_drawings),hidden,
       removeLocked:Boolean(indicatorSettings.remove_locked),
+      floatingDataWindow:indicatorSettings.floating_data_window !== false,
       drawingCount:userObjects.length,indicatorCount:Number(Boolean(indicatorSettings.ema))+
         Number(Boolean(indicatorSettings.auto_vwap?.enabled))+
         Number(Boolean(indicatorSettings.volume))+(indicatorSettings.extra_emas?.length||0)+
