@@ -9,7 +9,7 @@ import uuid
 
 import pandas as pd
 
-from .chart_technical_studies import (RSI_DIVERGENCE_CONDITIONS, rsi_divergences, technical_alert_study,
+from .chart_technical_studies import (RSI_DIVERGENCE_CONDITIONS, mainland_symbol, rsi_divergences, technical_alert_study,
                                       technical_alert_values, valid_study_threshold)
 
 TOOLS = [('fib', '斐波那契'), ('long', '多头测算'), ('ray', '水平射线'),
@@ -157,6 +157,8 @@ def validate_document(value):
             raise ValueError('提醒口径无效')
         if alert['target'] == 'technical':
             alert['study'] = technical_alert_study(alert.get('study'))
+            if alert['study']['kind'] == 'weeklyPivots' and (alert.get('timeframe') != 'daily' or not mainland_symbol(alert.get('code'))):
+                raise ValueError('传统周枢轴仅支持具有交易日历的A股日线')
             valid = (alert['condition'] in RSI_DIVERGENCE_CONDITIONS and float(alert['value']) == 0
                      if alert['study']['plot'] == 'divergence'
                      else alert['condition'] in LINE_ALERT_CONDITIONS
