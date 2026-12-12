@@ -173,14 +173,15 @@ window.aplusSwitchContext=async()=>{if(switching)return;switching=true;try{
 }catch(e){switching=false;await window.pywebview.api.cancel_context_switch(String(e));}};
 window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', encoding='utf-8')
         return page, target
-    for name in ("prototype.css", "historical-bars-v2.js", "prototype.js",
+    for name in ("chart-xabcd.js", "prototype.css", "historical-bars-v2.js", "prototype.js",
                  "chart-session-profile.js", "session-profile-view.js",
-                 "chart-coordinates.js", "chart-indicators.js", "chart-position.js", "chart-range.js", "chart-volume-profile.js",
-                 "drawing-settings.js", "drawing-quickbar.js", "chart-price-movement.js", "price-movement-view.js",
+                 "chart-pitchfork.js", "chart-coordinates.js", "chart-indicators.js", "chart-position.js", "chart-range.js", "chart-volume-profile.js",
+                 "chart-annotation-export.js", "drawing-settings.js", "drawing-quickbar.js", "chart-price-movement.js", "price-movement-view.js",
                  "prototype-interactions.js", "production-controls.js", "chart-palette.js", "workspace-controls.js"):
         shutil.copyfile(ASSETS / name, target / name)
-    for name in ("chart-technical-studies.js", "technical-study-panes.js"):
+    for name in ("chart-technical-studies.js", "technical-study-panes.js", "chart-replay-practice.js", "custom-minute-view.js"):
         shutil.copyfile(ASSETS / name, target / name)
+    shutil.copyfile(ASSETS / "chart-fib-time.js", target / "chart-fib-time.js")
     chart_script = (target / "prototype.js").read_text(encoding="utf-8")
     chart_script = chart_script.replace("const bars = [", "const demoBars = [", 1)
     chart_script = chart_script.replace(
@@ -191,6 +192,7 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
         1,
     )
     (target / "prototype.js").write_text(chart_script, encoding="utf-8")
+    shutil.copyfile(ASSETS / 'chart-profile-periods.js', target / 'chart-profile-periods.js')
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
     encoded = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
     html = html.replace(
@@ -202,6 +204,8 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
     from workbench.branding import application_icon
     shutil.copyfile(application_icon(), target / 'app.ico')
     shutil.copyfile(ASSETS / 'chart-data-window.js', target / 'chart-data-window.js')
+    shutil.copyfile(ASSETS / 'public-footprint-view.js', target / 'public-footprint-view.js')
+    shutil.copyfile(ASSETS / 'estimated-footprint-view.js', target / 'estimated-footprint-view.js')
     if boot.get('embedded'):
         html = html.replace('<body>', '<body class="embedded">')
     # The same slot reloads after switching symbols. Give changed assets new
@@ -251,6 +255,15 @@ def run_session(session_path):
                                        background_color="#0b0b0b")
         close_guard = ChartCloseGuard(window, bridge)
         from .chart_snapshot import copy_chart_png, copy_snapshot_link, local_chart_png, open_snapshot_in_browser, save_chart_png
+        from .chart_share import SnapshotUI
+        def choose_share_file(kind, filename):
+            if kind == 'open':
+                return window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=False,
+                                                  file_types=('Aplus 固定快照 (*.apchart)',))
+            return window.create_file_dialog(webview.FileDialog.SAVE, save_filename=filename,
+                      file_types=(('只读网页 (*.html)' if kind == 'html' else 'Aplus 固定快照 (*.apchart)'),))
+        share_ui = SnapshotUI(bridge, embedded, choose_share_file)
+        window.expose(share_ui.preview_chart_share, share_ui.open_chart_share, share_ui.save_chart_share)
         bridge._copy_snapshot = lambda data: copy_chart_png(data, int(window.native.Handle.ToInt64()))
         def save_snapshot(data, filename, session_token=None):
             if embedded:
@@ -271,10 +284,34 @@ def run_session(session_path):
 
             if embedded:
                 bridge._check_token(session_token)
-            return save_chart_csv(data, lambda name: window.create_file_dialog(
-                webview.FileDialog.SAVE, save_filename=name, file_types=('CSV 数据 (*.csv)',)))
+            def choose(name):
+                return window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
+                                                 file_types=('CSV 数据 (*.csv)',))
+            if isinstance(data, dict) and data.get('kind') == 'tencentEstimatedFootprint':
+                from .estimated_footprint import export
+                def selected(token):
+                    return bool(window.evaluate_js('Boolean(window.AplusEstimatedFootprint?.selected(' + json.dumps(token) + '))'))
+                return export(bridge, data, choose, session_token, selected)
+            if isinstance(data, dict) and data.get('kind') == 'officialBtcFootprint':
+                from .chart_export import export_official_footprint
+                return export_official_footprint(bridge, data, choose, session_token)
+            return save_chart_csv(data, choose)
 
-        window.expose(save_snapshot, local_snapshot, save_chart_data)
+        def save_chart_annotations(data, session_token=None):
+            from .chart_annotation_export import save_chart_annotations as save_annotations
+
+            def choose(name):
+                if embedded:
+                    bridge._check_token(session_token)
+                path = window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
+                                                 file_types=('标注 CSV (*.csv)',))
+                if embedded and path:
+                    bridge._check_token(session_token)
+                return path
+
+            return save_annotations(data, choose)
+
+        window.expose(save_snapshot, local_snapshot, save_chart_data, save_chart_annotations)
         if embedded:
             def cancelled():
                 request_token = close_guard.request_token

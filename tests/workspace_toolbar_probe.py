@@ -366,6 +366,64 @@ def child(session):
                             ? true : {step:'closing panel', hidden:panel.hidden, queued:bridgeSaveChain !== saveQueue};
                         })()""")
                         assert result is True,result
+                    elif operation=='floating-data-window':
+                        enabled = 'true' if request['enabled'] else 'false'
+                        expression = """window.floatingProbe=null;
+                          (async () => {
+                            const popup=document.querySelector('#floatingChartData');
+                            const panel=document.querySelector('#chartDataWindow');
+                            const originalCapture=canvas.setPointerCapture;
+                            const pause=()=>new Promise(resolve=>setTimeout(resolve,430));
+                            const view=canvas._view, rect=canvas.getBoundingClientRect();
+                            const rows=view.rows.map((_,i)=>Math.round(rect.left+view.xGlobal(view.begin+i)));
+                            const heights=[.1,.2,.35,.5,.65,.8,.9].map(fraction=>
+                              Math.round(rect.top+view.top+view.plotHeight*fraction));
+                            const sample=heights.flatMap(y=>rows.map(x=>({x,y}))).find(({x,y})=>
+                              x-rect.left>=view.left && x-rect.left<=view.width-view.right-10 &&
+                              !hitRegion(x-rect.left,y-rect.top));
+                            if(!sample) return {step:'empty plot point',width:view.width,left:view.left,right:view.right,
+                              top:view.top,height:view.plotHeight,rows:rows.length,span:[rows[0],rows.at(-1)]};
+                            const {x,y}=sample;
+                            const send=(type,delta=0)=>canvas.dispatchEvent(new PointerEvent(type,{
+                              button:0,pointerId:12,pointerType:'mouse',
+                              clientX:x+delta,clientY:y,
+                              bubbles:true
+                            }));
+                            canvas.setPointerCapture=()=>{};
+                            try {
+                              const saveQueue=bridgeSaveChain;
+                              send('pointerdown');send('pointerup');await pause();
+                              if(!popup.hidden) return 'short click opened tooltip';
+                              send('pointerdown');
+                              if(!popup.hidden) return 'tooltip opened immediately';
+                              await pause();
+                              if(popup.hidden===ENABLED) return 'hold preference';
+                              if(ENABLED) {
+                                const point=eventPoint({clientX:x,clientY:y});
+                                const index=Math.round(point.index);
+                                if(!popup.querySelector('p').textContent.includes(bars[index].date)) return 'hover date';
+                                const fields=Object.fromEntries([...popup.querySelectorAll('dl>div')]
+                                  .map(line=>[line.firstElementChild.textContent,line.lastElementChild.textContent]));
+                                if(fields.收盘!==chartPrice(bars[index].close)) return 'hold close';
+                                const bounds=popup.getBoundingClientRect();
+                                if(bounds.left<rect.left || bounds.right>rect.right || bounds.bottom>rect.bottom)
+                                  return 'floating window clipped';
+                              }
+                              send('pointerup');
+                              if(!popup.hidden) return 'release leaves tooltip visible';
+                              send('pointerdown');send('pointermove',12);send('pointercancel',12);
+                              await pause();
+                              if(!popup.hidden || !panel.hidden || bridgeSaveChain!==saveQueue)
+                                return 'pan, panel or save side effect';
+                              return true;
+                            } finally { canvas.setPointerCapture=originalCapture; }
+                          })().then(value=>window.floatingProbe=value,error=>window.floatingProbe=String(error));"""
+                        window.evaluate_js(expression.replace('ENABLED',enabled))
+                        deadline=time.monotonic()+8
+                        while (result := window.evaluate_js('window.floatingProbe')) is None:
+                            assert time.monotonic()<deadline,'floating data window probe timed out'
+                            time.sleep(.05)
+                        assert result is True,result
                     elif operation=='relative-price-axis':
                         assert window.evaluate_js("""(() => {
                           function selectMode(label) {
@@ -455,6 +513,7 @@ def child(session):
                           }
                         })()""")
                         assert result is True,result
+                        assert window.evaluate_js((ROOT/'tests/footprint_stack_workspace.js').read_text(encoding='utf-8')) is True
                     elif operation=='normalize-shared-comparison':
                         assert window.evaluate_js("""(() => {
                           const check=(value,message)=>{if(!value)throw Error(message);};
@@ -477,7 +536,8 @@ def child(session):
                           for (const [symbol,factor] of [['fixtureA',4],['fixtureB',7]]) {
                             check(window.aplusWorkspaceCommand({kind:'compare',value:{
                               symbol,source:chartBoot.source,adjustment:chartBoot.adjustment,
-                              series:{daily:rows.map(row=>({date:row.date,close:row.close*factor}))}
+                              series:{daily:rows.filter((_,i)=>symbol!=='fixtureB'||i!==1)
+                                .map(row=>({date:row.date,close:row.close*factor}))}
                             }}),'comparison command');
                           }
                           const legend=document.querySelector('.comparison-legend');
@@ -501,6 +561,20 @@ def child(session):
                           }
                           check(indicatorSettings.price_scale==='log'&&indicatorSettings.comparison_scale==='index100',
                             'shared choice preserved independently');
+                          const {indicators,rows:exported}=collectChartData();
+                          const a=indicators.indexOf('fixtureA 收盘')+10, b=indicators.indexOf('fixtureB 收盘')+10;
+                          const aligned=exported.find(row=>row[0]===rows[1].date);
+                          check(a>=10 && b>=10 && aligned[a]===rows[1].close*4 && aligned[b]===null,'comparison CSV date alignment');
+                          const indexOfRow=bars.findIndex(row=>row.date===rows[1].date);
+                          window.aplusChartDataWindow.open(indexOfRow);
+                          const fields=Object.fromEntries([...document.querySelectorAll('#chartDataValues>div')]
+                            .map(row=>[row.firstElementChild.textContent,row.lastElementChild.textContent]));
+                          check(fields['fixtureA 收盘']===String(aligned[a]) && fields['fixtureB 收盘']==='—','side panel comparison');
+                          document.querySelector('#closeChartDataWindow').click();
+                          enterReplay(indexOfRow);
+                          const replay=collectChartData();
+                          check(replay.rows.length===indexOfRow+1 && !replay.indicators.includes('fixtureA 收盘'),'no live comparison in replay');
+                          leaveReplay(false);
                           for(const button of [...legend.querySelectorAll('button')])button.click();
                           check(canvas._view.logarithmic&&priceZoom===1.5&&priceCenterOffset===.03,'restored price viewport');
                           axisMenu()['线性价格轴'].click();
@@ -539,6 +613,15 @@ def child(session):
                           if (!value) return false;
                           value.value=VALUE;
                           value.dispatchEvent(new Event('change'));
+                          if(SETTING!=='lineBreak_lines'){
+                            const mode=()=>document.querySelector('#chartControlBody select');
+                            for(const key of ['initialATR','lastPercent','fixed']){
+                              const choice=mode();if(!choice)return false;
+                              choice.value=key;choice.dispatchEvent(new Event('change'));
+                              const title=surface.getAttribute('aria-label')||'';
+                              if(!title.includes({initialATR:'起始 ATR',lastPercent:'截至当前收盘 1%',fixed:'固定步长'}[key]))return false;
+                            }
+                          }
                           closeWorkspaceModal();
                           const full=surface.toDataURL('image/png');
                           enterReplay(24);
@@ -549,6 +632,15 @@ def child(session):
                           return indicatorSettings[SETTING]===VALUE && !panel.hidden;
                         })()""".replace('SETTING', json.dumps(setting)).replace('VALUE', json.dumps(value))
                         assert window.evaluate_js(expression)
+                    elif operation=='trade-tape':
+                        window.evaluate_js("window.aplusTestTapeResult = null; true")
+                        window.evaluate_js((ROOT/'tests'/'trade_tape_workflow.js').read_text(encoding='utf-8'))
+                        result=None
+                        for _ in range(80):
+                            result=window.evaluate_js("window.aplusTestTapeResult")
+                            if result:break
+                            time.sleep(.04)
+                        assert result and result.get('ok'),result
                     elif operation=='time-chart':
                         assert window.evaluate_js("document.querySelector('#priceMovementView').hidden")
                     elif operation!='inspect':raise AssertionError('unknown probe operation')
@@ -632,6 +724,12 @@ def run(folder):
                 export_host=grid._slots[1]._embedded
                 file=export_host.session.with_suffix('.export.csv')
                 ask(export_host,'export-studies')
+                comparison='sh.513000'
+                label=comparison+' 收盘'
+                assert export_host.command('compare',dict(symbol=comparison,source='tickflow',adjustment='前复权',
+                    series={'daily':[dict(date=dates[1],close=2.135123456),dict(date=dates[-1],close=2.144)]}))
+                wait(lambda:(export_host._last_workspace_state or {}).get('comparisonSymbols')==[comparison],
+                     'comparison confirmed on second chart')
                 menu=grid.controls._saved_layout_menu
                 item=next(i for i in range(menu.index('end')+1) if menu.type(i)=='command'
                           and menu.entrycget(i,'label')=='导出图表数据…')
@@ -643,6 +741,8 @@ def run(folder):
                 assert exported[-1]['时间']==dates[-1] and exported[0]['行情来源']=='tickflow'
                 atr = next(column for column in exported[0] if column.startswith('ATR 平均真实波幅'))
                 assert exported[0][atr] == '' and float(exported[-1][atr]) > 0
+                assert [row[label] for row in exported[:3]] == ['', '2.135123456', '']
+                assert exported[-1][label] == '2.144'
                 file.unlink()
                 ask(export_host,'export-replay')
                 menu.invoke(item)
@@ -652,12 +752,13 @@ def run(folder):
                 assert [row['时间'] for row in replay_export]==list(dates[:3])
                 assert all(row['K线状态']=='回放' and row['标的']==items[1].code for row in replay_export)
                 assert [row[atr] for row in replay_export] == [row[atr] for row in exported[:3]]
+                assert label not in replay_export[0]
                 assert not grid._slots[0]._embedded.session.with_suffix('.export.csv').exists()
                 ask(export_host,'leave-export-replay')
                 grid._active_slot=0
                 grid._refresh_active_styles()
             tools=grid.controls.drawing_tools;tools.refresh()
-            assert tools.ready and tools.favorites.winfo_ismapped()
+            wait(lambda:tools.ready and tools.favorites.winfo_ismapped(),f'{count}-pane toolbar acknowledgement')
             assert tools.favorites.winfo_manager()=='place'
             assert tools.favorites.place_info()['in'] is grid.host
             assert all(bool(slot.header.winfo_ismapped())==(count==1) for slot in grid._slots)
@@ -693,11 +794,12 @@ def run(folder):
                 for index,kind in enumerate(('ohlcBars','hlcBars','stepLine','heikinAshi',
                                              'hollowCandles','highLow','markedLine','hlcArea',
                                              'baseline','columns','volumeCandles','renko',
-                                             'lineBreak','kagi','pointFigure')):
+                                             'lineBreak','kagi','pointFigure','range','tradeTicks','tradeSeconds')):
                     menu.invoke(index)
                     wait(lambda:(host._last_workspace_state or {}).get('chartType')==kind,'chart type menu '+kind)
                     if kind=='baseline':ask(host,'change-baseline')
                     if kind in ('renko','lineBreak','kagi','pointFigure'):ask(host,'price-driven',kind=kind)
+                    if kind in ('range','tradeTicks','tradeSeconds'):ask(host,'trade-tape')
             grid.controls.chart_types['candles'].invoke()
             wait(lambda:(host._last_workspace_state or {}).get('chartType')=='candles','candles icon command')
             if count==1:ask(host,'time-chart')
@@ -738,11 +840,28 @@ def run(folder):
             assert data['count']==11 and all(c=='#cc33aa' for c in data['colors']),data
             if count == 1:
                 ask(host, 'data-window')
+                ask(host, 'floating-data-window', enabled=True)
             if count == 6:
+                for enabled in (False, True):
+                    wait(lambda:tools.ready and tools.active_key==(0,host.token)
+                         and tools.state.get('floatingDataWindow') is (not enabled), 'active cursor menu state')
+                    tools.menu('cross');root.update()
+                    label=('开启' if enabled else '关闭')+'浮动数据窗口'
+                    item=next(button for name,action,button in tools.popup._entries
+                              if action=='floatingDataWindow' and name==label)
+                    assert item.cget('state')=='normal'
+                    sequence=host._command_number
+                    item.invoke()
+                    assert host._command_number>sequence,'floating data window menu did not dispatch'
+                    wait(lambda:(host._last_workspace_state or {}).get('floatingDataWindow') is enabled,
+                         f'floating data window menu acknowledgement ({enabled})')
+                    if not enabled:
+                        ask(host, 'floating-data-window', enabled=False)
                 full_geometry = root.geometry()
                 root.geometry('960x740+30+30')
                 try:
                     wait(lambda: ask(host)['chartWidth'] <= 360, 'compact six-pane window')
+                    ask(host, 'floating-data-window', enabled=True)
                     ask(host, 'data-window')
                 finally:
                     root.geometry(full_geometry)

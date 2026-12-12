@@ -63,10 +63,20 @@ def test_session_volume_tpo_and_footprint_use_verified_minutes(tmp_path):
 
     page, target = _materialize_page(tmp_path / 'chart.json', {'production': True, 'embedded': True})
     html = page.read_text(encoding='utf-8')
-    for script in ('chart-session-profile.js', 'session-profile-view.js'):
+    for script in ('chart-session-profile.js', 'public-footprint-view.js', 'session-profile-view.js'):
         assert html.count(f'src="{script}?build=') == 1
         assert (target / script).read_bytes() == (PROTOTYPE / script).read_bytes()
     assert run_node('chart_session_profile.cjs')['ok']
+
+
+def test_advanced_session_periods_are_available_in_production_workspace(tmp_path):
+    from gui.chart_shell import _materialize_page
+
+    page, target = _materialize_page(tmp_path / 'periods.json', {'production': True, 'embedded': True})
+    name = 'chart-profile-periods.js'
+    assert page.read_text(encoding='utf-8').count(f'src="{name}?build=') == 1
+    assert (target / name).read_bytes() == (PROTOTYPE / name).read_bytes()
+    assert run_node('chart_profile_periods.cjs')['ok']
 
 
 def test_range_measurement_script_is_available_in_materialized_workspace(tmp_path):

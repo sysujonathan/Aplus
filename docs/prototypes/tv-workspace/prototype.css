@@ -266,12 +266,21 @@ svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-lineca
 .chart-data-window h2 { margin: 0; font-size: 13px; }
 .chart-data-window p { margin: 10px 12px; color: #acb4c0; font-size: 12px; }
 .chart-data-window dl { display: contents; }
-.chart-data-window dl > div {
+.floating-chart-data {
+  position: absolute; z-index: 10; box-sizing: border-box; width: min(260px, calc(100% - 8px));
+  max-height: calc(100% - 48px); overflow: hidden; pointer-events: none;
+  background: #20252e; color: #e6ebf2; border: 1px solid #596473; border-radius: 7px;
+  box-shadow: 0 4px 12px #0007;
+}
+.floating-chart-data p { margin: 7px 9px 5px; font-size: 12px; overflow-wrap: anywhere; }
+.floating-chart-data dl { margin: 0 0 4px; }
+.chart-data-window dl > div, .floating-chart-data dl > div {
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px;
   padding: 6px 12px; margin: 0; border-bottom: 1px solid #292d35; font-size: 12px;
 }
-.chart-data-window dt { color: #acb4c0; overflow-wrap: anywhere; }
-.chart-data-window dd { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.floating-chart-data dl > div { padding: 2px 9px; }
+:is(.chart-data-window,.floating-chart-data) dt { color: #acb4c0; overflow-wrap: anywhere; }
+:is(.chart-data-window,.floating-chart-data) dd { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .right-panel { width: 312px; flex: 0 0 312px; display: flex; flex-direction: column; border-left: 1px solid #303030; background: var(--panel); transition: width .18s, flex-basis .18s; }
 .right-panel.collapsed { width: 0; flex-basis: 0; overflow: hidden; border-left: 0; }
 .right-panel { overflow-y: auto; min-height: 0; }
@@ -662,3 +671,14 @@ body.workspace-multi .selected-object {overflow-y:hidden;scrollbar-width:thin}
   body.chart-production .reference-quote {display:none}
   body.chart-production .indicator-legend {top:8px}
 }
+
+dialog.fib-time-settings { background:#171b23;color:#edf1f7;border:1px solid #53616f;border-radius:7px;
+  padding:16px;max-height:82vh;overflow:auto;min-width:min(360px,85vw);font:13px 'Segoe UI',sans-serif; }
+dialog.fib-time-settings::backdrop { background:#04060a87; }
+dialog.fib-time-settings h3 { margin:0; } dialog.fib-time-settings p { max-width:360px; }
+dialog.fib-time-settings label { display:block;margin:5px 0; }
+dialog.fib-time-settings input:not([type=checkbox]) { color:inherit;background:#232936;border:1px solid #586776;padding:3px; }
+dialog.fib-time-settings fieldset { display:flex;gap:8px;border:1px solid #414e5c; }
+dialog.fib-time-settings fieldset input { max-width:145px; } dialog.fib-time-settings [role=alert] { color:#ffae88; }
+dialog.fib-time-settings footer { display:flex;justify-content:flex-end;gap:8px; }
+dialog.fib-time-settings button { padding:4px 12px; }

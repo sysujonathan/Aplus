@@ -42,6 +42,174 @@
     } else object.shareScope=scope(target);
     savePrototypeState(); updateObjectTree(); renderWorkspace();
   });
+  // Named positions live in the pane's own versioned Store document, not browser storage.
+  const stampOK = value => typeof value === 'string' && value.length <= 35 &&
+    /^\d{4}-\d{2}-\d{2}(?:[ T]\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?(?:Z|[+-]\d\d:\d\d)?)?$/.test(value);
+  const marks = (Array.isArray(chartBoot.state?.replayMarks) ? chartBoot.state.replayMarks : [])
+    .filter(m=>m && typeof m.name==='string' && m.name.trim() && m.name.length<=40 &&
+      typeof m.unit==='string' && stampOK(m.clock)).slice(0,30);
+  window.aplusNamedReplayMarks = () => marks.map(({name,unit,clock})=>({name,unit,clock}));
+  function restoreNamedMark(mark) {
+    if (linkedReplayCutoff) { showToast('请在发起回放的图格选择书签'); return false; }
+    const series = chartBoot.series || {}, data = series[mark.unit];
+    if (!data?.length) { showToast('书签的历史周期未加载；当前画面不变'); return false; }
+    const minute = /^m\d+$/.test(mark.unit), external = Boolean(chartBoot.externalMarket);
+    let confirmed = false, index = -1;
+    if (external) {
+      index = data.findIndex(row=>row.closeDate===mark.clock && Date.parse(row.closeDate)<=Date.now());
+      confirmed = index >= 0;
+    } else if (minute) {
+      index = data.findIndex(row=>(chartBoot.seriesCloseDates?.[mark.unit]?.[row.date] || row.date)===mark.clock);
+      confirmed = index >= 0;
+    } else {
+      confirmed = Boolean(series.daily?.some(row=>row.date===mark.clock && !row.forming &&
+        !row.dailyReference && !row.formingTail));
+    }
+    if (!confirmed) { showToast('书签时点缺少同一根历史柱；未跳到邻近日期'); return false; }
+    // Validate before mutating prior replay/view. Restore from the full source
+    // (a current replay might only contain a historical prefix/cross-period bar).
+    const frame = external ? {rows:structuredClone(data),index} :
+      AplusChartIndicators.replayFrame(series,mark.unit,mark.clock,chartBoot.seriesCloseDates);
+    if (frame.index<0) { showToast('没有可重现的历史柱'); return false; }
+    const before = replayActive ? preReplayView : {
+      count:viewCount, offset:viewOffset, priceZoom, priceCenterOffset,timeframe:activeTimeframeUnit,
+      ...window.aplusComparisonPriceView?.()};
+    if (mark.unit!==activeTimeframeUnit) {
+      // Replaying a different clock must not coerce dates through the prior replay.
+      if (replayActive) leaveReplay(false);
+      if (mark.unit!==activeTimeframeUnit && !switchProductionTimeframe(mark.unit,false)) return false;
+    }
+    clearInterval(replayTimer);replayTimer=null;replayPlaying=false;
+    preReplayView=before;replayActive=true;replayIndex=frame.index;replayCutoffDate=mark.clock;viewOffset=0;
+    bars.splice(0,bars.length,...frame.rows);
+    finishReplayEntry();return true;
+  }
+  function openReplayLedger() {
+    document.querySelector('#namedReplayLedger')?.remove();
+    const dialog=document.createElement('dialog');
+    dialog.id='namedReplayLedger';
+    dialog.setAttribute('aria-label','回放书签');
+    Object.assign(dialog.style,{background:'#1b202b',color:'#dde1ea',padding:'16px',maxWidth:'92%',
+      maxHeight:'80%',overflow:'auto',border:'1px solid #555'});
+    const title=document.createElement('strong');title.textContent='本图回放书签';
+    const description=document.createElement('p');description.textContent='按布局、图格、标的和行情口径保存；恢复到原周期和时钟，不用最近数据代替。';
+    const rows=document.createElement('div'),name=document.createElement('input'),hint=document.createElement('p');
+    hint.setAttribute('role','status');name.placeholder='书签名称';name.maxLength=40;name.setAttribute('aria-label','书签名称');
+    const button=(text,action)=>{const b=document.createElement('button');b.type='button';b.textContent=text;
+      b.addEventListener('click',action);return b;};
+    const draw=()=>{
+      rows.replaceChildren();
+      for (const m of marks) {
+        const line=document.createElement('p'),label=document.createElement('span');
+        label.textContent=m.name+' · '+m.unit+' · '+m.clock+' ';
+        line.append(label,button('恢复',()=>{if(restoreNamedMark(m))dialog.close();else hint.textContent='原时点未恢复，请检查图表所载历史与周期。';}),
+          button('删除',()=>{marks.splice(marks.indexOf(m),1);savePrototypeState();draw();}));
+        rows.append(line);
+      }
+      if(!marks.length) rows.textContent='尚无命名书签。';
+    };
+    const save=button('保存当前回放点',()=>{
+      if(!replayActive || linkedReplayCutoff || replayPlaying || !stampOK(replayCutoffDate)){
+        hint.textContent='请先暂停主图回放，再保存书签。';return;
+      }
+      const label=name.value.trim();if(!label || marks.some(m=>m.name===label)){
+        hint.textContent='请输入不重复的书签名。';return;
+      }
+      if(marks.length>=30){hint.textContent='本图已有 30 个书签，请先删除不用的条目。';return;}
+      marks.push({name:label,unit:activeTimeframeUnit,clock:replayCutoffDate});
+      savePrototypeState();name.value='';hint.textContent='已提交本机保存，请留意图表保存状态。';draw();
+    });
+    dialog.addEventListener('close',()=>dialog.remove());
+    dialog.append(title,description,rows,name,save,hint,button('关闭',()=>dialog.close()));
+    document.body.append(dialog);draw();dialog.showModal();
+  }
+  // A pin is an independently valued research series, never a tradable OHLC symbol.
+  let spreadStudy = null, spreadLabel = null;
+  const spreadClock = () => (typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff) ||
+    (typeof replayCutoffDate!=='undefined' && replayCutoffDate) || null;
+  const spreadBlind = () => replayActive || Boolean(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff);
+  const spreadEligible = item => item && item.identity===chartBoot.identity && item.source===chartBoot.source &&
+    item.adjustment===chartBoot.adjustment && !chartBoot.externalMarket && activeTimeframeUnit==='daily' &&
+    !['renko','lineBreak','kagi','pointFigure','footprint','range'].includes(indicatorSettings.chart_type) &&
+    item.blind===spreadBlind() && (!item.blind || item.clock===spreadClock()) &&
+    !(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff && !document.querySelector('#linkedReplayCurtain').hidden);
+  const hideSpreadLabel = () => { if(spreadLabel) spreadLabel.hidden=true; };
+  function acceptSpread(v) {
+    if(v==null){spreadStudy=null;hideSpreadLabel();renderWorkspace();return true;}
+    if (!spreadEligible(v) || !/^spread:[a-f0-9]{24}$/.test(v.id||'') || typeof v.formula!=='string' ||
+        v.formula.length>220 || !/^\d{4}-\d\d-\d\d$/.test(v.through) || !Array.isArray(v.rows) ||
+        !v.rows.length || v.rows.length>5000 ||
+        (v.blind && v.through>AplusChartIndicators.replayDayAtClock(spreadClock()))) {
+      showToast('公式口径、图格或回放时点不匹配；未替换现有副图'); return false;
+    }
+    const points=new Map();let last='';
+    for(const row of v.rows) {
+      if (!Array.isArray(row) || row.length!==3 || typeof row[0]!=='string' ||
+          !/^\d{4}-\d\d-\d\d$/.test(row[0]) || row[0]<=last || row[0]>v.through ||
+          (row[1]!==null && !Number.isFinite(row[1])) || typeof row[2]!=='string' || row[2].length>150) {
+        showToast('公式数据日期或取值无效，保留先前图层');return false;
+      }
+      points.set(row[0],[row[1],row[2]]);last=row[0];
+    }
+    const {rows,...meta}=v;spreadStudy={...meta,points};hideSpreadLabel();renderWorkspace();
+    if(!canvas._view?.spreadPane)showToast('已载入公式；图格空间不足时请放大');
+    return true;
+  }
+  window.aplusSpreadPane = (rows,top,bottom) => {
+    hideSpreadLabel();
+    if(!spreadEligible(spreadStudy) || bottom-top<125 || !rows.length) return null;
+    const height=Math.min(108,Math.max(48,Math.round((bottom-top)*.25)));
+    let lo=Infinity,hi=-Infinity, n=0;
+    const values=rows.map(row=>{const value=spreadStudy.points.get(row.date)?.[0];
+      if(Number.isFinite(value)){lo=Math.min(lo,value);hi=Math.max(hi,value);n++;return value;}return null;});
+    return {top:bottom-height,bottom,height,values,n,lo:n?lo:null,hi:n?hi:null,
+      formula:spreadStudy.formula,through:spreadStudy.through,id:spreadStudy.id};
+  };
+  const spreadNumber = v => Number.isFinite(v)?Number(v.toPrecision(7)).toString():'—';
+  window.aplusDrawSpreadPane = (ctx,view) => {
+    const p=view.spreadPane;
+    if(!p || !spreadEligible(spreadStudy))return;
+    const {left,width,right}=view, scale=Math.max(Math.abs(p.hi),Math.abs(p.lo))||1;
+    const hi=p.hi/scale,lo=p.lo/scale;
+    const y=v=>p.top+17+(p.height-21)*(hi===lo?.5:(hi-v/scale)/(hi-lo));
+    ctx.save();ctx.strokeStyle='#394451';ctx.beginPath();ctx.moveTo(left,p.top+.5);
+    ctx.lineTo(width-right,p.top+.5);ctx.stroke();
+    ctx.font='10px Segoe UI';ctx.fillStyle='#9bb7b5';ctx.textAlign='left';
+    ctx.fillText('公式日收盘 '+p.formula+(p.n?'':' · 当前范围无对齐值'),left+3,p.top+12,Math.max(12,view.plotWidth-6));
+    if(p.n){
+      ctx.fillText(spreadNumber(p.hi),width-right+4,p.top+13,Math.max(10,right-6));
+      if(p.hi!==p.lo)ctx.fillText(spreadNumber(p.lo),width-right+4,p.bottom-4,Math.max(10,right-6));
+      ctx.beginPath();ctx.rect(left,p.top+15,view.plotWidth,p.height-15);ctx.clip();
+      ctx.strokeStyle='#65d8b0';ctx.fillStyle='#65d8b0';ctx.lineWidth=1.4;
+      ctx.beginPath();let adjacent=false;
+      p.values.forEach((v,i)=>{if(v==null){adjacent=false;return;}
+        const x=view.xGlobal(view.begin+i),yy=y(v);
+        if(adjacent)ctx.lineTo(x,yy);
+        else {ctx.moveTo(x,yy);ctx.fillRect(x-1,yy-1,2,2);}
+        adjacent=true;});
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+  function spreadHover(event) {
+    const view=canvas._view,p=view?.spreadPane;
+    if(!p || !spreadEligible(spreadStudy)) { hideSpreadLabel();return; }
+    const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
+    if(x<view.left||x>=view.width-view.right||y<p.top||y>p.bottom){hideSpreadLabel();return;}
+    const i=view.begin+Math.floor((x-view.candleLeft)/view.candleWidth);
+    const date=i>=view.begin && i<view.end && i<=replayIndex?bars[i]?.date:null;
+    if(!date){hideSpreadLabel();return;}
+    if(!spreadLabel){
+      spreadLabel=document.createElement('output');spreadLabel.id='spreadStudyReadout';
+      Object.assign(spreadLabel.style,{position:'absolute',pointerEvents:'none',background:'#1b272a',color:'#c2eddf',
+        font:'11px Segoe UI',padding:'2px 5px',zIndex:'2'});document.querySelector('.chart-wrap').append(spreadLabel);
+    }
+    const point=spreadStudy.points.get(date);
+    spreadLabel.textContent=date+' · '+(point && point[0]!=null ? spreadNumber(point[0]) : point?.[1] || '当前配方无该日');
+    spreadLabel.style.left=(view.left+3)+'px';spreadLabel.style.top=(p.top+15)+'px';spreadLabel.hidden=false;
+  }
+  canvas.addEventListener('mousemove', spreadHover);
+  canvas.addEventListener('mouseleave', hideSpreadLabel);
   const actions = {undo:'undoAction',redo:'redoAction',alert:'openAlert',replay:'startReplay',
     snapshot:'snapshot',objects:'togglePanel'};
   const comparisons = new Map();
@@ -50,34 +218,113 @@
   comparisonLegend.hidden = true;
   document.querySelector('.chart-wrap').append(comparisonLegend);
   const comparisonColors = ['#bda0ff','#5bd7b2','#ffb454','#65baff','#f589b4'];
-  let comparisonIdentity = chartBoot.identity;
+  let comparisonIdentity = chartBoot.identity, comparisonToken = chartBoot.sessionToken;
   const minutePeriod = () => /^m\d+$/.test(activeTimeframeUnit);
   const compatibleComparison = value => minutePeriod()
-    ? !chartBoot.externalMarket && value.minuteSource === '腾讯分钟行情' && value.minuteAdjustment === '不复权'
+    ? !chartBoot.externalMarket && (!chartBoot.live?.source || chartBoot.live.source === '腾讯分钟行情') &&
+      (!chartBoot.live?.adjustment || chartBoot.live.adjustment === '不复权') &&
+      value.minuteSource === '腾讯分钟行情' && value.minuteAdjustment === '不复权'
     : value.source === chartBoot.source && value.adjustment === chartBoot.adjustment;
   function refreshComparisonIdentity() {
-    if (comparisonIdentity !== chartBoot.identity) {
+    if (comparisonIdentity !== chartBoot.identity || comparisonToken !== chartBoot.sessionToken) {
       comparisons.clear();
       comparisonLegend.replaceChildren();
       comparisonIdentity = chartBoot.identity;
+      comparisonToken = chartBoot.sessionToken;
     }
   }
-  window.aplusComparisonCloses = date => {
+  const comparisonReplay = () => replayActive || (typeof linkedReplayCutoff !== 'undefined' && Boolean(linkedReplayCutoff));
+  const minuteStamp = stamp => typeof stamp === 'string' ?
+    (stamp.length === 10 ? stamp + ' 15:00' : stamp.slice(0,16).replace('T',' ')) : '';
+  const comparisonClock = () => minuteStamp(
+    (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff) ||
+    (typeof replayCutoffDate !== 'undefined' && replayCutoffDate));
+  const archival = item => item.history?.version === 1;
+  // Never promote an intraday live update (or a terminal partial week/month) into a historical close.
+  function pricesFor(item) {
+    if (!compatibleComparison(item)) return null;
+    const unit = activeTimeframeUnit;
+    if (!comparisonReplay()) return item.series[unit];
+    if (!archival(item)) return null;
+    const clock = comparisonClock(), cached = item.replayMaps[unit];
+    if (cached?.clock === clock) return cached.prices;
+    const prices = new Map();
+    for (const [date, row] of item.closed[unit] || []) {
+      if (clock && row.at <= clock) prices.set(date, row.close);
+    }
+    item.replayMaps[unit] = {clock, prices};
+    return prices;
+  }
+  function addHistory(item, unit, rows, older = false) {
+    const series = item.series[unit] ||= new Map(), closed = item.closed[unit] ||= new Map();
+    for (const row of rows) {
+      if (!Number.isFinite(row.close) || typeof row.date !== 'string') continue;
+      if (!older || !series.has(row.date)) series.set(row.date, row.close);
+      if (archival(item) && row.confirmedAt) closed.set(row.date, {close:row.close, at:minuteStamp(row.confirmedAt)});
+    }
+    delete item.replayMaps[unit];
+  }
+  // Each pane pins the selected snapshot. Only fetch earlier real closes for the newly exposed
+  // chart range. A request that finishes after a switch/removal cannot mutate the new selection.
+  async function fillHistory(item, unit, start, retry) {
+    const edge = item.history?.older?.[unit];
+    if (!edge || !start || edge.before <= start || edge.before <= edge.first) return;
+    if (item.pending[unit]) await item.pending[unit];
+    if (item.pending[unit]) return fillHistory(item, unit, start, retry);
+    if (edge.before <= start || edge.before <= edge.first || comparisons.get(item.symbol) !== item) return;
+    if (!retry && item.failed[unit] === start) return;
+    const id = chartBoot.identity, token = chartBoot.sessionToken;
+    const current = () => id === chartBoot.identity && token === chartBoot.sessionToken && comparisons.get(item.symbol) === item;
+    const target = start > edge.first ? start : edge.first;
+    const task = (async () => {
+      try {
+        while (current() && edge.before > target) {
+          const before = edge.before;
+          const api = window.pywebview?.api;
+          if (!api?.read_comparison_history) throw Error('比较历史读取入口不可用');
+          const page = await api.read_comparison_history(item.symbol, item.history.dataset, unit, target, before, token);
+          if (!current()) return;
+          if (!Array.isArray(page?.rows) || typeof page.before !== 'string' || page.before < target || page.before >= before ||
+              page.rows.some(row => !row || row.date < page.before || row.date >= before)) throw Error('比较行情分页不匹配');
+          addHistory(item, unit, page.rows, true);
+          edge.before = page.before;
+        }
+        delete item.failed[unit];
+      } catch (error) {
+        if (current()) {
+          item.failed[unit] = start;
+          throw error;
+        }
+      }
+    })();
+    item.pending[unit] = task;
+    try { await task; }
+    finally {
+      if (item.pending[unit] === task) delete item.pending[unit];
+      if (current() && activeTimeframeUnit === unit) renderWorkspace();
+    }
+  }
+  window.aplusLoadComparisonHistory = async (retry = false) => {
     refreshComparisonIdentity();
-    if (replayActive) return [];
-    return [...comparisons.values()].filter(compatibleComparison)
-      .map(item => [item.symbol, item.series[activeTimeframeUnit]?.get(date)]);
+    const unit = activeTimeframeUnit, start = chartBoot.series?.[unit]?.[0]?.date;
+    await Promise.all([...comparisons.values()].filter(compatibleComparison)
+      .map(item => fillHistory(item, unit, start, retry)));
+  };
+  window.aplusComparisonColumns = () => {
+    refreshComparisonIdentity();
+    return [...comparisons.values()].filter(item => !comparisonReplay() || archival(item))
+      .map(item => ({label:`${item.symbol} 收盘`, closes:pricesFor(item), historical:comparisonReplay() && archival(item)}));
   };
   const priceAxisWidth = 62;
   window.aplusComparisonScales = (rows, width, right = 61) => {
     refreshComparisonIdentity();
-    if (replayActive) return [];
+    void window.aplusLoadComparisonHistory().catch(() => {}); // Legend reports failures; export retries explicitly.
     const limit = Math.max(0, Math.floor((width - right - 151) / priceAxisWidth));
     const axes = [];
     for (const item of comparisons.values()) {
       if (axes.length >= limit) break;
       if (item.mode !== 'price' || !compatibleComparison(item)) continue;
-      const prices = item.series[activeTimeframeUnit];
+      const prices = pricesFor(item);
       const points = [];
       rows.forEach((row, index) => {
         const price = prices?.get(row.date);
@@ -94,13 +341,11 @@
   };
   function comparisonReturns(rows, mode) {
     refreshComparisonIdentity();
-    if (replayActive) return null;
-    const eligible = [...comparisons.values()].filter(item => item.mode === mode && compatibleComparison(item) &&
-      item.series[activeTimeframeUnit]?.size);
+    const eligible = [...comparisons.values()].filter(item => item.mode === mode && pricesFor(item)?.size);
     if (!eligible.length) return null;
     const matched = [];
     rows.forEach((row, index) => {
-      if (row.close > 0 && eligible.every(item => item.series[activeTimeframeUnit].get(row.date) > 0)) {
+      if (row.close > 0 && eligible.every(item => pricesFor(item).get(row.date) > 0)) {
         matched.push({row,index});
       }
     });
@@ -117,7 +362,7 @@
       return {symbol,color,points};
     };
     const lines = [line(null, '#d8dce4', row=>row.close),
-      ...eligible.map(item => line(item.symbol,item.color,row=>item.series[activeTimeframeUnit].get(row.date)))];
+      ...eligible.map(item => line(item.symbol,item.color,row=>pricesFor(item).get(row.date)))];
     return {base:matched[0].row.close, date:matched.at(-1).row.date, low, high, lines};
   }
   let priceView = null;
@@ -135,20 +380,22 @@
   window.aplusSharedComparison = rows => comparisonReturns(rows, 'shared');
   window.aplusComparisonPane = (rows, top, bottom, axes = [], left = 8, shared = null, formatShared) => {
     refreshComparisonIdentity();
-    comparisonLegend.hidden = !comparisons.size || replayActive;
+    comparisonLegend.hidden = !comparisons.size || (comparisonReplay() && ![...comparisons.values()].some(archival));
     if (comparisonLegend.hidden) return null;
     const pane = bottom - top >= 130 ? comparisonReturns(rows, 'percent') : null;
     const height = pane ? Math.min(110, Math.round((bottom - top) * .27)) : 0;
     comparisonLegend.style.left = `${left + 4}px`;
     comparisonLegend.style.top = `${pane ? bottom - height + 3 : top + 24}px`;
     for (const item of comparisons.values()) {
+      item.wrapper.hidden = comparisonReplay() && !archival(item);
+      if (item.wrapper.hidden) continue;
       const group = item.mode === 'shared' ? shared : pane;
       const line = group?.lines.find(line => line.symbol === item.symbol);
       const value = line?.points.at(-1).pct;
-      const live = item.live[activeTimeframeUnit];
+      const live = !comparisonReplay() && item.live[activeTimeframeUnit];
       const axis = axes.find(axis => axis.symbol === item.symbol);
       const last = axis?.points.at(-1);
-      const available = compatibleComparison(item) && item.series[activeTimeframeUnit]?.size;
+      const available = pricesFor(item)?.size;
       const missing = !available ? '当前周期无同口径行情'
         : item.mode === 'shared' ? '共同K线不足' : '需共同K线或更大图格';
       const relativeLabel = value == null ? null
@@ -156,8 +403,9 @@
       const label = item.mode === 'price'
         ? `${item.symbol} · ${last ? comparisonPrice(last.price) : missing}`
         : relativeLabel == null ? `${item.symbol} · ${missing}` : `${item.symbol} ${relativeLabel}`;
-      item.label.textContent = `${label}${live?.unavailable ? ' · 待刷新' : ''}`;
-      item.label.title = `共同读数截至 ${last?.date || (line ? group.date : '无')}，比较行情末柱 ${live?.asof || '见本地行情'}`;
+      item.label.textContent = `${label}${item.failed[activeTimeframeUnit] ? ' · 历史补载失败' : live?.unavailable ? ' · 待刷新' : ''}`;
+      item.label.title = comparisonReplay() ? `已确认历史行情 · 回放截至 ${comparisonClock()}`
+        : `共同读数截至 ${last?.date || (line ? group.date : '无')}，比较行情末柱 ${live?.asof || '见本地行情'}`;
     }
     if (!pane) return null;
     const padding = Math.max(.1, pane.high - pane.low) * .08;
@@ -247,15 +495,22 @@
       document.body.classList.toggle('workspace-inactive',value!==true);
       return true;
     }
+    if (kind==='spreadCloseStudy') return acceptSpread(value);
+    if (kind==='replayLedger') { openReplayLedger(); return true; }
     if (kind==='linkedReplay' && (value === null || (typeof value === 'string' &&
         /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}.*)?$/.test(value)))) {
       setLinkedReplayClock(value);
+      if(spreadStudy && !spreadEligible(spreadStudy)){hideSpreadLabel();renderWorkspace();}
       return true;
     }
     if (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff &&
         !document.querySelector('#linkedReplayCurtain').hidden) return false;
+    if (kind === 'floatingDataWindow' && typeof value === 'boolean') {
+      window.aplusChartDataWindow.setFloating(value);
+      return true;
+    }
     if(kind==='compare') {
-      if (!value?.series || !value.symbol || !compatibleComparison(value) || replayActive) return false;
+      if (!value?.series || !value.symbol || !compatibleComparison(value) || (comparisonReplay() && !archival(value))) return false;
       if (!comparisons.has(value.symbol) && comparisons.size === comparisonColors.length) {
         showToast('最多同时比较五个标的，请先移除一个');
         return false;
@@ -284,9 +539,9 @@
         wrapper.append(label, picker, remove);
         comparisonLegend.append(wrapper);
       }
-      const series = Object.fromEntries(Object.entries(value.series).map(([unit,rows]) =>
-        [unit,new Map(rows.map(row=>[row.date,row.close]))]));
-      const item = {...value,color,label,picker,wrapper,series,live:{},mode:old?.mode || 'percent'};
+      const item = {...value,color,label,picker,wrapper,series:{},closed:{},replayMaps:{},
+        pending:{},failed:{},live:{},mode:old?.mode || 'percent'};
+      for (const [unit, rows] of Object.entries(value.series)) addHistory(item, unit, rows);
       picker.value = item.mode;
       picker.onchange = () => {
         item.mode = picker.value;
@@ -298,7 +553,7 @@
     }
     if (kind === 'compareLive') {
       const item = comparisons.get(value?.symbol);
-      if (!item || value.unit !== activeTimeframeUnit || !minutePeriod() || replayActive ||
+      if (!item || value.unit !== activeTimeframeUnit || !minutePeriod() || comparisonReplay() ||
           !compatibleComparison(item)) return true;
       const current = item.live[value.unit];
       if (value.unavailable) {
@@ -308,14 +563,19 @@
         const existing = item.series[value.unit] || new Map();
         if ([...existing.keys()].some(date => date > value.asof)) return true;
         for (const row of value.rows) existing.set(row.date, row.close);
-        const dates = [...existing.keys()].sort();
-        item.series[value.unit] = new Map(dates.slice(-8000).map(date=>[date,existing.get(date)]));
+        const onlyLive = [...existing.keys()].filter(date => !item.closed[value.unit]?.has(date)).sort();
+        for (const date of onlyLive.slice(0,Math.max(0, onlyLive.length - 8000))) existing.delete(date);
+        item.series[value.unit] = existing;
         item.live[value.unit] = {asof:value.asof};
       }
       renderWorkspace();
       return true;
     }
     if (kind==='tool') {
+      if (globalThis.AplusPitchfork?.isTool(value)) {
+        if (startTool(value)===false) return false;
+        showToast(globalThis.AplusPitchfork.hint);return true;
+      }
       if (value==='smile') return startTool(value) === true;
       if (!['cross','cursor-dot','cursor-arrow','cursor-highlight','cursor-eraser','zoom','zoomOut','magnet','lock','text',...Object.keys(toolNames)].includes(value)) return false;
       startTool(value, document.querySelector(`[data-tool="${value}"]`) || document.querySelector(`[data-favorite="${value}"]`)); return true;
@@ -344,9 +604,16 @@
     if (kind==='chartType') return setChartType(value);
     if (kind==='defaultScope') { if (!['pane','layout','global'].includes(value)) return false; workspace.defaultScope=value; return true; }
     if (kind==='action') {
+      if (value==='exportAnnotations') {
+        if (!window.pywebview?.api?.save_chart_annotations) return false;
+        window.aplusExportAnnotations();return true;
+      }
       if (value==='exportChartData') {
         if (!window.pywebview?.api?.save_chart_data) return false;
         downloadChartData();return true;
+      }
+      if (value==='snapshotPortable') {
+        return window.aplusOpenSnapshotPreview();
       }
       if (value==='snapshotSave') {
         downloadChartSnapshot();return true;
@@ -431,12 +698,22 @@
     const key=({drawings:'drawings_visible',indicators:'indicators_visible',strategy:'strategy_visible'})[scope];
     const hidden=scope==='all'?!drawingsVisible&&indicatorSettings.indicators_visible===false&&indicatorSettings.strategy_visible===false:
       indicatorSettings[key]===false;
-    return {identity:chartBoot.identity,symbol:chartBoot.symbol,timeframe:activeTimeframeUnit,
+    const state={identity:chartBoot.identity,symbol:chartBoot.symbol,timeframe:activeTimeframeUnit,
       chartType:indicatorSettings.chart_type||'candles',
+      dataSource:chartBoot.source,dataAdjustment:chartBoot.adjustment,externalMarket:Boolean(chartBoot.externalMarket),
+      researchClock:(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff) ||
+        (typeof replayCutoffDate!=='undefined' && replayCutoffDate) || null,
+      replayUnavailable:Boolean(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff &&
+        !document.querySelector('#linkedReplayCurtain').hidden),
+      replayPlaying:typeof replayPlaying!=='undefined' && replayPlaying,
+      researchVisibleDate:replayActive && typeof replayIndex!=='undefined' &&
+        !(typeof linkedReplayCutoff!=='undefined' && linkedReplayCutoff && !document.querySelector('#linkedReplayCurtain').hidden)
+        ? bars[replayIndex]?.date || null : null,
       asof:replayActive && typeof replayCutoffDate !== 'undefined' ? replayCutoffDate : bars.at(-1)?.date,
       tool:activeDrawingTool||(typeof cursorMode==='undefined'||cursorMode==='cross'?'cross':`cursor-${cursorMode}`),magnet:magnetEnabled,
       locked:Boolean(indicatorSettings.lock_drawings),hidden,
       removeLocked:Boolean(indicatorSettings.remove_locked),
+      floatingDataWindow:indicatorSettings.floating_data_window !== false,
       drawingCount:userObjects.length,indicatorCount:Number(Boolean(indicatorSettings.ema))+
         Number(Boolean(indicatorSettings.auto_vwap?.enabled))+
         Number(Boolean(indicatorSettings.volume))+(indicatorSettings.extra_emas?.length||0)+
@@ -448,6 +725,8 @@
       replayFollower:typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff !== null,
       replayCutoff:typeof replayCutoffDate !== 'undefined' ? replayCutoffDate : null,
       saveError:bridgeSaveFailed?document.querySelector('.save-state').textContent:''};
+    if(window.AplusFibTime)state.drawingCount=window.AplusFibTime.reachable(userObjects).length;
+    return state;
   };
   window.aplusWorkspaceDrawings = (objects, revision) => {
     if (pending || bridgeSaveFailed || activeDrawingTool || closingWorkspace) return false;
@@ -469,4 +748,78 @@
     if (!incoming.some(object=>object.id===selectedId)) selectedId=null;
     bridgeRevision=Number(revision); updateObjectTree(); renderWorkspace(); return true;
   };
+  const confirmAccessible=window.aplusWorkspaceConfirmDelete;
+  window.aplusWorkspaceConfirmDelete=objects=>confirmAccessible(objects.filter(o=>o.type!=='pitchfork'||globalThis.AplusPitchfork?.available(o)));
+  const getBaseState=window.aplusWorkspaceState;
+  window.aplusWorkspaceState=()=>{
+    const state=getBaseState();
+    const hidden=userObjects.filter(o=>o.type==='pitchfork'&&!globalThis.AplusPitchfork?.available(o)).length;
+    return {...state,drawingCount:Math.max(0,state.drawingCount-hidden)};
+  };
+})();
+
+// Only confirmed market rows can cross this boundary. Raw chart boot,
+// canvases (which may contain account levels), and user objects never do.
+(() => {
+  function preview() {
+    const api = window.pywebview?.api;
+    if (!chartBoot.production || !api?.preview_chart_share) return false;
+    if (document.querySelector('#portableSnapshotDialog')) return true;
+    const token = chartBoot.sessionToken ?? null;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'portableSnapshotDialog';
+    dialog.setAttribute('aria-label','固定行情快照预览');
+    dialog.style.cssText = 'width:min(55rem,92vw);max-height:92vh;background:#18202a;color:#edf2f6;border:1px solid #586676;border-radius:8px;padding:16px';
+    dialog.innerHTML = '<h3>固定行情快照 · 只读</h3><p>预览当前图格的已确认基础行情。不会包含绘图、策略、账户或账本，不上传任何文件。</p>' +
+      '<p data-status role="status"></p><iframe sandbox="" title="实际导出内容" style="width:100%;height:46vh;border:0;background:white" hidden></iframe>' +
+      '<p><button type="button" data-open>打开 .apchart 文件…</button> ' +
+      '<button type="button" data-data disabled>保存快照包…</button> <button type="button" data-html disabled>保存只读网页…</button> ' +
+      '<button type="button" data-close>关闭</button></p>';
+    document.body.append(dialog);
+    const status = dialog.querySelector('[data-status]'), frame = dialog.querySelector('iframe');
+    const open = dialog.querySelector('[data-open]'), data = dialog.querySelector('[data-data]'), html = dialog.querySelector('[data-html]');
+    let digest = null, busy = false;
+    function buttons() {open.disabled=busy; data.disabled=html.disabled=busy || !digest;}
+    function setPreview(result) {
+      if (!result?.ok) return;
+      // The only allowed preview source is HTML built from validated, whitelisted
+      // quote fields by the native backend. The iframe has no script or origin grant.
+      digest = result.sha; frame.srcdoc = result.html; frame.hidden = false;
+      status.textContent = '下方是文件的实际内容。保存后的离线副本无法撤回。'; buttons();
+    }
+    async function action(work) {
+      if (busy) return; busy=true; buttons();
+      try {await work();} catch (err) {status.textContent = '未完成：' + String(err?.message || err);}
+      finally {busy=false; buttons();}
+    }
+    open.onclick=()=>action(async()=>{setPreview(await api.open_chart_share(token));});
+    for (const [btn,kind] of [[data,'apchart'],[html,'html']]) btn.onclick=()=>action(async()=>{
+      const r=await api.save_chart_share(digest,kind,token);
+      status.textContent = r?.ok ? '已保存指定的快照文件，未上传。' : '已取消保存，未写入文件。';
+    });
+    dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+    dialog.onclose=()=>dialog.remove();
+    dialog.showModal();
+    action(async()=>{
+      const blind = replayActive || Boolean(linkedReplayCutoff);
+      const cutoff = blind ? (linkedReplayCutoff || replayCutoffDate || bars[replayIndex]?.date) : null;
+      if (blind && (!cutoff || document.body.classList.contains('linked-replay-pending'))) {
+        status.textContent='此回放时点没有已确认行情。仍可打开已有快照。'; return;
+      }
+      const dates = visibleWindow().data.map(r=>r.date);
+      if (!dates.length) {status.textContent='未找到当前可见 K 线。仍可打开已有快照。'; return;}
+      setPreview(await api.preview_chart_share({unit:activeTimeframeUnit,dates,replay:cutoff},token));
+    });
+    return true;
+  }
+  window.aplusOpenSnapshotPreview=preview;
+  // The standalone WebView has no outer Tk camera menu.
+  if (chartBoot.production && !chartBoot.workspace) {
+    const camera=document.querySelector('#snapshot');
+    if (!camera) return;
+    const btn=document.createElement('button');
+    btn.type='button';btn.id='standalonePortableSnapshot';btn.className='icon-label';
+    btn.textContent='只读快照';btn.title='预览或打开只读行情快照';btn.onclick=preview;
+    camera.after(btn);
+  }
 })();
