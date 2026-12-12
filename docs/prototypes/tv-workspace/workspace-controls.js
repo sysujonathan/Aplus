@@ -573,6 +573,7 @@
       return true;
     }
     if (kind==='tool') {
+      if (value==='priceNote') return startTool(value)===true;
       if (globalThis.AplusPitchfork?.isTool(value)) {
         if (startTool(value)===false) return false;
         showToast(globalThis.AplusPitchfork.hint);return true;
@@ -764,6 +765,14 @@
     const state=getBaseState();
     const hidden=userObjects.filter(o=>o.type==='pitchfork'&&!globalThis.AplusPitchfork?.available(o)).length;
     return {...state,drawingCount:Math.max(0,state.drawingCount-hidden)};
+  };
+})();
+
+(() => {
+  const getBaseState=window.aplusWorkspaceState;
+  window.aplusWorkspaceState=()=>{
+    const state=getBaseState();
+    return {...state,drawingCount:Math.max(0,state.drawingCount-(window.AplusPriceNote?.hidden(userObjects)||[]).length)};
   };
 })();
 

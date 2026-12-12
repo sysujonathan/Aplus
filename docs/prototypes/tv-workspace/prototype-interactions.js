@@ -478,6 +478,8 @@ function objectVisibleAtTimeframe(object) {
   if (object.type === 'pitchfork' && !globalThis.AplusPitchfork?.available(object)) return false;
   if (object.visibility?.[activeTimeframeUnit] === false) return false;
   if(object.type==='regressionTrend')return globalThis.window?.AplusRegression?.status(object).state==='ready';
+  if (object.type === 'priceNote') return window.AplusPriceNote?.available(object) === true &&
+    (!/^m\d+$/.test(activeTimeframeUnit) || object.visibility?.minutes !== false);
   if (object.type !== 'fib') return true;
   const visibility = ensureFibSettings(object).fibVisibility;
   const minutes = /^m\d+$/.test(activeTimeframeUnit) ? Number(activeTimeframeUnit.slice(1)) : null;
@@ -1015,7 +1017,7 @@ function renderWorkspace(mode = 'all') {
     });
   }
   document.querySelector('#selectedObject').classList.toggle('visible', visibleObjects.some(item => item.id === selectedId));
-  globalThis.AplusPitchfork?.sync();
+  globalThis.AplusPitchfork?.sync();window.AplusPriceNote?.sync();
   if(typeof syncDrawingQuickbar==='function')syncDrawingQuickbar(visibleObjects.find(item=>item.id===selectedId)||null);
   const rect = wrap.getBoundingClientRect();
   const ratio = window.devicePixelRatio || 1;
@@ -1842,6 +1844,7 @@ function drawingVwapBands(object) {
 function drawUserObject(ctx, view, object, draft = false) {
   object=window.previewDrawingForRender?.(object)||object;
   if (!object || !object.a) return;
+  if(object.type==='priceNote'){window.AplusPriceNote?.draw(ctx,view,object,draft);return;}
   if(object.type==='regressionTrend'){globalThis.window?.AplusRegression?.paint(ctx,view,object,object.id===selectedId&&!draft);return;}
   const { left, width, right, top, height, bottom, y, xGlobal, candleWidth } = view;
   const plotRight = width - right;
@@ -2175,6 +2178,7 @@ function objectAtSelection() { return userObjects.find(item => item.id === selec
     (item.type!=='crossLine' || crossLineAvailable(item))); }
 
 function startTool(type, button) {
+  if(type==='priceNote') return window.AplusPriceNote?.start(button) === true;
   const reg=globalThis.window?.AplusRegression;reg?.begin();
   if(type==='regressionTrend'&&(!reg?.scope().ok||replayPlaying)){showToast(reg?.scope().error||'请暂停并选择有确认日线的图格。');return false;}
   if (window.aplusPriceMovementCanvas?.()) {
@@ -2262,6 +2266,7 @@ function exitDrawingMode() {
 }
 
 function placeDrawing(point, snapPrice = true) {
+  if(activeDrawingTool==='priceNote'){window.AplusPriceNote?.pick(point,snapPrice);return;}
   const timeTools=globalThis.window?.AplusFibTime;
   if(timeTools?.isTool(activeDrawingTool)){timeTools.pick(point,{x:point.x,y:point.y,snapPrice});return;}
   let snapped = snapPrice ? snapDrawingPoint(point) : {index:Math.round(point.index), value:point.value};
@@ -2677,6 +2682,7 @@ function moveObjectFromOriginal(object, original, start, point, handle) {
     }
     return;
   }
+  if (original.type === 'priceNote') {window.AplusPriceNote?.move(object,original,start,point,handle);return;}
   if (original.type === 'dateRange') {
     const delta = Math.round(point.index - start.index);
     const indexes = ['a','b'].map(key => handle
@@ -2891,6 +2897,9 @@ listenCanvasDrawing('pointerup', event => {
   const pannedToOlder = gesture.mode === 'pan' && gesture.moved &&
     event.clientX > gesture.startX;
   const point = eventPoint(event);
+  if(gesture.moved&&gesture.original?.type==='priceNote'){
+    window.AplusPriceNote?.finish(userObjects.find(o=>o.id===gesture.objectId),gesture.original,point);
+  }
   if(gesture.moved&&gesture.original?.fibTimeKind){
     globalThis.window?.AplusFibTime?.finish(userObjects.find(o=>o.id===gesture.objectId),gesture.original,gesture.start,point,
       gesture.mode==='object-handle'?gesture.handle:null);
@@ -3702,6 +3711,7 @@ function openObjectSettings() {
   const object = objectAtSelection();
   if (!object) { showToast('先在图上单击一个人工标绘'); return; }
   if(object.fibTimeKind){globalThis.window?.AplusFibTime?.settings(object);return;}
+  if(object.type==='priceNote'){window.AplusPriceNote?.settings(object);return;}
   objectSettingsSnapshot = structuredClone(object);
   userObjects.forEach(item=>chartCoordinates.capture(item,bars,activeTimeframeUnit));
   objectSettingsHistory = {objects:structuredClone(userObjects),dirty:false};
@@ -3739,6 +3749,8 @@ function deleteSelectedDrawing() {
   if(userObjects.some(o=>o.id===selectedId&&o.type==='crossLine'&&(o.locked||indicatorSettings.lock_drawings||
       (crossLineClock()&&!crossLineAvailable(o)))))return;
   if(userObjects.some(o=>o.id===selectedId&&o.type==='pitchfork'&&!globalThis.AplusPitchfork?.available(o)))return;
+  if(userObjects.some(o=>o.id===selectedId&&o.type==='priceNote'&&(o.locked||indicatorSettings.lock_drawings||
+      (window.AplusPriceNote?.hidden([o])||[]).length)))return;
   if (window.aplusWorkspaceConfirmDelete?.(userObjects.filter(item=>item.id===selectedId)) === false) return;
   rememberObjects();
   userObjects = userObjects.filter(item => item.id !== selectedId);
@@ -3792,6 +3804,8 @@ function updateObjectTree() {
     if (label.dataset.layer === 'ema') label.addEventListener('dblclick', () => window.openEmaSettings?.());
   });
   globalThis.window?.AplusRegression?.decorate(tree);
+  const hiddenPriceNotes=new Set((window.AplusPriceNote?.hidden(userObjects)||[]).map(o=>o.id));
+  for(const row of tree.querySelectorAll('[data-object-id]'))if(hiddenPriceNotes.has(row.dataset.objectId))row.remove();
   tree.querySelectorAll('[data-technical-study]').forEach(label=>{
     label.querySelector('input').addEventListener('change',event=>
       setTechnicalStudy(label.dataset.technicalStudy,{enabled:event.target.checked}));
@@ -4199,18 +4213,19 @@ paintPeriodFavorites();
 document.querySelector('#openAlert').addEventListener('click', () => openWorkspaceModal('alertModal'));
 document.querySelector('#openObject').addEventListener('click', openObjectSettings);
 function refreshRemoveMenu() {
+  const noteCount=(window.AplusPriceNote?.hidden(userObjects)||[]).length;
   const options=document.querySelectorAll('#removeModal .remove-option');
   const count=userObjects.filter(o=>(o.type!=='pitchfork'||globalThis.AplusPitchfork?.available(o)) &&
     (o.type!=='crossLine'||!crossLineClock()||crossLineAvailable(o))).length;
   const indicators=Number(Boolean(indicatorSettings.ema))+Number(Boolean(indicatorSettings.volume))+
     Number(Boolean(indicatorSettings.auto_vwap?.enabled))+(indicatorSettings.extra_emas?.length || 0)+
     (globalThis.AplusTechnicalStudies?.enabledCount(indicatorSettings) ?? 0);
-  options[0].textContent=`移除${count}个绘图`;
+  options[0].textContent=`移除${count-noteCount}个绘图`;
   options[1].textContent=`移除${indicators}个指标`;
-  options[2].textContent=`移除${count}个绘图和${indicators}个指标`;
-  options[0].disabled=count===0;
+  options[2].textContent=`移除${count-noteCount}个绘图和${indicators}个指标`;
+  options[0].disabled=count===noteCount;
   options[1].disabled=!indicators;
-  options[2].disabled=count===0&&!indicators;
+  options[2].disabled=count===noteCount&&!indicators;
   document.querySelector('#removeLockedDrawings').checked=Boolean(indicatorSettings.remove_locked);
 }
 function positionRemoveMenu() {
@@ -4435,12 +4450,15 @@ document.querySelector('#togglePanel').addEventListener('click', () => {
   savePrototypeState();setTimeout(renderWorkspace, 190);
 });
 function removeChartObjects(scope) {
-  const beforeRegression=userObjects,protectedRegression=new Set(globalThis.window?.AplusRegression?.absent(userObjects)||[]);
+  const hiddenNotes=new Set(window.AplusPriceNote?.hidden(userObjects)||[]);
+  const beforeRegression=userObjects,protectedRegression=new Set([
+    ...(globalThis.window?.AplusRegression?.absent(userObjects)||[]),...hiddenNotes
+  ]);
   if(!['drawings','indicators','all'].includes(scope))return;
   const eligible=new Set((globalThis.window?.AplusFibTime?.reachable(userObjects)||userObjects)
     .filter(o=>o.type!=='crossLine'||!crossLineClock()||crossLineAvailable(o)));
   if(scope!=='indicators' && window.aplusWorkspaceConfirmDelete?.([...eligible].filter(object=>
-      indicatorSettings.remove_locked || !(object.locked||indicatorSettings.lock_drawings))) === false)return;
+      !hiddenNotes.has(object) && (indicatorSettings.remove_locked || !(object.locked||indicatorSettings.lock_drawings)))) === false)return;
   rememberObjects();
   if(scope!=='indicators')userObjects=userObjects.filter(object=>!eligible.has(object)||(!indicatorSettings.remove_locked&&
     (object.locked||indicatorSettings.lock_drawings)));
