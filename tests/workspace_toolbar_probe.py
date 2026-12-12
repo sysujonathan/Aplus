@@ -82,6 +82,8 @@ def child(session):
                     operation=request['op']
                     if operation=='place':
                         kind=request['tool']
+                        color=request['color']
+                        assert color in ('#cc33aa','#236cb2','#13865a','#a65b26')
                         assert kind in ('fib','long','short','trend','ray','up','down','rectangle','channel','arrow','path')
                         expression="""(() => {
                           const kind=KIND;
@@ -97,9 +99,11 @@ def child(session):
                           if(obj?.type!==kind)throw Error('tool did not create expected object');
                           selectedId=obj.id;renderWorkspace();
                           const control=drawingQuickbar.controls(obj).find(k=>k.endsWith('Color'));
-                          if(!commitQuickDrawingStyle(obj,control,'#cc33aa'))throw Error('quick property edit refused');
+                          const color=PROBE_COLOR;
+                          if(drawingQuickbar.value(obj,control)===color)throw Error('probe color already present');
+                          if(!commitQuickDrawingStyle(obj,control,color))throw Error('quick property edit refused');
                           return true;
-                        })()""".replace('KIND',json.dumps(kind))
+                        })()""".replace('KIND',json.dumps(kind)).replace('PROBE_COLOR',json.dumps(color))
                         assert window.evaluate_js(expression)
                         window.evaluate_js('window.toolbarSaved=false;savePrototypeState(true).then(()=>window.toolbarSaved=!bridgeSaveFailed);')
                         deadline=time.monotonic()+12
@@ -136,7 +140,8 @@ def child(session):
                           try {
                             for (const [name,key,value] of [
                               ['RSI 相对强弱','length','9'],['MACD','fast','10'],
-                              ['ATR 平均真实波幅','method','wma'],['随机指标 %K / %D','smooth','2']
+                              ['ATR 平均真实波幅','method','wma'],['随机指标 %K / %D','smooth','2'],
+                              ['CCI 商品通道指数','length','3']
                             ]) {
                               document.querySelector('[title="技术指标"]').click();
                               const button=[...document.querySelectorAll('#chartControlBody button')]
@@ -154,7 +159,7 @@ def child(session):
                             indicatorSettings.volume=true;
                             renderWorkspace();
                             let view=canvas._view;
-                            if (view.technicalPanes?.map(pane=>pane.id).join(',')!=='rsi,macd,atr,stochastic'
+                            if (view.technicalPanes?.map(pane=>pane.id).join(',')!=='rsi,macd,atr,cci,stochastic'
                                 || view.technicalPanes.at(-1).bottom!==view.volumePane.top) return 'pane stack';
                             const rsi=view.technicalPanes[0];
                             const rsiValues=rsi.plots[0].values;
@@ -168,7 +173,7 @@ def child(session):
                             updateCrosshair({x,y,index,value:view.priceAtY(y)});
                             if (document.querySelector('#crossPrice').textContent!==aplusTechnicalPanes.primary(rsi,index)
                                 || aplusTechnicalPanes.primary(rsi,index)==='—') return 'study crosshair';
-                            if (document.querySelector('.object-tree').querySelectorAll('[data-technical-study]').length!==4)
+                            if (document.querySelector('.object-tree').querySelectorAll('[data-technical-study]').length!==5)
                               return 'study object tree';
                             const rect=canvas.getBoundingClientRect();
                             canvas.dispatchEvent(new MouseEvent('contextmenu',{clientX:rect.left+x,clientY:rect.top+y,
@@ -183,17 +188,17 @@ def child(session):
                             const rows=Object.fromEntries([...document.querySelectorAll('#chartDataValues>div')]
                               .map(row=>[row.firstElementChild.textContent,row.lastElementChild.textContent]));
                             const exported=collectChartData();
-                            if (readouts.length!==7 || readouts.some(({label,values})=>
+                            if (readouts.length!==8 || readouts.some(({label,values})=>
                               rows[label] !== (Number.isFinite(values[index]) ? String(values[index]) : '—')
                               || exported.indicators.indexOf(label)<0
                               || exported.rows[index][10+exported.indicators.indexOf(label)] !== (values[index] ?? null)))
                               return 'indicator readout and CSV diverged';
                             document.querySelector('#closeChartDataWindow').click();
                             remove.click();
-                            if (canvas._view.technicalPanes.length!==3) return 'remove';
+                            if (canvas._view.technicalPanes.length!==4) return 'remove';
                             document.querySelector('#undoAction').click();
-                            if (canvas._view.technicalPanes.length!==4) return 'undo';
-                            if (!switchProductionTimeframe('weekly',false) || canvas._view.technicalPanes.length!==4 ||
+                            if (canvas._view.technicalPanes.length!==5) return 'undo';
+                            if (!switchProductionTimeframe('weekly',false) || canvas._view.technicalPanes.length!==5 ||
                                 !switchProductionTimeframe('daily',false)) return 'timeframe';
                             enterReplay(35);
                             view=canvas._view;
@@ -215,6 +220,8 @@ def child(session):
                           }
                         })()""")
                         assert result is True,result
+                        catalog_path=Path(__file__).with_name('technical_catalog_workflow.js')
+                        assert window.evaluate_js(catalog_path.read_text(encoding='utf-8')) is True
                         window.evaluate_js("""window.studyTemplateResult=null;
                           (async () => {
                             await openIndicatorTemplates();
@@ -228,7 +235,8 @@ def child(session):
                             row.click();
                             const config=indicatorSettings.technical_studies?.rsi;
                             return config?.timeframe==='weekly' && config?.waitClose===true &&
-                              config?.length===9 && canvas._view.technicalPanes.length===4;
+                              config?.length===9 && indicatorSettings.technical_studies?.cci?.length===3 &&
+                              canvas._view.technicalPanes.length===5;
                           })().then(value=>window.studyTemplateResult=value,error=>window.studyTemplateResult=String(error));""")
                         deadline=time.monotonic()+15
                         while (template := window.evaluate_js('window.studyTemplateResult')) is None:
@@ -693,7 +701,9 @@ def run(folder):
         return result['data']
     try:
         dates=pd.bdate_range('2026-01-05','2026-11-04').strftime('%Y-%m-%d')
-        for count in (1,4,6,9):
+        for count, probe_color in ((1,'#cc33aa'),(4,'#236cb2'),(6,'#13865a'),(9,'#a65b26')):
+            # Each layout shares the Store; a tool now inherits the previous
+            # layout's color. Use a different color to test a real undoable edit.
             root.update()
             grid.controls.layout_button.invoke()
             grid.controls._layout_popup.choices[count].invoke()
@@ -823,21 +833,21 @@ def run(folder):
             for number,(tool,_title) in enumerate(FAVORITES,1):
                 tools.buttons[tool][-1].invoke()
                 wait(lambda:(host._last_workspace_state or {}).get('tool')==tool,'tool ack '+tool)
-                data=ask(host,'place',tool=tool)
+                data=ask(host,'place',tool=tool,color=probe_color)
                 assert data['count']==number and data['types'][-1]==tool,data
-                assert data['colors'][-1]=='#cc33aa',data
+                assert data['colors'][-1]==probe_color,data
                 assert data['top']==data['left']==data['favorites']=='none'
                 assert data['bidAsk']=='none'
             grid.controls.command('action','undo')
-            wait(lambda:ask(host)['colors'][-1]!='#cc33aa','quick edit undo')
+            wait(lambda:ask(host)['colors'][-1]!=probe_color,'quick edit undo')
             grid.controls.command('action','redo')
-            wait(lambda:ask(host)['colors'][-1]=='#cc33aa','quick edit redo')
+            wait(lambda:ask(host)['colors'][-1]==probe_color,'quick edit redo')
             identity=ask(host)['identity']
             wait(lambda:len(store.chart_document(identity)['drawings'])==11,'real Store has 11 tools')
             host.show(contexts[0])
             wait(lambda:host.ready() and (host._last_workspace_state or {}).get('token')==host.token,'saved context reopened')
             data=ask(host)
-            assert data['count']==11 and all(c=='#cc33aa' for c in data['colors']),data
+            assert data['count']==11 and all(c==probe_color for c in data['colors']),data
             if count == 1:
                 ask(host, 'data-window')
                 ask(host, 'floating-data-window', enabled=True)

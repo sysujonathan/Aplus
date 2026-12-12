@@ -60,7 +60,13 @@ def load_alert_frame(store, chart_identity, alert, now):
             from .chart_workspace import resample_daily
             rule = {'weekly': 'W-FRI', 'monthly': 'M'}[timeframe]
             coverage = frame.groupby(pd.to_datetime(frame.date).dt.to_period(rule)).date.max()
-            result = resample_daily(frame, timeframe)
+            if alert.get('study', {}).get('kind') in ('obv', 'mfi'):
+                # Partial volume must not become a complete week/month in an alert
+                # when the chart explicitly marks that exact data as partial.
+                from .chart_bridge import _resample, HISTORY_PERIOD_RULES
+                result = _resample(frame, HISTORY_PERIOD_RULES[timeframe])
+            else:
+                result = resample_daily(frame, timeframe)
             # A Friday/month-end label does not prove its daily constituents exist.
             frame = result.loc[[
                 str(coverage.loc[pd.Timestamp(day).to_period(rule)])
