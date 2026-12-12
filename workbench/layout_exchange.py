@@ -23,7 +23,7 @@ CHART_TYPES = set(
 )
 LIMIT = 512 * 1024
 TOOLS = set(
-    'fib long short trend ray up down rectangle channel arrow path fibExtension anchoredVwap horizontal vertical text smile ruler zoom zoomOut fixedVolumeProfile anchoredVolumeProfile dateRange datePriceRange'.split()
+    'fib long short trend ray up down rectangle channel arrow path fibExtension anchoredVwap horizontal vertical crossLine text smile ruler zoom zoomOut fixedVolumeProfile anchoredVolumeProfile dateRange datePriceRange'.split()
 )
 HEX = re.compile(r'[a-f0-9]{64}')
 SOURCES = {'baostock', 'tickflow', 'binance', 'futunn', 'csv', 'tencent'}
