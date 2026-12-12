@@ -131,6 +131,14 @@ def validate_document(value):
                 raise ValueError('仓位分析风险单位无效')
             if str(web.get('qty_precision','default')) not in ('default', *map(str, range(9))):
                 raise ValueError('数量显示精度无效')
+        if 'regression' in web:
+            from .regression_channel import validate_regression
+            # Down-level clients only know the hidden carrier. Re-hiding it
+            # on import keeps a visibility change there from invalidating the
+            # entire document or bypassing current-series verification.
+            if kind == 'trend' and isinstance(web.get('regression'), dict):
+                obj['visible'] = False
+            validate_regression(obj)
         for day, price in obj['points']:
             pd.Timestamp(day)
             if not math.isfinite(float(price)) or float(price) <= 0:

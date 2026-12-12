@@ -182,6 +182,11 @@ def drawing_to_frontend(obj, dates, timeframe="daily"):
                  width=int(obj.get("width", 2)), visible=bool(obj.get("visible", True)),
                  locked=bool(obj.get("locked", False)), text=obj.get("text", ""))
     kind = obj["kind"]
+    if kind == "trend" and isinstance(value.get("regression"), dict):
+        # Old readers know the canonical kind but must not draw a false static
+        # trend line. This reader restores only the verified interactive tool.
+        value["type"] = "regressionTrend"
+        value["visible"] = value.get("regressionShown") is True
     if kind == "path":
         value["points"] = [_front_point(point, dates, timeframe) for point in points]
         value["a"], value["b"] = value["points"][0], value["points"][-1]
@@ -253,13 +258,13 @@ def drawing_from_frontend(value, rows):
     created_index = max(0, min(len(rows) - 1, int(value.get("createdAtIndex", len(rows) - 1))))
     levels = [float(item["value"]) for item in value.get("fibLevels", []) if item.get("enabled")]
     return {
-        "id": str(value.get("id") or ""), "kind": kind, "points": points,
+        "id": str(value.get("id") or ""), "kind": "trend" if kind == "regressionTrend" else kind, "points": points,
         "created_at": str(value.get("createdAtDate") or rows[created_index]["date"]),
         "color": str(value.get("color") or "#2962ff"),
-        "text": str(value.get("text") or ""), "visible": bool(value.get("visible", True)),
+        "text": str(value.get("text") or ""), "visible": False if kind == "regressionTrend" else bool(value.get("visible", True)),
         "locked": bool(value.get("locked", False)), "width": int(value.get("width", 2)),
         "levels": levels or [0, .5, 1], "risk_budget": float(value.get("risk_budget", 1000)),
-        "web": _native(value),
+        "web": _native({**value, "regressionShown": bool(value.get("visible", True))} if kind == "regressionTrend" else value),
     }
 
 
@@ -319,6 +324,7 @@ def workspace_boot(store, context):
         and history_start and history_start < rows[0]["date"] else None
     )
     from workbench.prices import tick_size
+    from workbench.regression_channel import dataset_tag
     external_series = context.get("external_series")
     try:
         price_step = (context.get("price_step") if external_series else
@@ -388,6 +394,7 @@ def workspace_boot(store, context):
     except (AttributeError, ValueError, OSError):
         favorites = list(DEFAULT_PERIOD_FAVORITES)
     boot = {
+        "regressionRecord": dataset_tag(record),
         "production": True, "identity": key, "revision": int(document["revision"]),
         "favoritePeriods": favorites,
         "bars": rows, "drawings": state["objects"], "state": state,
@@ -466,6 +473,13 @@ class ChartBridge:
 
     def bootstrap(self):
         return deepcopy(self.boot)
+
+    def fit_regression_channel(self, request, session_token=None):
+        from workbench.regression_channel import evaluate
+        try:
+            return {'ok': True, 'fit': evaluate(self.store, self.boot, request)}
+        except (ValueError, TypeError, OSError, KeyError) as exc:
+            return {'ok': False, 'message': str(exc)}
 
     def read_chart_period_favorites(self):
         return load_period_favorites(self.store)

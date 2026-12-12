@@ -112,6 +112,12 @@ def run(target,live=False):
                 show();check("!document.querySelector('[data-profile-summary]')")
                 run_js("closeWorkspaceModal();setLinkedReplayClock(null);true")
                 show()
+                # The form enqueues an immutable snapshot; a painted result is not a
+                # save acknowledgement. Read the Store only once that exact queue drains.
+                run_js("window.profileSaveAck=null;bridgeSaveChain.then(()=>{window.profileSaveAck=!bridgeSaveFailed});true")
+                wait("window.profileSaveAck !== null")
+                assert run_js("window.profileSaveAck === true"), run_js(
+                    "document.querySelector('.save-state').textContent")
                 # Round-trip through Store/ChartSessionBridge, rather than retaining the JS global.
                 current=store.chart_document(bridge.current.identity)['settings']['pane_states']
                 assert current['isolated-profile:0']['indicators']['session_profile']['advanced']['ticks']==2
