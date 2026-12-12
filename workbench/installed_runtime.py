@@ -131,7 +131,13 @@ def choose_data(install_root):
         else: window.destroy()
     window.protocol('WM_DELETE_WINDOW',close)
     threading.Thread(target=discover,daemon=True).start();window.after(100,poll)
-    window.mainloop()
+    try:
+        window.mainloop()
+    finally:
+        # Break the self-rescheduling callback's cycle on the Tcl owner
+        # thread. Otherwise a later workbench worker may collect its widgets
+        # and StringVars and terminate Windows Tk with Tcl_AsyncDelete.
+        poll = None
     return outcome[0] if outcome else None
 
 

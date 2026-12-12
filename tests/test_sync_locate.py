@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -82,6 +83,47 @@ def test_skip_empty_candidate(store, tmp_path):
     assert sync_client.locate_sync_source(store, [tmp_path]) == expected
 
 
+@pytest.mark.parametrize('subfolder', [RELATIVE, Path('Aplus桌面同步源')])
+def test_discover_and_remember_shared_drive_shortcut(store, tmp_path, monkeypatch, subfolder):
+    target = source(tmp_path / '共享目标')
+    folder = tmp_path / '我的云端硬盘' / subfolder
+    folder.parent.mkdir(parents=True)
+    shortcut = folder.with_suffix('.lnk')
+    shortcut.touch()
+    monkeypatch.setattr(sync_client, '_windows_shortcut_target',
+                        lambda path: target if path == shortcut else None)
+
+    assert sync_client.locate_sync_source(store, [tmp_path]) == target
+    assert sync_client.locate_sync_source(store, []) == target
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows shell link')
+def test_real_windows_shortcut_is_resolved_without_opening_it(store, tmp_path):
+    import ctypes as c
+    from workbench.windows_shell_link import _call, _checked, _shell_link
+
+    target = source(tmp_path / '共享同步文件')
+    shortcut = (tmp_path / RELATIVE).with_suffix('.lnk')
+    shortcut.parent.mkdir(parents=True)
+    # Create a real Unicode Windows file rather than calling WSH's ANSI
+    # TargetPath setter, which can reject Chinese paths on en-US runners.
+    with _shell_link() as (shell, persist):
+        _checked(_call(shell, 20, (c.c_wchar_p,), str(target)))  # IShellLinkW.SetPath
+        _checked(_call(persist, 6, (c.c_wchar_p, c.c_int), str(shortcut), 1))  # IPersistFile.Save
+    assert shortcut.is_file()
+    assert sync_client.locate_sync_source(store, [tmp_path]) == target
+    assert remembered(store) == [{'value': str(target.resolve())}]
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows shell link')
+def test_corrupt_windows_shortcut_is_ignored(store, tmp_path):
+    shortcut = (tmp_path / RELATIVE).with_suffix('.lnk')
+    shortcut.parent.mkdir(parents=True)
+    shortcut.write_bytes(b'not a shell link')
+    assert sync_client.locate_sync_source(store, [tmp_path]) is None
+    assert remembered(store) == []
+
+
 def test_non_windows(store, monkeypatch):
     monkeypatch.setattr(sync_client.sys, 'platform', 'linux')
     assert sync_client.locate_sync_source(store) is None
@@ -104,6 +146,31 @@ def test_windows_existing_drives_only(monkeypatch):
     monkeypatch.setattr(sync_client, 'Path', Drive)
     assert [root.name for root in sync_client._sync_search_roots()] == ['C:\\', 'G:\\']
     assert len(probes) == 26
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows Google Drive startup')
+@pytest.mark.parametrize('running', [False, True])
+def test_start_google_drive_only_when_installed_and_stopped(tmp_path, monkeypatch, running):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    shortcut = tmp_path / 'Microsoft/Windows/Start Menu/Programs/Google Drive.lnk'
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    monkeypatch.delenv('ProgramData', raising=False)
+    startfile = Mock()
+    tasklist = Mock(return_value=SimpleNamespace(stdout=b'"GoogleDriveFS.exe",1' if running else b''))
+    monkeypatch.setattr(sync_client.os, 'startfile', startfile)
+    monkeypatch.setattr(sync_client.subprocess, 'run', tasklist)
+
+    assert not sync_client.start_google_drive()
+    tasklist.assert_not_called()
+    shortcut.parent.mkdir(parents=True)
+    shortcut.touch()
+    assert sync_client.start_google_drive() is (not running)
+    if running:
+        startfile.assert_not_called()
+    else:
+        startfile.assert_called_once_with(shortcut)
 
 
 def test_corrupt_manifest_rejected_after_discovery(store, tmp_path):
@@ -160,24 +227,144 @@ def drain(toolbar):
 
 
 def test_toolbar_explains_missing_source_without_showing_diagnostics(toolbar, monkeypatch, caplog):
+    from tkinter import filedialog
     from unittest.mock import Mock
+    from ttkbootstrap.dialogs import Messagebox
     from gui.toolbar import ToolBar
 
     bar, _ = toolbar
     locator = Mock(return_value=None)
+    guide = Mock(return_value='稍后')
+    chooser = Mock()
+    monkeypatch.setattr(sync_client, 'start_google_drive', lambda: False)
+    monkeypatch.setattr(Messagebox, 'show_question', guide)
+    monkeypatch.setattr(filedialog, 'askdirectory', chooser)
     monkeypatch.setattr(sync_client, 'locate_sync_source', locator)
     ToolBar._on_desktop_sync(bar)
     drain(toolbar)
     locator.assert_called_once_with(bar.store)
     bar._header_data_var.set.assert_called_with(
-        '同步失败，已保留原有数据。未找到可用的同步数据，请确认 Google Drive 已连接后重试')
+        '同步失败，已保留原有数据。没找到同步文件夹。请打开电脑上的 Google Drive 并登录，再点「同步」')
     assert sync_client.missing_sync_message(bar.store) in caplog.text
+    guide.assert_called_once()
+    message = guide.call_args.args[0]
+    for action in ('登录', '与我共享', '添加快捷方式', '我的云端硬盘', '请发布数据的同事'):
+        assert action in message
+    assert '打开共享网页:primary' in guide.call_args.kwargs['buttons']
+    assert 'APLUS_SYNC_DIR' not in message
+    chooser.assert_not_called()
+    assert remembered(bar.store) == []
     bar._on_job_finished.assert_not_called()
     locator.reset_mock()
     bar._job_id = 'busy'
     ToolBar._on_desktop_sync(bar)
     locator.assert_not_called()
     bar._header_data_var.set.assert_called_with('正在忙，稍后再试')
+
+
+@pytest.mark.parametrize('outcome', ['applied', 'rejected'])
+def test_toolbar_chooses_folder_and_remembers_only_success(toolbar, tmp_path, monkeypatch, outcome):
+    from tkinter import filedialog
+    from unittest.mock import Mock
+    from ttkbootstrap.dialogs import Messagebox
+    from gui.toolbar import ToolBar
+
+    bar, _ = toolbar
+    chosen = source(tmp_path / '手动选择')
+    bar._on_desktop_sync = lambda **kwargs: ToolBar._on_desktop_sync(bar, **kwargs)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _: None)
+    chooser = Mock(return_value=str(chosen))
+    monkeypatch.setattr(sync_client, 'start_google_drive', lambda: False)
+    monkeypatch.setattr(Messagebox, 'show_question', lambda *args, **kwargs: '选择文件夹')
+    monkeypatch.setattr(filedialog, 'askdirectory', chooser)
+    apply = Mock(return_value={'status': outcome, 'message': '同步结果'})
+    monkeypatch.setattr(sync_client, 'apply_sync_source', apply)
+
+    bar._on_desktop_sync()
+    drain(toolbar)
+
+    chooser.assert_called_once()
+    apply.assert_called_once()
+    assert apply.call_args.args == (bar.store, chosen)
+    assert remembered(bar.store) == ([{'value': str(chosen.resolve())}] if outcome == 'applied' else [])
+
+
+@pytest.mark.parametrize(('choice', 'url', 'next_step'), [
+    ('打开共享网页', 'https://drive.google.com/drive/shared-with-me', '添加快捷方式后'),
+    ('下载 Drive', 'https://www.google.com/drive/download/', '安装并登录 Google Drive 后'),
+])
+def test_toolbar_opens_requested_drive_page(toolbar, monkeypatch, choice, url, next_step):
+    import webbrowser
+    from unittest.mock import Mock
+    from ttkbootstrap.dialogs import Messagebox
+    from gui.toolbar import ToolBar
+
+    bar, _ = toolbar
+    browser = Mock(return_value=True)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _: None)
+    monkeypatch.setattr(sync_client, 'start_google_drive', lambda: False)
+    monkeypatch.setattr(Messagebox, 'show_question', lambda *args, **kwargs: choice)
+    monkeypatch.setattr(webbrowser, 'open', browser)
+
+    ToolBar._on_desktop_sync(bar)
+    drain(toolbar)
+
+    browser.assert_called_once_with(url)
+    assert bar._header_data_var.set.call_args.args[0].startswith(next_step)
+    assert remembered(bar.store) == []
+
+
+def test_toolbar_shows_access_help_when_drive_rejects_read(toolbar, tmp_path, monkeypatch):
+    import webbrowser
+    from unittest.mock import Mock
+    from ttkbootstrap.dialogs import Messagebox
+    from gui.toolbar import ToolBar
+
+    bar, _ = toolbar
+    chosen = source(tmp_path / '权限测试')
+    guide = Mock(return_value='打开共享网页')
+    browser = Mock(return_value=True)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _: chosen)
+    monkeypatch.setattr(sync_client, 'apply_sync_source', lambda *args, **kwargs: dict(
+        status='rejected', message='打不开同步数据', source_access_denied=True))
+    monkeypatch.setattr(Messagebox, 'show_question', guide)
+    monkeypatch.setattr(webbrowser, 'open', browser)
+
+    ToolBar._on_desktop_sync(bar)
+    drain(toolbar)
+
+    guide.assert_called_once()
+    assert guide.call_args.kwargs['title'] == '打不开同步数据'
+    assert '请发布数据的同事' in guide.call_args.args[0]
+    assert '同一个账号' in guide.call_args.args[0]
+    browser.assert_called_once_with('https://drive.google.com/drive/shared-with-me')
+    assert '确认能打开共享文件夹后' in bar._header_data_var.set.call_args.args[0]
+
+
+def test_toolbar_starts_drive_and_continues_without_opening_prompt(toolbar, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from ttkbootstrap.dialogs import Messagebox
+    from gui.toolbar import ToolBar
+
+    bar, _ = toolbar
+    path = source(tmp_path / '启动后可用')
+    start = Mock(return_value=True)
+    locate = Mock(side_effect=[None, path])
+    apply = Mock(return_value={'status': 'applied', 'message': '同步成功'})
+    guide = Mock()
+    monkeypatch.setattr(sync_client, 'start_google_drive', start)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', locate)
+    monkeypatch.setattr(sync_client, 'apply_sync_source', apply)
+    monkeypatch.setattr(Messagebox, 'show_question', guide)
+
+    ToolBar._on_desktop_sync(bar)
+    drain(toolbar)
+
+    start.assert_called_once()
+    assert locate.call_count == 2
+    apply.assert_called_once()
+    assert apply.call_args.args == (bar.store, path)
+    guide.assert_not_called()
 
 
 @pytest.mark.parametrize('slow', ['database', 'drive'])

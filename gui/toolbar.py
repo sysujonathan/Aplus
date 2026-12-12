@@ -1214,7 +1214,7 @@ class ToolBar(ttk.Frame):
         self._auto_sources_saved = sources
         self.set_status('一键盘前来源：' + '、'.join(SOURCES[s] for s in sources))
 
-    def _on_desktop_sync(self):
+    def _on_desktop_sync(self, *, selected_folder=None):
         if self._job_id or self._desktop_sync_running:
             self._header_data_var.set('正在忙，稍后再试')
             return
@@ -1253,6 +1253,56 @@ class ToolBar(ttk.Frame):
             message = result['message']
             log.info('同步结束 %s · %.1f 秒 · %s', result['status'], time.monotonic() - started, message)
             self._header_data_var.set(message)
+            access_denied = result.get('source_access_denied')
+            if result.get('choose_folder') or access_denied:
+                from tkinter import filedialog
+                import webbrowser
+
+                from ttkbootstrap.dialogs import Messagebox
+
+                if access_denied:
+                    title = '打不开同步数据'
+                    detail = (
+                        '点「打开共享网页」，试着打开「Aplus桌面同步源」。\n\n'
+                        '网页说你没有权限，或看不到文件夹时，请发布数据的同事把文件夹共享给你。\n\n'
+                        '网页能打开时，请确认电脑右下角的 Google Drive 登录的是同一个账号，再回 Aplus 点「同步」。'
+                    )
+                    buttons = ['稍后:secondary', '打开共享网页:primary']
+                else:
+                    title = '找不到同步文件夹'
+                    detail = (
+                    '在电脑右下角点 Google Drive 图标，按提示登录。找不到图标，可在 Windows 开始菜单搜 Google Drive。'
+                    '还没安装时，点「下载 Drive」。\n\n'
+                    '点「打开共享网页」，在「与我共享」找到「Aplus桌面同步源」。右键选「整理」→'
+                    '「添加快捷方式」，把它放进「我的云端硬盘」。如果网页里也找不到，请发布数据的同事共享给你。\n\n'
+                    '准备好后，回到这里再点「同步」。已经知道文件夹在哪，可直接点「选择文件夹」。'
+                    )
+                    buttons = ['稍后:secondary', '下载 Drive:secondary', '选择文件夹:secondary', '打开共享网页:primary']
+                choice = Messagebox.show_question(
+                    detail, title=title, parent=self, width=55, localize=False,
+                    buttons=buttons, default='打开共享网页',
+                )
+                if choice == '打开共享网页':
+                    opened = webbrowser.open('https://drive.google.com/drive/shared-with-me')
+                    if not opened:
+                        message = '浏览器未打开。请自己打开 Google Drive 网页，进入「与我共享」。'
+                    elif access_denied:
+                        message = '确认能打开共享文件夹后，回到 Aplus 再点「同步」。'
+                    else:
+                        message = '添加快捷方式后，回到 Aplus 再点「同步」。'
+                    self._header_data_var.set(message)
+                elif choice == '下载 Drive':
+                    opened = webbrowser.open('https://www.google.com/drive/download/')
+                    self._header_data_var.set(
+                        '安装并登录 Google Drive 后，回到 Aplus 再点「同步」。' if opened else
+                        '浏览器未打开。请搜索「Google Drive 桌面版」并从 Google 官网下载安装。'
+                    )
+                elif choice == '选择文件夹':
+                    folder = filedialog.askdirectory(
+                        parent=self, mustexist=True, title='请选择「Aplus桌面同步源」文件夹',
+                    )
+                    if folder:
+                        self._on_desktop_sync(selected_folder=folder)
 
         def poll():
             nonlocal timed_out
@@ -1272,7 +1322,12 @@ class ToolBar(ttk.Frame):
             log.info('%s', message)
 
         def run():
-            from workbench.sync_client import locate_sync_source, apply_sync_source, rejection_message, missing_sync_message
+            import sqlite3
+
+            from workbench.sync_client import (
+                apply_sync_source, find_sync_source, locate_sync_source, missing_sync_message,
+                rejection_message, remember_sync_source, start_google_drive,
+            )
             from workbench.release_identity import read_identity
 
             reserved = False
@@ -1288,17 +1343,37 @@ class ToolBar(ttk.Frame):
                 log.info('查找同步源 · %.1f 秒', time.monotonic() - started)
                 self.service.reserve_idle('正在同步桌面成果，请等待同步结束后再开始任务')
                 reserved = True
-                source = locate_sync_source(self.store)
+                source = find_sync_source(selected_folder) if selected_folder else locate_sync_source(self.store)
+                allow_setup = not selected_folder and 'APLUS_SYNC_DIR' not in os.environ
+                if not cancelled.is_set() and source is None and allow_setup and start_google_drive():
+                    progress('已启动 Google Drive，等待同步文件夹出现')
+                    for _ in range(8):
+                        if cancelled.wait(1):
+                            return
+                        source = locate_sync_source(self.store)
+                        if source is not None:
+                            break
                 if cancelled.is_set():
                     return
                 if source is None:
                     log.warning('%s', missing_sync_message(self.store))
-                    result = {'status': 'missing', 'message': rejection_message(
-                        self.store, '未找到可用的同步数据，请确认 Google Drive 已连接后重试')}
+                    if selected_folder:
+                        reason = '这个文件夹里没有同步数据。请再点「同步」，选中「Aplus桌面同步源」文件夹'
+                    elif 'APLUS_SYNC_DIR' in os.environ:
+                        reason = '找不到已配置的同步文件夹。请确认它在电脑上能打开，或请团队管理员核对位置'
+                    else:
+                        reason = '没找到同步文件夹。请打开电脑上的 Google Drive 并登录，再点「同步」'
+                    result = {'status': 'missing', 'message': rejection_message(self.store, reason),
+                              'choose_folder': allow_setup}
                 else:
                     progress(f'读取本地版本 · {time.monotonic() - started:.1f} 秒')
                     result = apply_sync_source(self.store, source, progress=progress,
                                                cancelled=cancelled.is_set)
+                    if selected_folder and result['status'] in ('applied', 'up-to-date'):
+                        try:
+                            remember_sync_source(self.store, source)
+                        except (OSError, sqlite3.Error):
+                            log.exception('同步已完成，但无法记住所选文件夹')
             except Exception:
                 logging.getLogger(__name__).exception('Desktop synchronization failed')
                 try:
