@@ -114,7 +114,7 @@ def format_scope_readiness(boards, audit):
     return f"{scope}：可扫描 {ready}/应有 {expected} · 停牌 {suspended} · 缺口 {gaps}"
 
 
-def format_header_data_status(market_date, signal_date, boards, audit):
+def format_header_data_status(market_date, signal_date, boards, audit, sync_coverage=None):
     """右上角常驻摘要；详细覆盖仍保留在任务结果和状态信息中。"""
     market = str(market_date)[:10] if market_date else "无"
     signal = str(signal_date)[:10] if signal_date else "无"
@@ -133,6 +133,20 @@ def format_header_data_status(market_date, signal_date, boards, audit):
         # entry; repeating exclusions here makes the persistent header wrap.
         if pending:
             coverage += f" · 待核验 {pending}"
+    if sync_coverage:
+        # Cloud counts describe the published scope, not local scan permission.
+        coverage = f"云端扫描 {sync_coverage['ready']}/{sync_coverage['expected']}（发布范围）"
+        if sync_coverage['excluded_count']:
+            coverage += f" · 排除 {sync_coverage['excluded_count']}"
+        if sync_coverage['suspended']:
+            coverage += f" · 停牌 {sync_coverage['suspended']}"
+        cloud_mark = '✓' if sync_coverage['complete'] else '⚠部分'
+        if signal == sync_coverage['asof']:
+            scan_mark = cloud_mark
+        elif not signal_date or signal < sync_coverage['asof']:
+            # A scan can finish without saving any new observations.
+            scan_mark = '—'
+            coverage += ' · 已完成' if sync_coverage['complete'] else ' · ⚠部分'
     return f"行情 {market} {market_mark} · 信号 {signal} {scan_mark} · {coverage}"
 
 
@@ -916,17 +930,25 @@ class ToolBar(ttk.Frame):
             audit = audit_scope(self.store, boards, self._integrity_asof(), timeframe=self._tf_var.get(),history_cache_only=True)
         except Exception:
             audit = {}
-        return self._render_market_status(market, signal, boards, audit)
+        from .sync_status import activated_sync_coverage
+        from .background_status import display_store
+        receipt = activated_sync_coverage(display_store(self.store), self._display_source(), self._integrity_asof(), self._tf_var.get(), market)
+        return self._render_market_status(market, signal, boards, audit, sync_coverage=receipt)
 
-    def _render_market_status(self, market, signal, boards, audit, pending=None):
+    def _render_market_status(self, market, signal, boards, audit, pending=None, sync_coverage=None):
         readiness = format_scope_readiness(boards, audit)
         text = format_data_chain_status(market, signal, readiness)
+        unverified = sum(g.get('category') == 'quality_pending' for g in audit.get('gaps', []))
+        if unverified:
+            text += f' · 本地扫描资格待核验 {unverified}'
         self._tickflow_audit = audit
         if hasattr(self,'btn_integrity'):
             if self._display_source() in SOURCES:
                 from workbench.gap_review import pending_count
                 count=(pending if pending is not None else pending_count(self.store,audit,self._tf_var.get())) if audit.get('scope_valid') else 0
                 label=(f'缺口处理 {count}' if count else '缺口分类') if audit.get('scope_valid') else '范围待核验'
+                if audit.get('scope_valid') and unverified:
+                    label = f'本地待核验 {unverified}'
                 self.btn_integrity.configure(text=label)
                 self.btn_integrity.pack(side=tk.LEFT,padx=3,after=self.btn_sync)
             else:
@@ -935,10 +957,11 @@ class ToolBar(ttk.Frame):
         current_source = self._display_source()
         notice = getattr(self, '_desktop_sync_notice', None)
         if not getattr(self, '_desktop_sync_running', False):
-            if notice and current_source == 'tickflow' and self._integrity_asof() == notice[0]:
+            if (not sync_coverage and notice and current_source == 'tickflow'
+                    and self._tf_var.get() == 'daily' and market == notice[0] == self._integrity_asof()):
                 header = notice[1]
             else:
-                header = SOURCES[current_source]+' · '+format_header_data_status(market, signal, boards, audit)
+                header = SOURCES[current_source]+' · '+format_header_data_status(market, signal, boards, audit, sync_coverage)
             self._header_data_var.set(header)
         return text
 
@@ -957,7 +980,7 @@ class ToolBar(ttk.Frame):
             self._status_snapshot = None
         if self._status_snapshot and self._status_snapshot[0] == context:
             item = self._status_snapshot[1]
-            return self._render_market_status(item['market'], item['signal'], context[1], item['audit'], item['pending'])
+            return self._render_market_status(item['market'], item['signal'], context[1], item['audit'], item['pending'], item.get('sync_coverage'))
         if self._status_reader is None:
             root = self.store.root
             self._status_reader = LatestRefresh(lambda value, check: load_status(root, value, check))
@@ -985,7 +1008,7 @@ class ToolBar(ttk.Frame):
                     self.btn_integrity.configure(text='完整性待刷新')
                 else:
                     self._status_snapshot = (context, item)
-                    self._render_market_status(item['market'], item['signal'], context[1], item['audit'], item['pending'])
+                    self._render_market_status(item['market'], item['signal'], context[1], item['audit'], item['pending'], item.get('sync_coverage'))
             return
         self._status_poll = self.after(50, self._poll_status)
 
