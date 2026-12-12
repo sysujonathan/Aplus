@@ -2,13 +2,14 @@
 import json
 import os
 import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from gui.background_status import ReadView, load_status
 from gui.sync_status import activated_sync_coverage
-from gui.toolbar import format_header_data_status
+from gui.toolbar import ToolBar, format_header_data_status
 from tests.test_desktop_sync import ASOF, NEXT, edit, sample
 from workbench.store import Store
 from workbench.sync_activate import _version_manifest
@@ -75,6 +76,47 @@ def test_scan_completion_uses_published_result_not_only_stock_counts(complete, m
     receipt = dict(asof=ASOF, expected=2, ready=2, suspended=0, excluded_count=0, complete=complete)
     text = format_header_data_status(ASOF, ASOF, ['沪深主板'], {}, receipt)
     assert f'信号 {ASOF} {mark}' in text
+
+
+
+@pytest.mark.parametrize('complete,mark', [(True, '已完成'), (False, '⚠部分')])
+def test_activated_scan_without_hits_is_not_pending(sample, tmp_path, complete, mark):
+    _, desktop, source = sample
+    edit(source, lambda m: m.update(observations=[], complete=complete,
+        coverage=dict(expected=2, ready=2 if complete else 1, suspended=0,
+                      excluded_count=0 if complete else 1)))
+    remote = tmp_path / 'zero-hit-packages'
+    remote.mkdir()
+    write_latest(remote, write_package(source, remote))
+    assert apply_sync_source(desktop, remote)['status'] == 'applied'
+    item = load_status(desktop.root, ('tickflow', ('沪深主板',), ASOF, 'daily'), lambda: None)
+    assert item['signal'] is None
+    assert not item['audit']['scan_allowed'] and not item['audit']['eligible_ids']
+    header = format_header_data_status(item['market'], item['signal'], ['沪深主板'],
+                                       item['audit'], item['sync_coverage'])
+    assert '信号 无 —' in header and '⚠待扫描' not in header and header.endswith(' · ' + mark)
+
+
+def test_cloud_receipt_and_previous_signal_still_disclose_current_scan():
+    receipt = dict(asof=NEXT, expected=2, ready=1, suspended=0, excluded_count=1, complete=False)
+    audit = dict(source='tickflow', gaps=[dict(category='input_gap')])
+    header = format_header_data_status(NEXT, ASOF, ['沪深主板'], audit, receipt)
+    assert f'信号 {ASOF} —' in header
+    assert '⚠待扫描' not in header and header.endswith(' · ⚠部分')
+
+
+@pytest.mark.parametrize('period,market,reuse', [
+    ('daily', ASOF, True), ('weekly', ASOF, False), ('daily', NEXT, False),
+])
+def test_sync_completion_notice_stays_in_same_daily_context(period, market, reuse):
+    texts = []
+    notice = '本次同步已完成'
+    bar = SimpleNamespace(_desktop_sync_notice=(ASOF, notice), _integrity_asof=lambda: ASOF,
+                          _display_source=lambda: 'tickflow', _tf_var=SimpleNamespace(get=lambda: period),
+                          _header_data_var=SimpleNamespace(set=texts.append),
+                          _mkt_var=SimpleNamespace(set=lambda _: None))
+    ToolBar._render_market_status(bar, market, ASOF, ['沪深主板'], {})
+    assert (texts[-1] == notice) is reuse
 
 
 @pytest.mark.parametrize('damage', [

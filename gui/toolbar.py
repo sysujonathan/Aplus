@@ -140,8 +140,13 @@ def format_header_data_status(market_date, signal_date, boards, audit, sync_cove
             coverage += f" · 排除 {sync_coverage['excluded_count']}"
         if sync_coverage['suspended']:
             coverage += f" · 停牌 {sync_coverage['suspended']}"
+        cloud_mark = '✓' if sync_coverage['complete'] else '⚠部分'
         if signal == sync_coverage['asof']:
-            scan_mark = '✓' if sync_coverage['complete'] else '⚠部分'
+            scan_mark = cloud_mark
+        elif not signal_date or signal < sync_coverage['asof']:
+            # A scan can finish without saving any new observations.
+            scan_mark = '—'
+            coverage += ' · 已完成' if sync_coverage['complete'] else ' · ⚠部分'
     return f"行情 {market} {market_mark} · 信号 {signal} {scan_mark} · {coverage}"
 
 
@@ -952,7 +957,8 @@ class ToolBar(ttk.Frame):
         current_source = self._display_source()
         notice = getattr(self, '_desktop_sync_notice', None)
         if not getattr(self, '_desktop_sync_running', False):
-            if not sync_coverage and notice and current_source == 'tickflow' and self._integrity_asof() == notice[0]:
+            if (not sync_coverage and notice and current_source == 'tickflow'
+                    and self._tf_var.get() == 'daily' and market == notice[0] == self._integrity_asof()):
                 header = notice[1]
             else:
                 header = SOURCES[current_source]+' · '+format_header_data_status(market, signal, boards, audit, sync_coverage)
