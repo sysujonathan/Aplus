@@ -147,4 +147,43 @@ assert.equal(api.aplusComparisonScales(minutes,640).length,0);
 assert.equal(api.aplusSharedComparison(minutes),null);
 assert.equal(api.aplusWorkspaceCommand({kind:'sync',value:{timeframe:'daily'}}),false);
 assert.equal(api.aplusWorkspaceCommand({kind:'compare',value:{source:'other',adjustment:'不复权',series:{}}}),false);
-console.log(JSON.stringify({ok:true,scopeCopy:true,pendingPreserved:true,peerUndoPreserved:true}));
+async function historicalComparisons() {
+  context.replayActive=false;context.linkedReplayCutoff=null;context.replayCutoffDate=null;
+  context.chartBoot.identity='history-fixture';
+  api.aplusComparisonColumns(); // discard the previous pane's symbols
+  const t=minutes.map(row=>row.date), history={version:1,dataset:'immutable',older:{}};
+  context.chartBoot.series.m5=minutes;
+  const value={symbol:'verified',source:'csv',adjustment:'不复权',minuteSource:'腾讯分钟行情',minuteAdjustment:'不复权',
+    history,series:{m5:[{date:t[0],close:4,confirmedAt:t[0]},{date:t[2],close:6,confirmedAt:t[2]},
+      {date:t[3],close:7,confirmedAt:t[3]}],weekly:[
+      {date:'2026-10-02',close:12,confirmedAt:'2026-09-30 15:00'},{date:'2026-10-09',close:99}]}};
+  const prices=()=>api.aplusComparisonColumns()[0]?.closes;
+  assert.equal(api.aplusWorkspaceCommand({kind:'compare',value}),true);
+  assert.equal(api.aplusWorkspaceCommand({kind:'compareLive',value:{symbol:'verified',unit:'m5',
+    asof:t[3],rows:[{date:t[0],close:4000},{date:t[1],close:5000}]}}),true);
+  assert.equal(prices().get(t[0]),4000);
+  context.replayActive=true;context.replayCutoffDate=t[2];
+  assert.deepEqual(Array.from(prices(), ([date, price])=>[date,price]),[[t[0],4],[t[2],6]],'no live update, missing time, or future price');
+  context.linkedReplayCutoff=t[0].replace(' ','T');
+  assert.deepEqual(Array.from(prices(), ([date, price])=>[date,price]),[[t[0],4]],'leader clock wins and rewinding invalidates cached values');
+  context.activeTimeframeUnit='weekly';context.linkedReplayCutoff='2026-09-30 14:59';
+  assert.equal(prices().size,0,'holiday-adjusted weekly bar is not available before real market close');
+  context.linkedReplayCutoff='2026-09-30 15:00';
+  assert.deepEqual(Array.from(prices(), ([date, price])=>[date,price]),[['2026-10-02',12]]);
+  context.linkedReplayCutoff='2026-10-30';assert.equal(prices().has('2026-10-09'),false,'partial archived tail never becomes historical');
+  context.chartBoot.source='foreign';assert.equal(prices(),null);
+  context.chartBoot.source='csv';context.activeTimeframeUnit='m5';
+  context.replayActive=false;context.linkedReplayCutoff=null;
+  assert.equal(prices().get(t[0]),4000,'leaving replay restores live view');
+  // An in-flight page must not populate a new identity's chart.
+  let resolve;api.pywebview={api:{read_comparison_history:()=>new Promise(done=>{resolve=done;})}};
+  const paged={...value,history:{...history,older:{m5:{first:t[0],before:t[3]}}}};
+  api.aplusWorkspaceCommand({kind:'compare',value:paged});
+  const inFlight=api.aplusLoadComparisonHistory(true);
+  assert.equal(typeof resolve,'function');
+  context.chartBoot.identity='another-symbol';assert.equal(api.aplusComparisonColumns().length,0);
+  resolve({rows:[{date:t[1],close:5,confirmedAt:t[1]}],before:t[0]});await inFlight;
+  assert.equal(api.aplusComparisonColumns().length,0);
+}
+historicalComparisons().then(()=>console.log(JSON.stringify({ok:true,scopeCopy:true,pendingPreserved:true,
+  peerUndoPreserved:true,confirmedHistory:true,stalePageDiscarded:true}))).catch(error=>{console.error(error);process.exitCode=1;});
