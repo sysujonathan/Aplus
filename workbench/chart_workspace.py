@@ -107,6 +107,13 @@ def validate_document(value):
             raise ValueError('绘图对象编号重复')
         ids.add(obj['id'])
         count = len(obj['points'])
+        note = (obj.get('web') or {})
+        if 'priceNoteVersion' in note:
+            if kind != 'trend' or type(note['priceNoteVersion']) is not int or note['priceNoteVersion'] != 1 or count != 2:
+                raise ValueError('价格注释格式无效')
+            if obj['points'][0] == obj['points'][1] or not isinstance(obj.get('text', ''), str) or len(obj.get('text', '')) > 120:
+                raise ValueError('价格注释锚点重合或备注过长')
+            obj['visible'] = False  # an older reader must not mistake this for a trend line
         web = obj.get('web') or {}
         expected = 4 if kind in ('long', 'short') else POINT_COUNTS[kind]
         if web.get('path_pattern') in ('xabcd','abcd','headShoulders'):

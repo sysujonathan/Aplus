@@ -16,7 +16,7 @@ FAVORITES = (
 FAVORITE_CHOICES = (*FAVORITES, ('fibExtension','斐波那契趋势扩展'), ('anchoredVwap','锚定 VWAP'),
                     ('fibTimeZone','斐波那契时区'), ('fibTrendTime','斐波那契趋势时间'),
                     ('horizontal','水平线'), ('vertical','垂直线'), ('text','文字'), ('smile','图标'), ('ruler','测量'),
-                    ('zoom','框选放大'), ('zoomOut','框选缩小'), ('regressionTrend','回归趋势'),
+                    ('priceNote','价格注释'), ('zoom','框选放大'), ('zoomOut','框选缩小'), ('regressionTrend','回归趋势'),
                     ('fixedVolumeProfile','固定范围成交量分布图'), ('anchoredVolumeProfile','锚定成交量分布图'),
                     ('dateRange','日期范围'), ('datePriceRange','日期和价格范围'), ('xabcd','XABCD 形态'),
                     ('abcd','ABCD 形态'),('headShoulders','头肩形态'))
@@ -40,7 +40,7 @@ GROUPS = {
     'path': [('笔刷',),('笔刷',None),('荧光笔',None),('箭头',),('箭头标记','arrow'),('箭头',None),
              ('向上箭头','up'),('向下箭头','down'),('形状',),('矩形','rectangle'),('旋转矩形',None),
              ('路径','path'),('圆',None),('椭圆',None),('折线',None),('三角形',None),('弧形',None),('曲线',None),('双曲线',None)],
-    'text': [('文字','text'),('便签',None)],
+    'text': [('文字','text'),('价格注释','priceNote'),('便签',None)],
     'smile': [('图标','smile')],
     'zoom': [('放大','zoom'),('缩小','zoomOut')],
 }

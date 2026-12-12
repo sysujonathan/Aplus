@@ -573,6 +573,7 @@
       return true;
     }
     if (kind==='tool') {
+      if (value==='priceNote') return startTool(value)===true;
       if (globalThis.AplusPitchfork?.isTool(value)) {
         if (startTool(value)===false) return false;
         showToast(globalThis.AplusPitchfork.hint);return true;

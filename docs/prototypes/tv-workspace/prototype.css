@@ -682,3 +682,14 @@ dialog.fib-time-settings fieldset { display:flex;gap:8px;border:1px solid #414e5
 dialog.fib-time-settings fieldset input { max-width:145px; } dialog.fib-time-settings [role=alert] { color:#ffae88; }
 dialog.fib-time-settings footer { display:flex;justify-content:flex-end;gap:8px; }
 dialog.fib-time-settings button { padding:4px 12px; }
+
+.price-note-dialog {color:#dce2ea;background:#1b2028;border:1px solid #454d5a;border-radius:8px;
+  padding:16px;max-width:min(92vw,460px);max-height:88vh;overflow:auto;}
+.price-note-dialog::backdrop {background:#1118;}
+.price-note-dialog h3 {margin:0 0 12px;}
+.price-note-dialog label {display:inline-flex;align-items:center;gap:4px;margin:4px;max-width:100%;}
+.price-note-dialog input,.price-note-dialog textarea,.price-note-dialog select {color:#dce2ea;background:#232936;
+  border:1px solid #5a6170;border-radius:4px;padding:4px;}
+.price-note-dialog input[type=number] {width:78px;}
+.price-note-dialog textarea {width:min(68vw,260px);min-height:42px;resize:vertical;}
+.price-note-dialog button {margin:5px;padding:5px 10px;}

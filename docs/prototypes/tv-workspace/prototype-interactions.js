@@ -469,6 +469,8 @@ function objectVisibleAtTimeframe(object) {
   if (object.type === 'pitchfork' && !globalThis.AplusPitchfork?.available(object)) return false;
   if (object.visibility?.[activeTimeframeUnit] === false) return false;
   if(object.type==='regressionTrend')return globalThis.window?.AplusRegression?.status(object).state==='ready';
+  if (object.type === 'priceNote') return window.AplusPriceNote?.available(object) === true &&
+    (!/^m\d+$/.test(activeTimeframeUnit) || object.visibility?.minutes !== false);
   if (object.type !== 'fib') return true;
   const visibility = ensureFibSettings(object).fibVisibility;
   const minutes = /^m\d+$/.test(activeTimeframeUnit) ? Number(activeTimeframeUnit.slice(1)) : null;
@@ -969,7 +971,7 @@ function renderWorkspace(mode = 'all') {
     });
   }
   document.querySelector('#selectedObject').classList.toggle('visible', visibleObjects.some(item => item.id === selectedId));
-  globalThis.AplusPitchfork?.sync();
+  globalThis.AplusPitchfork?.sync();window.AplusPriceNote?.sync();
   if(typeof syncDrawingQuickbar==='function')syncDrawingQuickbar(visibleObjects.find(item=>item.id===selectedId)||null);
   const rect = wrap.getBoundingClientRect();
   const ratio = window.devicePixelRatio || 1;
@@ -1794,6 +1796,7 @@ function drawingVwapBands(object) {
 function drawUserObject(ctx, view, object, draft = false) {
   object=window.previewDrawingForRender?.(object)||object;
   if (!object || !object.a) return;
+  if(object.type==='priceNote'){window.AplusPriceNote?.draw(ctx,view,object,draft);return;}
   if(object.type==='regressionTrend'){globalThis.window?.AplusRegression?.paint(ctx,view,object,object.id===selectedId&&!draft);return;}
   const { left, width, right, top, height, bottom, y, xGlobal, candleWidth } = view;
   const plotRight = width - right;
@@ -2108,6 +2111,7 @@ function selectObject(id, x, y, refreshTree = true) {
 function objectAtSelection() { return userObjects.find(item => item.id === selectedId && (!patternTool(item) || manualPatternAvailable(item))); }
 
 function startTool(type, button) {
+  if(type==='priceNote') return window.AplusPriceNote?.start(button) === true;
   const reg=globalThis.window?.AplusRegression;reg?.begin();
   if(type==='regressionTrend'&&(!reg?.scope().ok||replayPlaying)){showToast(reg?.scope().error||'请暂停并选择有确认日线的图格。');return false;}
   if (window.aplusPriceMovementCanvas?.()) {
@@ -2194,6 +2198,7 @@ function exitDrawingMode() {
 }
 
 function placeDrawing(point, snapPrice = true) {
+  if(activeDrawingTool==='priceNote'){window.AplusPriceNote?.pick(point,snapPrice);return;}
   const timeTools=globalThis.window?.AplusFibTime;
   if(timeTools?.isTool(activeDrawingTool)){timeTools.pick(point,{x:point.x,y:point.y,snapPrice});return;}
   const snapped = snapPrice ? snapDrawingPoint(point) : {index:Math.round(point.index), value:point.value};
@@ -2584,6 +2589,7 @@ function moveObjectFromOriginal(object, original, start, point, handle) {
     }
     return;
   }
+  if (original.type === 'priceNote') {window.AplusPriceNote?.move(object,original,start,point,handle);return;}
   if (original.type === 'dateRange') {
     const delta = Math.round(point.index - start.index);
     const indexes = ['a','b'].map(key => handle
@@ -2816,6 +2822,7 @@ listenCanvasDrawing('pointerup', event => {
       JSON.stringify(userObjects.find(item=>item.id===gesture.objectId))!==JSON.stringify(gesture.original)) {
     const moved=userObjects.find(item=>item.id===gesture.objectId);
     if(patternTool(moved))stampPatternEdit(moved);
+    if(moved?.type==='priceNote')window.AplusPriceNote?.edited(moved);
     undoStack.push(gesture.before);indicatorUndoStack.push(structuredClone(indicatorSettings));
     if(undoStack.length>30){undoStack.shift();indicatorUndoStack.shift();}
     redoStack = [];indicatorRedoStack=[]; updateUndoButtons(); flushWorkspaceRender('overlay'); savePrototypeState(); updateObjectTree();
@@ -3595,6 +3602,7 @@ function openObjectSettings() {
   const object = objectAtSelection();
   if (!object) { showToast('先在图上单击一个人工标绘'); return; }
   if(object.fibTimeKind){globalThis.window?.AplusFibTime?.settings(object);return;}
+  if(object.type==='priceNote'){window.AplusPriceNote?.settings(object);return;}
   objectSettingsSnapshot = structuredClone(object);
   userObjects.forEach(item=>chartCoordinates.capture(item,bars,activeTimeframeUnit));
   objectSettingsHistory = {objects:structuredClone(userObjects),dirty:false};
@@ -3623,6 +3631,8 @@ function closeObjectSettings(revert = false) {
 function deleteSelectedDrawing() {
   if (!selectedId) return;
   if(userObjects.some(o=>o.id===selectedId&&o.type==='pitchfork'&&!globalThis.AplusPitchfork?.available(o)))return;
+  if(userObjects.some(o=>o.id===selectedId&&o.type==='priceNote'&&(o.locked||indicatorSettings.lock_drawings||
+      (window.AplusPriceNote?.hidden([o])||[]).length)))return;
   if (window.aplusWorkspaceConfirmDelete?.(userObjects.filter(item=>item.id===selectedId)) === false) return;
   rememberObjects();
   userObjects = userObjects.filter(item => item.id !== selectedId);
@@ -3675,6 +3685,8 @@ function updateObjectTree() {
     if (label.dataset.layer === 'ema') label.addEventListener('dblclick', () => window.openEmaSettings?.());
   });
   globalThis.window?.AplusRegression?.decorate(tree);
+  const hiddenPriceNotes=new Set((window.AplusPriceNote?.hidden(userObjects)||[]).map(o=>o.id));
+  for(const row of tree.querySelectorAll('[data-object-id]'))if(hiddenPriceNotes.has(row.dataset.objectId))row.remove();
   tree.querySelectorAll('[data-technical-study]').forEach(label=>{
     label.querySelector('input').addEventListener('change',event=>
       setTechnicalStudy(label.dataset.technicalStudy,{enabled:event.target.checked}));
@@ -4084,15 +4096,16 @@ document.querySelector('#openObject').addEventListener('click', openObjectSettin
 function refreshRemoveMenu() {
   const options=document.querySelectorAll('#removeModal .remove-option');
   const count=userObjects.filter(o=>o.type!=='pitchfork'||globalThis.AplusPitchfork?.available(o)).length;
+  const noteCount=(window.AplusPriceNote?.hidden(userObjects)||[]).length;
   const indicators=Number(Boolean(indicatorSettings.ema))+Number(Boolean(indicatorSettings.volume))+
     Number(Boolean(indicatorSettings.auto_vwap?.enabled))+(indicatorSettings.extra_emas?.length || 0)+
     (globalThis.AplusTechnicalStudies?.enabledCount(indicatorSettings) ?? 0);
-  options[0].textContent=`移除${count}个绘图`;
+  options[0].textContent=`移除${count-noteCount}个绘图`;
   options[1].textContent=`移除${indicators}个指标`;
-  options[2].textContent=`移除${count}个绘图和${indicators}个指标`;
-  options[0].disabled=count===0;
+  options[2].textContent=`移除${count-noteCount}个绘图和${indicators}个指标`;
+  options[0].disabled=count===noteCount;
   options[1].disabled=!indicators;
-  options[2].disabled=count===0&&!indicators;
+  options[2].disabled=count===noteCount&&!indicators;
   document.querySelector('#removeLockedDrawings').checked=Boolean(indicatorSettings.remove_locked);
 }
 function positionRemoveMenu() {
@@ -4124,6 +4137,7 @@ function openDrawingTemplateMenu(anchor) {
   const object = objectAtSelection();
   if(object?.fibTimeKind){globalThis.window?.AplusFibTime?.settings(object);return;}
   if (!object) return;
+  if(object.type==='priceNote'){showToast('价格注释的正文独立保存，不写入模板。');return;}
   const menu = document.querySelector('#templateMenu');
   menu.classList.toggle('show');
   menu.querySelector('#quickNamedTemplate').hidden=anchor.id!=='quickTemplate';
@@ -4134,7 +4148,7 @@ function openDrawingTemplateMenu(anchor) {
 }
 document.querySelector('#objectTemplate').addEventListener('click', event=>openDrawingTemplateMenu(event.currentTarget));
 document.querySelectorAll('[data-template-action]').forEach(button => button.addEventListener('click', () => {
-  const object = objectAtSelection();if(!object)return;
+  const object = objectAtSelection();if(!object||object.type==='priceNote')return;
   const templateKey=patternTool(object)?object.path_pattern:object.type;
   const excluded = new Set(['id','type','path_pattern','patternEditedAt','name','a','b','c','points','stop','createdAtIndex','createdAtDate','visible','locked','arrow_marker_version','path_version','priceBasis','shareScope']);
   if (button.dataset.templateAction === 'save') {
@@ -4314,9 +4328,12 @@ document.querySelector('#togglePanel').addEventListener('click', () => {
   savePrototypeState();setTimeout(renderWorkspace, 190);
 });
 function removeChartObjects(scope) {
-  const beforeRegression=userObjects,protectedRegression=new Set(globalThis.window?.AplusRegression?.absent(userObjects)||[]);
+  const beforeRegression=userObjects,protectedRegression=new Set([
+    ...(globalThis.window?.AplusRegression?.absent(userObjects)||[]),...(window.AplusPriceNote?.hidden(userObjects)||[])
+  ]);
   if(!['drawings','indicators','all'].includes(scope))return;
   const eligible=new Set(globalThis.window?.AplusFibTime?.reachable(userObjects)||userObjects);
+  for(const note of window.AplusPriceNote?.hidden(userObjects)||[])eligible.delete(note);
   if(scope!=='indicators' && window.aplusWorkspaceConfirmDelete?.([...eligible].filter(object=>
       indicatorSettings.remove_locked || !(object.locked||indicatorSettings.lock_drawings))) === false)return;
   rememberObjects();

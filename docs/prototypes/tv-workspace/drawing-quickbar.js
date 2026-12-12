@@ -2,6 +2,7 @@
 window.AplusDrawingQuickbar = (() => {
   const tools = {
     fib:['lineColor','width'], long:['textColor','targetColor','stopColor','order'],
+    priceNote:['lineColor','width','dash'],
     horizontal:['lineColor','width','dash'], vertical:['lineColor','width','dash'],
     ray:['lineColor','textColor','width','dash'], trend:['lineColor','textColor','width','dash'],
     short:['textColor','targetColor','stopColor','order'],

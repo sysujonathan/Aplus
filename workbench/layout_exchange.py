@@ -25,6 +25,7 @@ LIMIT = 512 * 1024
 TOOLS = set(
     'fib long short trend ray up down rectangle channel arrow path fibExtension anchoredVwap horizontal vertical text smile ruler zoom zoomOut fixedVolumeProfile anchoredVolumeProfile dateRange datePriceRange'.split()
 )
+TOOLS.add('priceNote')
 HEX = re.compile(r'[a-f0-9]{64}')
 SOURCES = {'baostock', 'tickflow', 'binance', 'futunn', 'csv', 'tencent'}
 LAYOUT_KEYS = {
