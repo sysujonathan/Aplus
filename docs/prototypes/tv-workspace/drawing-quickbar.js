@@ -174,7 +174,10 @@ function commitQuickDrawingStyle(object, control, value, alpha=false) {
   // Validate on a copy first: invalid edits must not consume an undo step.
   const draft=structuredClone(object);
   if(!drawingQuickbar.apply(draft,control,value,alpha)||JSON.stringify(draft)===JSON.stringify(object))return false;
-  rememberObjects();Object.assign(object,draft);savePrototypeState();renderWorkspace('overlay');
+  rememberObjects();
+  window.AplusDrawingStyles?.remember(draft, object);
+  Object.assign(object, draft);
+  savePrototypeState();renderWorkspace('overlay');
   return true;
 }
 function openDrawingQuickChoice(control,anchor) {

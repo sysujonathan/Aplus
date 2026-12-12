@@ -417,7 +417,7 @@ class Store:
                 self.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                              (key, dumps({**rule, 'revision': revision + 1})))
 
-    def save_chart_document(self, identity, value, expected_revision, *, strategy_visibility=None):
+    def save_chart_document(self, identity, value, expected_revision, *, strategy_visibility=None, drawing_styles=None):
         """Analysis only. Optimistic concurrency protects other chart windows."""
         from .chart_workspace import validate_document
         value = validate_document(value)
@@ -436,6 +436,15 @@ class Store:
                 scope, visible, changed = strategy_visibility
                 db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE ?',
                            ('chart_strategy_visibility:' + scope, dumps(visible), changed))
+            if drawing_styles:
+                key = 'ui:chart_drawing_styles'
+                row = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
+                preferences = json.loads(row['value']) if row else {'revision': 0, 'data': {}}
+                for tool, fields in drawing_styles.items():
+                    preferences['data'].setdefault(tool, {}).update(fields)
+                preferences['revision'] += 1
+                db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                           (key, dumps(preferences)))
         return value['revision']
 
     def cached_tencent_minutes(self, code, unit):
@@ -751,7 +760,7 @@ class Store:
 
     def load_ui_preferences(self, namespace):
         """Versioned view configuration; never a second trading-state store."""
-        if namespace not in ('watch_views', 'chart_layouts', 'chart_periods', 'chart_indicator_templates'):
+        if namespace not in ('watch_views', 'chart_layouts', 'chart_periods', 'chart_indicator_templates', 'chart_drawing_styles'):
             raise ValueError('未知界面设置')
         rows = self.rows('SELECT value FROM meta WHERE key=?', ('ui:' + namespace,))
         if not rows:
