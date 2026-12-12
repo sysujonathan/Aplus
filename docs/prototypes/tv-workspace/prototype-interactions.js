@@ -40,7 +40,10 @@ const toolNames = {
   dateRange: '日期范围', datePriceRange: '日期和价格范围'
 };
 toolNames.regressionTrend='回归趋势通道';
-const onePointTools = new Set(['ray', 'horizontal', 'vertical', 'up', 'down', 'text', 'anchoredVwap', 'anchoredVolumeProfile']);
+// Crossline labels and appearance are per drawing or explicit template;
+// do not enroll this tool in shared automatic style preferences.
+const crossLineLabel = '交叉线';
+const onePointTools = new Set(['ray', 'horizontal', 'vertical', 'crossLine', 'up', 'down', 'text', 'anchoredVwap', 'anchoredVolumeProfile']);
 const fibLevelDefaults = [
   [0, true, '#4caf50'], [.236, false, '#4caf50'], [.382, false, '#4caf50'], [.5, true, '#4caf50'],
   [.618, false, '#4caf50'], [.786, false, '#4caf50'], [1, true, '#4caf50'], [1.618, false, '#4caf50'],
@@ -562,7 +565,43 @@ function manualPatternAvailable(object) {
   return window.AplusXabcd.available(object,bars,replayIndex,replayActive ? replayCutoffDate || bars[replayIndex]?.date : null);
 }
 
+// Crossline is a saved price/time annotation, not the transient crosshair.
+function crossLineClock() {
+  return (typeof linkedReplayCutoff !== 'undefined' && linkedReplayCutoff) ||
+    (replayActive ? replayCutoffDate || bars[replayIndex]?.date : null);
+}
+function crossLineBasis() {
+  const raw=/^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment;
+  return ({raw:'不复权',none:'不复权',qfq:'前复权',hfq:'后复权'})[raw] || raw;
+}
+function crossLineAvailable(object) {
+  if (window.aplusPriceMovementCanvas?.() || !object.a || !Number.isFinite(object.a.value) || object.a.value <= 0) return false;
+  const basis = crossLineBasis();
+  const original = ({raw:'不复权',none:'不复权',qfq:'前复权',hfq:'后复权'})[object.priceBasis] || object.priceBasis;
+  if (!['不复权','前复权','后复权'].includes(basis) || basis !== original) return false;
+  const row = bars[object.a.index];
+  if (!row || object.a.index > replayIndex ||
+      chartCoordinates.indexForDate([row],object.a.date,activeTimeframeUnit) !== 0) return false;
+  const cutoff = crossLineClock();
+  if (!cutoff) return !replayActive;
+  if (document.body.classList.contains('linked-replay-pending')) return false;
+  const stamp = t => String(t || '').replace(' ', 'T');
+  return [object.a.date,object.createdAtDate,object.patternEditedAt || object.createdAtDate]
+    .every(t => t && stamp(t) <= stamp(cutoff));
+}
+function crossLinePoint(point) {
+  if (window.aplusPriceMovementCanvas?.() || replayPlaying || indicatorSettings.lock_drawings ||
+      document.body.classList.contains('linked-replay-pending')) return null;
+  const index = Math.round(point.index), row = index >= 0 && index <= replayIndex ? bars[index] : null;
+  const cutoff=crossLineClock(), basis=crossLineBasis();
+  if (!row?.date || !Number.isFinite(point.value) || point.value <= 0 ||
+      (cutoff && String(row.date).replace(' ', 'T') > String(cutoff).replace(' ', 'T')) ||
+      (replayActive && !cutoff) || !['不复权','前复权','后复权'].includes(basis)) return null;
+  return {index,value:point.value,date:row.date};
+}
 function drawingVisibleInWorkspace(object) {
+  if (object?.type === 'crossLine') return drawingsVisible && object.visible !== false &&
+    objectVisibleAtTimeframe(object) && crossLineAvailable(object);
   if (object?.path_pattern && patternTool(object)) return drawingsVisible && object.visible!==false && objectVisibleAtTimeframe(object) && manualPatternAvailable(object);
   return Boolean(object && drawingsVisible && object.visible !== false && objectVisibleAtTimeframe(object) &&
     (object.fibTimeKind ? globalThis.window?.AplusFibTime?.available(object,window.AplusFibTime.scope()) :
@@ -956,7 +995,8 @@ function renderWorkspace(mode = 'all') {
   globalThis.window?.AplusRegression?.beginPaint();globalThis.window?.AplusRegression?.sync();
   const visibleObjects = userObjects.filter(drawingVisibleInWorkspace);
   // A future D (or creation time) must not be selectable in the object tree.
-  const exposure=userObjects.filter(o=>patternTool(o) && manualPatternAvailable(o)).map(o=>o.id).join('|');
+  const exposure=userObjects.filter(o=>patternTool(o) && manualPatternAvailable(o) ||
+    o.type==='crossLine' && (!crossLineClock() || crossLineAvailable(o))).map(o=>o.id).join('|');
   if(exposure!==(renderWorkspace.patternTreeExposure||'')){renderWorkspace.patternTreeExposure=exposure;updateObjectTree();}
   const basisNote = document.querySelector('#drawingBasisNote');
   if (basisNote) {
@@ -1877,6 +1917,24 @@ function drawUserObject(ctx, view, object, draft = false) {
     const previous=distinctFrom(last,screens.slice(0,-1).reverse());
     if((object.endStyle||(object.path_version?'arrow':'none'))==='arrow'&&previous)drawArrowHead(ctx,...previous,...last);
     ctx.restore();
+  } else if (object.type === 'crossLine') {
+    const bottom = top + view.plotHeight;
+    // Keep either arm visible when its other coordinate is panned off-screen.
+    const visibleTime=ax>=left&&ax<=plotRight, visiblePrice=ay>=top&&ay<=bottom;
+    ctx.beginPath();
+    if(visibleTime){ctx.moveTo(ax,top);ctx.lineTo(ax,bottom);if(!draft)registerSegment(object.id,ax,top,ax,bottom);}
+    if(visiblePrice){ctx.moveTo(left,ay);ctx.lineTo(plotRight,ay);if(!draft)registerSegment(object.id,left,ay,plotRight,ay);}
+    ctx.stroke();
+    ctx.font='11px Segoe UI';
+    if(visibleTime && object.crossLineShowTime !== false){
+      ctx.textAlign='left';ctx.textBaseline='bottom';
+      const date=String(object.a.date).replace('T',' ').slice(0,16);
+      ctx.fillText(date,clamp(ax+5,left+3,Math.max(left+3,plotRight-ctx.measureText(date).width-3)),bottom-3);
+    }
+    if(visiblePrice && object.crossLineShowPrice !== false){
+      ctx.textAlign='right';ctx.textBaseline='bottom';
+      ctx.fillText((view.axisPrice || chartPrice)(object.a.value),plotRight-5,Math.max(top+13,ay-3));
+    }
   } else if (object.type === 'vertical') {
     const bottom = view.top + view.plotHeight;
     ctx.beginPath(); ctx.moveTo(ax, view.top); ctx.lineTo(ax, bottom); ctx.stroke();
@@ -2105,7 +2163,8 @@ function selectObject(id, x, y, refreshTree = true) {
   if (selectionChanged) renderWorkspace('overlay');
 }
 
-function objectAtSelection() { return userObjects.find(item => item.id === selectedId && (!patternTool(item) || manualPatternAvailable(item))); }
+function objectAtSelection() { return userObjects.find(item => item.id === selectedId && (!patternTool(item) || manualPatternAvailable(item)) &&
+    (item.type!=='crossLine' || crossLineAvailable(item))); }
 
 function startTool(type, button) {
   const reg=globalThis.window?.AplusRegression;reg?.begin();
@@ -2147,7 +2206,7 @@ function startTool(type, button) {
   if (['cross'].includes(type)) {
     activeDrawingTool = null; draftAnchor = null; draftCursor = null; draftPoints = [];
     setChartCursor('cross');
-  } else if (toolNames[type]) {
+  } else if (type === 'crossLine' || toolNames[type]) {
     activeDrawingTool = type; draftAnchor = null; draftCursor = null; draftPoints = [];
   } else if (type === 'zoom' || type === 'zoomOut') {
     activeDrawingTool = type; draftAnchor = null; draftCursor = null; draftPoints = [];
@@ -2161,7 +2220,7 @@ function startTool(type, button) {
   }
   canvas.classList.toggle('drawing', Boolean(activeDrawingTool));
   const instruction = type === 'ruler' ? '按住拖动测量；右键或点击外部结束' : isManualPattern(type) ? '从左到右点击：'+window.AplusXabcd.labels(type).join('、') : type === 'path' ? '依次单击转折点，双击完成' : (type === 'zoom' || type === 'zoomOut') ? '在图上拖框选择区域' : onePointTools.has(type)||['long','short'].includes(type) ? '在图上单击放置' : '依次单击起点和终点';
-  showToast(activeDrawingTool ? `${toolNames[type] || button?.title}：${instruction}` : `${button?.title || '十字光标'}已选择`);
+  showToast(activeDrawingTool ? `${type === 'crossLine' ? crossLineLabel : toolNames[type] || button?.title}：${instruction}` : `${button?.title || '十字光标'}已选择`);
   renderWorkspace('overlay');
 }
 
@@ -2196,7 +2255,14 @@ function exitDrawingMode() {
 function placeDrawing(point, snapPrice = true) {
   const timeTools=globalThis.window?.AplusFibTime;
   if(timeTools?.isTool(activeDrawingTool)){timeTools.pick(point,{x:point.x,y:point.y,snapPrice});return;}
-  const snapped = snapPrice ? snapDrawingPoint(point) : {index:Math.round(point.index), value:point.value};
+  let snapped = snapPrice ? snapDrawingPoint(point) : {index:Math.round(point.index), value:point.value};
+  if (activeDrawingTool === 'crossLine') {
+    const v=canvas._view;
+    if(!v || point.x<v.left || point.x>v.width-v.right || point.y<v.top || point.y>v.top+v.plotHeight ||
+       !(snapped=crossLinePoint(snapped))) {
+      showToast('交叉线需要普通时间轴上已加载 K 线的有效价格位置');return;
+    }
+  }
   if(isManualPattern(activeDrawingTool)){
     placeAnchorPattern(snapped,point);return;
   }
@@ -2238,7 +2304,8 @@ function placeDrawing(point, snapPrice = true) {
     a: draftAnchor, b: onePointTools.has(activeDrawingTool) ? draftAnchor : finish,
     priceBasis: /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment,
     color: '#2962ff', width: 2, dash: 'solid', alpha: 1, visible: true, createdAtIndex: replayActive ? replayIndex : bars.length - 1,
-    createdAtDate: replayActive ? replayCutoffDate || bars[replayIndex].date : bars.at(-1).date
+    createdAtDate: activeDrawingTool === 'crossLine' && crossLineClock() ||
+      (replayActive ? replayCutoffDate || bars[replayIndex].date : bars.at(-1).date)
   };
   if (!/^m\d+$/.test(activeTimeframeUnit) && chartBoot.basisDataset) {
     object.priceDataset = chartBoot.basisDataset;
@@ -2275,11 +2342,12 @@ function placeDrawing(point, snapPrice = true) {
   if (object.type !== 'fib') Object.assign(object,structuredClone(drawingTemplates[object.type] || {}));
   if(object.type==='arrow')object.arrow_marker_version=1;
   if (object.type === 'text' && pendingDrawingText) object.text = pendingDrawingText;
+  if (object.type === 'crossLine') object.name = crossLineLabel;
   userObjects.push(object);
   draftAnchor = null; draftCursor = null;
   savePrototypeState(); updateObjectTree();
   selectObject(object.id, point.x, point.y);
-  showToast(`${toolNames[activeDrawingTool]}已保存到当前标的`);
+  showToast(`${activeDrawingTool === 'crossLine' ? crossLineLabel : toolNames[activeDrawingTool]}已保存到当前标的`);
   exitDrawingMode();
 }
 
@@ -2568,6 +2636,17 @@ function applyZoomSelection(start, end, zoomOut) {
 
 function moveObjectFromOriginal(object, original, start, point, handle) {
   if (!object || !original) return;
+  if (original.type === 'crossLine') {
+    const tick=Number(chartBoot.priceStep)||.01;
+    const anchor = crossLinePoint(handle ? snapDrawingPoint(point) :
+      {index:original.a.index+Math.round(point.index-start.index),
+       value:original.a.value+Math.round((point.value-start.value)/tick)*tick});
+    if (anchor && (anchor.index !== original.a.index || anchor.value !== original.a.value)){
+      if(anchor.index === original.a.index)anchor.date=original.a.date;
+      object.a=object.b=anchor;
+    } else {object.a=structuredClone(original.a);object.b=structuredClone(original.b || original.a);}
+    return;
+  }
   if(original.path_pattern && patternTool(original)){
     const pattern=window.AplusXabcd,cutoff=replayActive?replayCutoffDate || bars[replayIndex]?.date:null;
     const dx=Math.round(point.index-start.index), tick=Number(chartBoot.priceStep)||.01;
@@ -2816,6 +2895,7 @@ listenCanvasDrawing('pointerup', event => {
       JSON.stringify(userObjects.find(item=>item.id===gesture.objectId))!==JSON.stringify(gesture.original)) {
     const moved=userObjects.find(item=>item.id===gesture.objectId);
     if(patternTool(moved))stampPatternEdit(moved);
+    if(moved?.type==='crossLine') moved.patternEditedAt=crossLineClock() || bars.at(-1).date;
     undoStack.push(gesture.before);indicatorUndoStack.push(structuredClone(indicatorSettings));
     if(undoStack.length>30){undoStack.shift();indicatorUndoStack.shift();}
     redoStack = [];indicatorRedoStack=[]; updateUndoButtons(); flushWorkspaceRender('overlay'); savePrototypeState(); updateObjectTree();
@@ -2877,7 +2957,7 @@ function openAlertForDrawing(object) {
 function canCopyDrawingBasis(object) {
   if (!object || !chartBoot.basisDataset || replayActive ||
       !window.pywebview?.api?.preview_drawing_price_basis ||
-      ['long','short','icon'].includes(object.type)) return false;
+      ['long','short','icon','crossLine'].includes(object.type)) return false;
   const target = /^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment : chartBoot.adjustment;
   if (!['不复权','前复权'].includes(target)) return false;
   return target === '前复权' ? object.priceBasis === '不复权'
@@ -3031,6 +3111,7 @@ document.addEventListener('pointerdown',event=>{
   if(rulerMeasurement&&event.target!==canvas){rulerMeasurement=null;renderWorkspace('overlay');}
 });
 canvas.addEventListener('mouseleave', event => {
+  hoverPoint=null;
   crosshair.classList.remove('show');
   const hint=document.querySelector('#drawingTextHint');
   for(const id of ['cursorIndicator','drawingTextHint','drawingTextTooltip']){const item=document.querySelector(`#${id}`);if(item&&!(item===hint&&hint.contains(event.relatedTarget)))item.hidden=true;}
@@ -3423,6 +3504,9 @@ function renderToolSpecificSettings(object) {
     <div class="setting-row"><label><input type="checkbox" data-setting="fill" ${object.fill===true||(object.type==='rectangle'&&object.fill!==false)?'checked':''}>背景</label><span class="stroke-preview-button fill-preview-button" data-stroke-preview="background"><i class="stroke-preview-color" style="background:${object.backgroundColor||object.color}"></i><input type="color" data-setting="backgroundColor" value="${object.backgroundColor||object.color}" aria-label="背景颜色和不透明度"></span></div>`;
   if(object.type==='rectangle')extra+=`
     <div class="setting-row"><label><input type="checkbox" data-setting="showMiddle" ${object.showMiddle?'checked':''}>中线</label><span class="stroke-preview-button" data-stroke-preview="middle"><i class="stroke-preview-color" style="background:${object.middleColor||object.color}"></i><i class="stroke-preview-line" style="border-top-width:${object.middleWidth||1}px;border-top-style:${object.middleDash||'dashed'}"></i><input type="color" data-setting="middleColor" data-stroke-width="middleWidth" data-stroke-dash="middleDash" value="${object.middleColor||object.color}" aria-label="中线颜色、粗细和线型"></span></div>`;
+  if(object.type==='crossLine')extra=[
+    ['crossLineShowPrice','价格标签'],['crossLineShowTime','日期／时间标签']
+  ].map(([key,label])=>'<label><input type="checkbox" data-setting="'+key+'" '+(object[key]===false?'':'checked')+'>'+label+'</label>').join('');
   if(['ray','horizontal'].includes(object.type))extra='<label><input type="checkbox" data-setting="showPrice" '+(object.showPrice===false?'':'checked')+'>价格标签</label>';
   if(object.type==='path')extra+=`${!object.path_version?`<label><input type="checkbox" data-setting="closed" ${object.closed?'checked':''}>兼容封闭图形</label>`:''}
     <div class="setting-row"><span>起点／终点</span>${['startStyle','endStyle'].map(key=>`<select data-setting="${key}" aria-label="${key==='startStyle'?'起点':'终点'}样式">${[['none','普通'],['arrow','箭头']].map(([value,label])=>`<option value="${value}" ${(object[key]||(key==='endStyle'&&object.path_version?'arrow':'none'))===value?'selected':''}>${label}</option>`).join('')}</select>`).join('')}</div>
@@ -3531,6 +3615,15 @@ function renderCoordinateSettings(object) {
     }
     const pointKey = control.dataset.coordinatePoint;
     const point = pointKey.startsWith('point:') ? object.points[Number(pointKey.split(':')[1])] : object[pointKey];
+    if(object.type==='crossLine'){
+      const anchor=crossLinePoint({index:isIndex?value-1:point.index,value:isIndex?point.value:value});
+      if(!anchor){control.value=isIndex?point.index+1:drawingPriceInput(point.value);showToast('请选择已加载的 K 线及有效价格');return;}
+      if (anchor.index===point.index && anchor.value===point.value) return;
+      if(anchor.index===point.index)anchor.date=point.date;
+      rememberObjects();object.a=object.b=anchor;
+      object.patternEditedAt=crossLineClock() || bars.at(-1).date;
+      savePrototypeState();renderWorkspace('overlay');return;
+    }
     if(patternTool(object)){
       const pattern=window.AplusXabcd,i=Number(pointKey.split(':')[1]),edited={...point};
       if(isIndex && value-1!==point.index){edited.index=value-1;edited.date=bars[value-1]?.date;}
@@ -3622,6 +3715,8 @@ function closeObjectSettings(revert = false) {
 
 function deleteSelectedDrawing() {
   if (!selectedId) return;
+  if(userObjects.some(o=>o.id===selectedId&&o.type==='crossLine'&&(o.locked||indicatorSettings.lock_drawings||
+      (crossLineClock()&&!crossLineAvailable(o)))))return;
   if(userObjects.some(o=>o.id===selectedId&&o.type==='pitchfork'&&!globalThis.AplusPitchfork?.available(o)))return;
   if (window.aplusWorkspaceConfirmDelete?.(userObjects.filter(item=>item.id===selectedId)) === false) return;
   rememberObjects();
@@ -3648,7 +3743,8 @@ function updateObjectTree() {
     <label data-layer="strategy_visible"><input type="checkbox" ${indicatorSettings.strategy_visible !== false ? 'checked' : ''}><span class="tree-eye">◉</span><b>策略证据</b><small>只读</small></label>
     <label data-layer="ema"><input type="checkbox" ${indicatorSettings.ema ? 'checked' : ''}><span class="tree-eye">◉</span><b>EMA ${indicatorSettings.ema_length}</b><small>指标设置</small></label>
     ${studyRows}
-    ${userObjects.filter(item=>!patternTool(item) || manualPatternAvailable(item)).map(item => `<label data-object-id="${escaped(item.id)}" class="${item.id === selectedId ? 'selected' : ''}"><input type="checkbox" ${item.visible === false ? '' : 'checked'}><span class="tree-eye">${item.visible === false ? '○' : '◉'}</span><b>${escaped(item.name || toolNames[patternTool(item) ? item.path_pattern : item.fibExtension ? 'fibExtension' : item.type] || item.type)}</b><button data-object-lock title="${item.locked ? '解锁图形' : '锁定图形'}" aria-pressed="${Boolean(item.locked)}"><svg><use href="#i-lock"/></svg></button></label>`).join('')}
+    ${userObjects.filter(item=>(!patternTool(item) || manualPatternAvailable(item)) &&
+      (item.type!=='crossLine' || !crossLineClock() || crossLineAvailable(item))).map(item => `<label data-object-id="${escaped(item.id)}" class="${item.id === selectedId ? 'selected' : ''}"><input type="checkbox" ${item.visible === false ? '' : 'checked'}><span class="tree-eye">${item.visible === false ? '○' : '◉'}</span><b>${escaped(item.name || toolNames[patternTool(item) ? item.path_pattern : item.fibExtension ? 'fibExtension' : item.type] || item.type)}</b><button data-object-lock title="${item.locked ? '解锁图形' : '锁定图形'}" aria-pressed="${Boolean(item.locked)}"><svg><use href="#i-lock"/></svg></button></label>`).join('')}
     ${chartAlerts.map(alert => `<div class="alert-tree-row" data-alert-id="${escaped(alert.id)}"><input type="checkbox" aria-label="启用提醒" ${alert.enabled === false ? '' : 'checked'}><button data-alert-edit title="编辑提醒">${escaped(alert.name)}</button><small>${({daily:'日',weekly:'周',monthly:'月'})[alert.timeframe] || escaped(alert.timeframe)} · ${(alert.events || []).length}次</small><button data-alert-delete title="删除提醒">×</button></div>`).join('')}`;
   globalThis.window?.AplusFibTime?.prune(tree);
   tree.querySelectorAll('[data-alert-id]').forEach(row => {
@@ -4083,7 +4179,8 @@ document.querySelector('#openAlert').addEventListener('click', () => openWorkspa
 document.querySelector('#openObject').addEventListener('click', openObjectSettings);
 function refreshRemoveMenu() {
   const options=document.querySelectorAll('#removeModal .remove-option');
-  const count=userObjects.filter(o=>o.type!=='pitchfork'||globalThis.AplusPitchfork?.available(o)).length;
+  const count=userObjects.filter(o=>(o.type!=='pitchfork'||globalThis.AplusPitchfork?.available(o)) &&
+    (o.type!=='crossLine'||!crossLineClock()||crossLineAvailable(o))).length;
   const indicators=Number(Boolean(indicatorSettings.ema))+Number(Boolean(indicatorSettings.volume))+
     Number(Boolean(indicatorSettings.auto_vwap?.enabled))+(indicatorSettings.extra_emas?.length || 0)+
     (globalThis.AplusTechnicalStudies?.enabledCount(indicatorSettings) ?? 0);
@@ -4316,7 +4413,8 @@ document.querySelector('#togglePanel').addEventListener('click', () => {
 function removeChartObjects(scope) {
   const beforeRegression=userObjects,protectedRegression=new Set(globalThis.window?.AplusRegression?.absent(userObjects)||[]);
   if(!['drawings','indicators','all'].includes(scope))return;
-  const eligible=new Set(globalThis.window?.AplusFibTime?.reachable(userObjects)||userObjects);
+  const eligible=new Set((globalThis.window?.AplusFibTime?.reachable(userObjects)||userObjects)
+    .filter(o=>o.type!=='crossLine'||!crossLineClock()||crossLineAvailable(o)));
   if(scope!=='indicators' && window.aplusWorkspaceConfirmDelete?.([...eligible].filter(object=>
       indicatorSettings.remove_locked || !(object.locked||indicatorSettings.lock_drawings))) === false)return;
   rememberObjects();
@@ -4826,6 +4924,14 @@ window.addEventListener('keydown', event => {
     const official = event.altKey && !control && !gesture && !event.repeat && !event.isComposing &&
       officialDrawingShortcuts.get((event.shiftKey ? 'Shift+' : '') + event.key.toLowerCase());
     if (official) { event.preventDefault(); startTool(official); return; }
+    if(event.altKey&&!control&&!event.shiftKey&&!gesture&&!event.repeat&&!event.isComposing&&!activeDrawingTool&&
+        event.key.toLowerCase()==='c'&&hoverPoint&&!document.querySelector('.chart-context-menu.show')){
+      const v=canvas._view,p=hoverPoint;
+      if(v&&p.x>=v.left&&p.x<=v.width-v.right&&p.y>=v.top&&p.y<=v.top+v.plotHeight&&
+          !indicatorSettings.lock_drawings&&crossLinePoint(p)){
+        event.preventDefault();startTool('crossLine');placeDrawing(p);return;
+      }
+    }
     if(chartBoot.workspace && window.pywebview?.api?.request_workspace_shortcut){
       const shortcut = control && event.key.toLowerCase()==='k' ? 'search' :
         event.key==='F11' ? 'fullscreen' :
