@@ -213,6 +213,9 @@ def drawing_to_frontend(obj, dates, timeframe="daily"):
             {"value": float(level), "enabled": True, "color": colors}
             for level in obj.get("levels", [0, .5, 1])
         ]
+    if kind == "trend" and type(value.get("priceNoteVersion")) is int and value["priceNoteVersion"] == 1:
+        value["type"] = "priceNote"
+        value["visible"] = value.get("priceNoteShown") is True
     created = obj.get("created_at")
     if created:
         value["createdAtDate"] = str(created)
@@ -236,6 +239,12 @@ def _store_point(point, rows):
 
 def drawing_from_frontend(value, rows):
     kind = str(value.get("type") or "")
+    if kind == "priceNote":
+        if not isinstance(value.get("text", ""), str) or len(value.get("text", "")) > 120 or not value.get("b"):
+            raise ValueError("价格注释需要两个锚点及不超过 120 字的备注")
+        stored = drawing_from_frontend({**value, "type": "trend", "visible": False}, rows)
+        stored["web"] = _native({**value, "priceNoteVersion": 1, "priceNoteShown": bool(value.get("visible", True))})
+        return stored
     a = _store_point(value.get("a") or {}, rows)
     b = _store_point(value.get("b") or value.get("a") or {}, rows)
     if kind == "path":

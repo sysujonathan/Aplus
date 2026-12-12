@@ -40,7 +40,7 @@ GROUPS = {
     'path': [('笔刷',),('笔刷',None),('荧光笔',None),('箭头',),('箭头标记','arrow'),('箭头',None),
              ('向上箭头','up'),('向下箭头','down'),('形状',),('矩形','rectangle'),('旋转矩形',None),
              ('路径','path'),('圆',None),('椭圆',None),('折线',None),('三角形',None),('弧形',None),('曲线',None),('双曲线',None)],
-    'text': [('文字','text'),('便签',None)],
+    'text': [('文字','text'),('价格注释','priceNote'),('便签',None)],
     'smile': [('图标','smile')],
     'zoom': [('放大','zoom'),('缩小','zoomOut')],
 }
@@ -55,6 +55,7 @@ _PITCHFORK_TOOLS = {
 GROUPS['trend'] = [_PITCHFORK_TOOLS.get(row[0], row) if len(row) == 2 and row[1] is None else row
                    for row in GROUPS['trend']]
 FAVORITE_CHOICES += tuple((tool, label) for label, tool in _PITCHFORK_TOOLS.values())
+FAVORITE_CHOICES += (('priceNote','价格注释'),)
 
 
 class WorkspaceQuickSearch(simpledialog.Dialog):
