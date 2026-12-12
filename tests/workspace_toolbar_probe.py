@@ -243,6 +243,18 @@ def child(session):
                             assert time.monotonic()<deadline,'indicator template save timed out'
                             time.sleep(.05)
                         assert template is True,template
+                        # Applying the template updates the canvas immediately, but the
+                        # Store can still be draining earlier intermediate snapshots.
+                        window.evaluate_js('''window.studySaveResult=null;
+                            savePrototypeState(true).then(() => {
+                              window.studySaveResult=bridgeSaveFailed
+                                ? document.querySelector('.save-state').textContent : true;
+                            });''')
+                        deadline=time.monotonic()+15
+                        while (study_save := window.evaluate_js('window.studySaveResult')) is None:
+                            assert time.monotonic()<deadline,'indicator template state save timed out'
+                            time.sleep(.05)
+                        assert study_save is True,study_save
                     elif operation=='study-alert':
                         window.evaluate_js("""window.studyAlertResult=null;
                           (async () => {
@@ -783,13 +795,13 @@ def run(folder):
             if count==1:
                 identity=ask(host,'technical-studies')['identity']
                 pane_key=host.workspace['layout']+':'+host.workspace['pane']
-                def study_settings_saved():
-                    saved=(store.chart_document(identity)['settings'].get('pane_states',{})
-                           .get(pane_key,{}).get('indicators',{}).get('technical_studies') or {})
-                    return saved.get('rsi',{}).get('length')==9 and saved.get('atr',{}).get('method')=='wma'
-                wait(study_settings_saved,'technical indicator parameters saved to chart pane')
+                saved=(store.chart_document(identity)['settings'].get('pane_states',{})
+                       .get(pane_key,{}).get('indicators',{}).get('technical_studies') or {})
+                assert saved.get('rsi',{}).get('length')==9 and saved.get('atr',{}).get('method')=='wma',saved
                 reopened=workspace_boot(store,{**contexts[0],'workspace':host.workspace,'embedded':True})
-                assert reopened['state']['indicators']['technical_studies']['rsi']['timeframe']=='weekly'
+                loaded=reopened['state']['indicators'].get('technical_studies') or {}
+                assert loaded==saved,(loaded,saved)
+                assert loaded['rsi']['timeframe']=='weekly' and loaded['rsi']['waitClose'] is True
                 ask(host,'study-alert')
                 ask(host,'clear-technical-studies')
                 ask(host,'relative-price-axis')
