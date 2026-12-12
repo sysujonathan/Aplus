@@ -150,6 +150,10 @@ class ChartSessionBridge:
         from workbench.workspace_layouts import load_period_favorites
         return load_period_favorites(self.store)
 
+    def read_drawing_styles(self, session_token=None):
+        # This preference is local to the Store and independent of chart identity.
+        return self.store.load_ui_preferences('chart_drawing_styles')['data']
+
     def read_indicator_templates(self):
         from workbench.indicator_templates import read_indicator_templates
         return read_indicator_templates(self.store)

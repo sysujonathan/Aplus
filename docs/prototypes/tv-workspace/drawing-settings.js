@@ -1,4 +1,101 @@
 /* Tool-specific settings learned from the authorized TV interface. */
+// Reusable appearance excludes chart geometry, notes and risk inputs.
+window.AplusDrawingStyles = (() => {
+  const fields = `color width dash alpha strokeAlpha backgroundColor backgroundAlpha fill
+    textColor textAlpha fontSize textBold textItalic textVertical textAlign
+    middleColor middleAlpha middleWidth middleDash showMiddle startStyle endStyle
+    targetColor stopColor targetAlpha stopAlpha regionAlpha
+    fibTrendLine fibTrendWidth fibTrendDash fibTrendAlpha fibHorizontalWidth fibHorizontalDash
+    fibUseOneColor fibSingleColor fibSingleAlpha fibBackground fibBackgroundAlpha
+    fibShowPrices fibShowLevels fibLevelFormat fibLabelHorizontal fibLabelVertical
+    fibText fibTextHorizontal fibTextVertical fibFontSize
+    fibTimeLabels fibTimeBase fibTimeFill`.trim().split(/\s+/);
+  const levelFields = ['value', 'enabled', 'color', 'width', 'dash', 'alpha'];
+  const pending = new Map();
+  let readSequence = 0;
+
+  function pick(object) {
+    if (!object) return {};
+    const select = (source, keys) => Object.fromEntries(keys.flatMap(key => {
+      const value = source?.[key];
+      if (value == null) return [];
+      // Accept shorthand CSS colors from older objects without copying arbitrary CSS.
+      if (typeof value === 'string' && (key === 'color' || key.endsWith('Color'))) {
+        if (/^#[0-9a-f]{3}$/i.test(value)) return [[key, value.replace(/[0-9a-f]/gi, digit => digit.repeat(2))]];
+        if (!/^#[0-9a-f]{6}$/i.test(value)) return [];
+      }
+      return [[key, value]];
+    }));
+    const style = select(object, fields);
+    for (const key of ['fibLevels', 'channelLevels']) {
+      if (Array.isArray(object[key])) style[key] = object[key].map(level => select(level, levelFields));
+    }
+    return style;
+  }
+
+  function toolOf(object) {
+    if (object.fibExtension) return 'fibExtension';
+    return object.fibTimeKind || object.path_pattern || object.forkVariant || object.type;
+  }
+
+  function forTool(tool) {
+    return structuredClone(chartBoot.drawingStyles?.[tool] || {});
+  }
+
+  function remember(object, previous) {
+    const tool = toolOf(object);
+    if (!Object.hasOwn(toolNames, tool) || tool === 'ruler') return;
+    const before = pick(previous);
+    const changed = Object.entries(pick(object)).filter(([key, value]) => JSON.stringify(before[key]) !== JSON.stringify(value));
+    if (!changed.length) return;
+    readSequence += 1;
+    chartBoot.drawingStyles ||= {};
+    const current = chartBoot.drawingStyles[tool] ||= {};
+    if (!pending.has(tool)) pending.set(tool, new Map());
+    for (const [key, value] of changed) {
+      current[key] = structuredClone(value);
+      pending.get(tool).set(key, {value: current[key], saved: false});
+    }
+  }
+
+  function snapshot() {
+    return Array.from(pending, ([tool, fields]) => [tool, Array.from(fields)]);
+  }
+
+  function changes(snapshot) {
+    const styles = {};
+    for (const [tool, fields] of snapshot) {
+      for (const [key, entry] of fields) {
+        if (!entry.saved) (styles[tool] ||= {})[key] = entry.value;
+      }
+    }
+    return styles;
+  }
+
+  function acknowledge(snapshot) {
+    for (const [tool, fields] of snapshot) {
+      const current = pending.get(tool);
+      for (const [key, entry] of fields) {
+        entry.saved = true;
+        if (current?.get(key) === entry) current.delete(key);
+      }
+      if (current && !current.size) pending.delete(tool);
+    }
+  }
+
+  function refresh() {
+    const read = window.pywebview?.api?.read_drawing_styles;
+    if (!read || pending.size) return;
+    const sequence = ++readSequence;
+    read(chartBoot.sessionToken).then(styles => {
+      // A delayed read cannot roll back a newer local edit or read.
+      if (sequence === readSequence) chartBoot.drawingStyles = styles;
+    }).catch(() => {});
+  }
+
+  window.addEventListener?.('focus', refresh);
+  return {forTool, remember, snapshot, changes, acknowledge, refresh};
+})();
 const positionStatNames={tp_price:'TP价格偏移',tp_percent:'TP百分比偏移',tp_ticks:'TP tick偏移',
   tp_amount:'TP金额',tp_pl:'TP PL',pnl:'开盘/收盘损益',quantity:'数量',ratio:'风险/回报比',
   sl_price:'SL价格偏移',sl_percent:'SL百分比偏移',sl_ticks:'SL tick偏移',sl_amount:'SL金额',sl_pl:'SL PL'};

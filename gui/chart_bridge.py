@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import re
 import threading
 
 import pandas as pd
@@ -14,6 +15,63 @@ from workbench.chart_workspace import (create_alert, drawing_alert_target, ident
 from workbench.exchange_calendar import SCHEDULES
 from workbench.chart_technical_studies import mainland_symbol
 from workbench.workspace_layouts import DEFAULT_PERIOD_FAVORITES, load_period_favorites, save_period_favorite
+
+
+_DRAWING_STYLE_TOOLS = frozenset('''fib fibExtension fibTimeZone fibTrendTime long short ray horizontal
+    vertical trend rectangle up down arrow path xabcd abcd headShoulders channel text anchoredVwap
+    fixedVolumeProfile anchoredVolumeProfile dateRange datePriceRange pitchfork schiffPitchfork
+    modifiedSchiffPitchfork regressionTrend'''.split())
+_STYLE_FIELDS = {
+    'color': 'color textColor backgroundColor middleColor targetColor stopColor fibSingleColor',
+    'alpha': '''alpha strokeAlpha textAlpha middleAlpha backgroundAlpha targetAlpha stopAlpha regionAlpha
+        fibTrendAlpha fibSingleAlpha fibBackgroundAlpha''',
+    'width': 'width middleWidth fibTrendWidth fibHorizontalWidth',
+    'font': 'fontSize fibFontSize',
+    'dash': 'dash middleDash fibTrendDash fibHorizontalDash',
+    'flag': '''fill textBold textItalic showMiddle fibTrendLine fibUseOneColor fibBackground fibShowPrices
+        fibShowLevels fibText fibTimeLabels fibTimeBase fibTimeFill''',
+    'horizontal': 'textAlign fibLabelHorizontal fibTextHorizontal',
+    'vertical': 'textVertical fibLabelVertical fibTextVertical',
+    'tip': 'startStyle endStyle',
+    'format': 'fibLevelFormat',
+    'levels': 'fibLevels channelLevels',
+}
+_STYLE_KINDS = {key: kind for kind, keys in _STYLE_FIELDS.items() for key in keys.split()}
+_LEVEL_KINDS = dict(value='ratio', enabled='flag', color='color', width='width', dash='dash', alpha='alpha')
+_STYLE_CHOICES = dict(dash=('solid', 'dashed', 'dotted'), horizontal=('left', 'center', 'right'),
+                      vertical=('top', 'middle', 'bottom'), tip=('none', 'arrow'), format=('value', 'percent'))
+
+
+def _valid_style_value(kind, value):
+    if kind == 'color':
+        return isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', value) is not None
+    if kind == 'flag':
+        return type(value) is bool
+    if kind in _STYLE_CHOICES:
+        return isinstance(value, str) and value in _STYLE_CHOICES[kind]
+    if kind == 'levels':
+        return isinstance(value, list) and 1 <= len(value) <= 24 and all(
+            isinstance(level, dict) and 'value' in level and all(
+                _valid_style_value(_LEVEL_KINDS.get(field), item) for field, item in level.items())
+            for level in value)
+    if kind == 'width':
+        return type(value) is int and 1 <= value <= 8
+    if kind == 'font':
+        return type(value) is int and 6 <= value <= 40
+    if kind in ('alpha', 'ratio') and type(value) in (float, int):
+        return 0 <= value <= 1 if kind == 'alpha' else abs(value) <= 1e100
+    return False
+
+
+def _checked_drawing_style_changes(changes):
+    if not isinstance(changes, dict) or not changes.keys() <= _DRAWING_STYLE_TOOLS:
+        raise ValueError('绘图样式的工具无效')
+    for fields in changes.values():
+        if not isinstance(fields, dict) or not all(
+            _valid_style_value(_STYLE_KINDS.get(key), value) for key, value in fields.items()
+        ):
+            raise ValueError('绘图样式包含无效属性')
+    return changes
 
 
 def _edit_fields(document):
@@ -443,6 +501,7 @@ def workspace_boot(store, context):
     }
     from workbench.chart_replay_practice import provenance
     boot["paperDataset"] = provenance(record, boot["symbol"], timeframe, boot["externalMarket"])
+    boot['drawingStyles'] = store.load_ui_preferences('chart_drawing_styles')['data']
     _restore_strategy_visibility(store, boot)
     return boot
 
@@ -476,6 +535,7 @@ def refresh_workspace_boot(store, boot):
     value['state']['templates'] = deepcopy(saved.get('templates') or {})
     value['state']['replayDate'] = saved.get('replayDate')
     value['state']['replayMarks'] = deepcopy(saved.get('replayMarks') or [])
+    value['drawingStyles'] = store.load_ui_preferences('chart_drawing_styles')['data']
     _restore_strategy_visibility(store, value)
     return value
 
@@ -508,6 +568,9 @@ class ChartBridge:
     def read_chart_period_favorites(self):
         return load_period_favorites(self.store)
 
+    def read_drawing_styles(self, session_token=None):
+        return self.store.load_ui_preferences('chart_drawing_styles')['data']
+
     def read_indicator_templates(self):
         from workbench.indicator_templates import read_indicator_templates
         return read_indicator_templates(self.store)
@@ -537,27 +600,30 @@ class ChartBridge:
     def save_state(self, state, expected_revision=None):
         # Legacy documents can seed the display until the scope has a preference.
         # After that, symbol documents carry only their own indicator settings.
+        drawing_styles = _checked_drawing_style_changes(state.get('drawingStyleChanges', {}))
+        state = {key: value for key, value in state.items() if key != 'drawingStyleChanges'}
         indicators = dict(state.get('indicators') or {})
         visible = indicators.pop('strategy_visible', None)
         if type(visible) is not bool:
-            return self._save_chart_state(state, expected_revision)
+            return self._save_chart_state(state, expected_revision, drawing_styles=drawing_styles)
         with self._write_lock:
             current = self.boot['state']['indicators'].get('strategy_visible') is not False
             changed = visible != current
             preference = None
             if changed or not self.boot.get('hasStrategyVisibilityPreference'):
                 preference = (chart_visibility_scope(self.boot.get('workspace')), visible, changed)
-            result = self._save_chart_state({**state, 'indicators': indicators}, expected_revision, preference)
+            result = self._save_chart_state({**state, 'indicators': indicators}, expected_revision, preference,
+                                            drawing_styles=drawing_styles)
             self.boot['state']['indicators']['strategy_visible'] = visible
             self.boot['hasStrategyVisibilityPreference'] = True
             return result
 
-    def _save_chart_state(self, state, expected_revision, strategy_visibility=None):
+    def _save_chart_state(self, state, expected_revision, strategy_visibility=None, *, drawing_styles=None):
         rows = (self.boot.get("series") or {}).get(str(state.get("timeframe"))) or self.rows
         drawings = [drawing_from_frontend(item, rows) for item in (state.get("objects") or [])]
 
         if self.boot.get('workspace'):
-            return self._save_workspace_state(state, drawings, expected_revision, strategy_visibility)
+            return self._save_workspace_state(state, drawings, expected_revision, strategy_visibility, drawing_styles)
 
         from workbench.workspace_layouts import drawing_visible
         if any(not drawing_visible(drawing, None) for drawing in drawings):
@@ -580,9 +646,9 @@ class ChartBridge:
                         'bar_count', 'count_interval', 'count_color', 'count_size', 'magnet'):
                 if key in (state.get('indicators') or {}):
                     document['settings'][key] = state['indicators'][key]
-        return self._commit(edit, expected_revision, strategy_visibility=strategy_visibility)
+        return self._commit(edit, expected_revision, strategy_visibility=strategy_visibility, drawing_styles=drawing_styles)
 
-    def _save_workspace_state(self, state, drawings, expected_revision, strategy_visibility):
+    def _save_workspace_state(self, state, drawings, expected_revision, strategy_visibility, drawing_styles):
         from workbench.workspace_layouts import merge_drawings
         with self._write_lock:
             if expected_revision is not None and int(expected_revision) != self.revision:
@@ -619,7 +685,7 @@ class ChartBridge:
                 updated['settings'].setdefault('pane_states', {})[pane_key] = pane
                 updated = validate_document(updated)
                 try:
-                    revision = self._save_document(updated, current['revision'], strategy_visibility)
+                    revision = self._save_document(updated, current['revision'], strategy_visibility, drawing_styles)
                 except ValueError:
                     continue
                 self.revision = revision
@@ -628,11 +694,13 @@ class ChartBridge:
                 return {'ok': True, 'revision': revision, 'alerts': _native(updated['alerts'])}
             raise ValueError('图表正在其他窗口保存，请重试；本图修改仍保留')
 
-    def _save_document(self, document, revision, strategy_visibility):
+    def _save_document(self, document, revision, strategy_visibility, drawing_styles):
         options = {'strategy_visibility': strategy_visibility} if strategy_visibility is not None else {}
+        if drawing_styles:
+            options['drawing_styles'] = drawing_styles
         return self.store.save_chart_document(self.identity, document, revision, **options)
 
-    def _commit(self, edit, expected_revision=None, *, strategy_visibility=None):
+    def _commit(self, edit, expected_revision=None, *, strategy_visibility=None, drawing_styles=None):
         """Rebase alert-only writes, retaining Store's atomic revision check."""
         conflict = "另一图表窗口已保存修改，请重新打开后继续；本窗口修改仍保留"
         with self._write_lock:
@@ -651,7 +719,7 @@ class ChartBridge:
                 refresh_document_drawing_alerts(document, self._clock())
                 document = validate_document(document)
                 try:
-                    saved = self._save_document(document, revision, strategy_visibility)
+                    saved = self._save_document(document, revision, strategy_visibility, drawing_styles)
                 except ValueError:
                     # A monitor can advance again between read and CAS. A different
                     # editor is rejected on the next comparison, never overwritten.

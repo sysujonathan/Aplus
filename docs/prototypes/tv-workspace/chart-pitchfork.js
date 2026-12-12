@@ -77,6 +77,7 @@
     const o={id:crypto.randomUUID(),type:'pitchfork',name:labels[k],forkVariant:k,a:ps[0],b:ps[1],c:ps[2],
       forkSpan:span(ps),forkIdentity:s.identity,forkSource:s.source,priceBasis:s.basis,priceDataset:s.dataset,
       createdAtDate:new Date(Date.parse(now(s))+8*3600000).toISOString().slice(0,10),createdAtIndex:s.last,forkEditedAt:now(s),visible:true,color:'#29b8b3',width:2,dash:'solid',alpha:1};
+    Object.assign(o, globalThis.window?.AplusDrawingStyles?.forTool(k));
     rememberObjects();userObjects.push(o);draftKey=null;
     exitDrawingMode();savePrototypeState();updateObjectTree();selectObject(o.id,screen.x,screen.y);renderWorkspace('overlay');
   }

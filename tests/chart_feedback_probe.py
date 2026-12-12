@@ -331,8 +331,25 @@ def run(folder):
               check(document.querySelector('.line-setting-row [data-setting="startStyle"]'),'inline start control');
               check(document.querySelector('.line-setting-row [data-setting="endStyle"]'),'inline end control');
               closeObjectSettings();
+              check(commitQuickDrawingStyle(trend,'lineColor','#ff9800'),'quick color commit');
+              check(commitQuickDrawingStyle(trend,'width',4),'quick width commit');
+              openObjectSettings();
+              const end=document.querySelector('.line-setting-row [data-setting="endStyle"]');
+              end.value='arrow';end.dispatchEvent(new Event('change'));
+              document.querySelector('#confirmObjectSettings').click();
+              startTool('trend');placeDrawing(p(84,21));placeDrawing(p(104,20));
+              const next=userObjects.at(-1);
+              check(next.color==='#ff9800'&&next.width===4&&next.endStyle==='arrow','next trend uses committed style');
+              check(next.a.index===84&&!next.text,'new trend keeps its own anchors and text');
+              openObjectSettings();
+              const canceled=document.querySelector('.line-setting-row [data-setting="endStyle"]');
+              canceled.value='none';canceled.dispatchEvent(new Event('change'));
+              document.querySelector('#cancelObjectSettings').click();
+              check(window.AplusDrawingStyles.forTool('trend').endStyle==='arrow','cancel cannot teach the default');
+              check(!Object.keys(window.AplusDrawingStyles.forTool('ray')).length,'styles stay per tool');
+              deleteSelectedDrawing();
               return {channelStages:3,channelHandles:6,rejectSameBar:true,textHintBoundary:true,rightCancelPhases:3,temporaryRuler:true,
-                cursorModes:5,endpointLayout:true,modalBounds:true,objects:userObjects.length};
+                cursorModes:5,endpointLayout:true,modalBounds:true,styleMemory:true,objects:userObjects.length};
             })()""")
             identity = boot['identity']
             saved = save_and_read_document(window, store, identity)
@@ -340,6 +357,7 @@ def run(folder):
             assert all(d['kind'] != 'ruler' for d in saved['drawings'])
             reopened = workspace_boot(store, context)
             assert reopened['drawings'][0]['text'] == '沿线文字验收'
+            assert reopened['drawingStyles']['trend'] == {'color': '#ff9800', 'width': 4, 'endStyle': 'arrow'}
             assert reopened['state']['indicators']['cursor_mode'] == 'cross'
             results['reopened'] = True
             assert window.evaluate_js('feedbackErrors') == []
@@ -365,6 +383,7 @@ def run(folder):
                     assert time.monotonic() < deadline, f'{mode} startup did not restore'
                     time.sleep(.05)
                 assert window.evaluate_js('feedbackErrors') == []
+                assert window.evaluate_js("window.AplusDrawingStyles.forTool('trend').width") == 4
             results['cursorReopened'] = ['cross', 'dot', 'arrow', 'highlight']
             results['zoneAlerts'] = verify_zone_alerts(window, store, boot, frame, clock)
             for width, height in ((480, 360), (800, 520)):

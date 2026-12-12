@@ -233,17 +233,23 @@ function savePrototypeState(flushOnly = false) {
       {...structuredClone(indicatorSettings), magnet:magnetEnabled, drawings_visible:drawingsVisible};
     try { localStorage.setItem(tvStateKey, JSON.stringify(state)); } catch (_) { /* Store remains authoritative. */ }
     if (chartBoot.production && window.pywebview?.api?.save_state) {
+      const styles = window.AplusDrawingStyles;
+      const styleSnapshot = styles?.snapshot();
       window.aplusWorkspaceSaveStarted?.();
       document.querySelector('.save-state').innerHTML = '<span class="saved-dot"></span>正在保存到本机…';
       const sessionToken = chartBoot.sessionToken;
       bridgeSaveChain = bridgeSaveChain.then(() => {
         // Each immutable edit waits for the preceding acknowledged revision.
         // Capture the session now, but never queue a stale expected revision.
-        const saveArgs = [state, bridgeRevision];
+        const drawingStyleChanges = styles?.changes(styleSnapshot);
+        const outgoing = drawingStyleChanges && Object.keys(drawingStyleChanges).length
+          ? {...state, drawingStyleChanges} : state;
+        const saveArgs = [outgoing, bridgeRevision];
         if (sessionToken != null) saveArgs.push(sessionToken);
         return window.pywebview.api.save_state(...saveArgs);
       })
         .then(result => {
+          styles?.acknowledge(styleSnapshot);
           window.aplusWorkspaceSaveFinished?.();
           bridgeRevision = Number(result.revision);
           if (Array.isArray(result.alerts)) { chartAlerts = result.alerts; updateObjectTree(); }
@@ -1338,7 +1344,8 @@ function renderWorkspace(mode = 'all') {
       if(pattern.known(draftPoints,bars,replayIndex,cutoff)){
         const next=draftCursor && {...draftCursor,date:bars[draftCursor.index]?.date}, all=[...draftPoints,next];
         const points=next && pattern.valid(all,false,activeDrawingTool) && pattern.known([next],bars,replayIndex,cutoff) ? all : draftPoints;
-        drawUserObject(overlay,canvas._view,{id:'draft',type:'path',path_pattern:activeDrawingTool,a:points[0],b:points.at(-1),points},true);
+        drawUserObject(overlay,canvas._view,{id:'draft',type:'path',path_pattern:activeDrawingTool,a:points[0],b:points.at(-1),points,
+          ...globalThis.window?.AplusDrawingStyles?.forTool(activeDrawingTool)},true);
       }
     } else if (draftAnchor && draftCursor) drawUserObject(overlay, canvas._view, {
       id: 'draft', type: threePointDraft && draftPoints.length < 2 ? 'trend'
@@ -1350,7 +1357,8 @@ function renderWorkspace(mode = 'all') {
       points: activeDrawingTool === 'path' ? [...draftPoints, draftCursor] : undefined,
       arrow_marker_version: activeDrawingTool === 'arrow' ? 1 : undefined,
       stop: draftAnchor.value - Math.abs(draftCursor.value - draftAnchor.value) * .55,
-      color: activeDrawingTool === 'arrow' ? '#f23645' : '#2962ff', width: 2, dash: 'solid', alpha: 1, visible: true
+      color: activeDrawingTool === 'arrow' ? '#f23645' : '#2962ff', width: 2, dash: 'solid', alpha: 1, visible: true,
+      ...globalThis.window?.AplusDrawingStyles?.forTool(activeDrawingTool)
     }, true);
   }
   if(drawingsVisible)globalThis.window?.AplusFibTime?.preview(overlay,canvas._view);
@@ -2212,6 +2220,7 @@ function startTool(type, button) {
     setChartCursor('cross');
   } else if (type === 'crossLine' || toolNames[type]) {
     activeDrawingTool = type; draftAnchor = null; draftCursor = null; draftPoints = [];
+    globalThis.window?.AplusDrawingStyles?.refresh();
   } else if (type === 'zoom' || type === 'zoomOut') {
     activeDrawingTool = type; draftAnchor = null; draftCursor = null; draftPoints = [];
   }
@@ -2317,6 +2326,7 @@ function placeDrawing(point, snapPrice = true) {
   }
   if (object.type === 'fib') {
     Object.assign(object, loadFibTemplate(extension) || {});
+    Object.assign(object, globalThis.window?.AplusDrawingStyles?.forTool(activeDrawingTool));
     if (extension) Object.assign(object,{fibExtension:true,c:snapped,fibTrendLine:object.fibTrendLine ?? true});
     ensureFibSettings(object);
   }
@@ -2344,7 +2354,10 @@ function placeDrawing(point, snapPrice = true) {
     }
   }
   rememberObjects();
-  if (object.type !== 'fib') Object.assign(object,structuredClone(drawingTemplates[object.type] || {}));
+  if (object.type !== 'fib') {
+    Object.assign(object, structuredClone(drawingTemplates[object.type] || {}),
+      globalThis.window?.AplusDrawingStyles?.forTool(activeDrawingTool));
+  }
   if(object.type==='arrow')object.arrow_marker_version=1;
   if (object.type === 'text' && pendingDrawingText) object.text = pendingDrawingText;
   if (object.type === 'crossLine') object.name = crossLineLabel;
@@ -2373,6 +2386,7 @@ function placeAnchorPattern(snapped,point) {
     type:'path',path_version:1,path_pattern:kind,name:toolNames[kind],a:points[0],b:points.at(-1),points,
     startStyle:'none',endStyle:'none',visible:true,createdAtIndex:replayIndex,
     createdAtDate:cutoff||bars.at(-1).date,priceBasis:/^m\d+$/.test(activeTimeframeUnit) ? chartBoot.live?.adjustment || '不复权' : chartBoot.adjustment};
+  Object.assign(object, globalThis.window?.AplusDrawingStyles?.forTool(kind));
   object.color||='#39a5b2';object.width||=2;
   if(!/^m\d+$/.test(activeTimeframeUnit)&&chartBoot.basisDataset)object.priceDataset=chartBoot.basisDataset;
   rememberObjects();userObjects.push(object);exitDrawingMode();savePrototypeState();updateObjectTree();
@@ -2391,7 +2405,7 @@ function finishPath(point = null) {
   if (!/^m\d+$/.test(activeTimeframeUnit) && chartBoot.basisDataset) {
     object.priceDataset = chartBoot.basisDataset;
   }
-  Object.assign(object,structuredClone(drawingTemplates.path || {}));
+  Object.assign(object, structuredClone(drawingTemplates.path || {}), globalThis.window?.AplusDrawingStyles?.forTool('path'));
   // Old polyline objects/templates keep their saved geometry. New drawings use
   // the Path tool seen in the trader's favourites, rather than closing a shape.
   object.path_version=1;delete object.closed;delete object.fill;
@@ -3709,11 +3723,18 @@ function openObjectSettings() {
   document.querySelector('#objectModalTitle').hidden = false;
   configureDrawingTabs(object);
   renderToolSpecificSettings(object); renderCoordinateSettings(object); renderVisibilitySettings(object);
+  // Opening settings may populate missing display defaults on legacy drawings.
+  objectSettingsHistory.styleBefore = structuredClone(object);
   openWorkspaceModal('objectModal');
 }
 
 function closeObjectSettings(revert = false) {
   if(!revert && document.querySelector('#objectModal').contains(document.activeElement))document.activeElement.blur();
+  if (!revert && objectSettingsSnapshot) {
+    window.flushChartColorEditor?.();
+    const current = userObjects.find(item => item.id === objectSettingsSnapshot.id);
+    if (current && objectSettingsHistory?.dirty) window.AplusDrawingStyles.remember(current, objectSettingsHistory.styleBefore);
+  }
   if (revert && objectSettingsSnapshot) {
     const index = userObjects.findIndex(item => item.id === objectSettingsSnapshot.id);
     if (index >= 0) userObjects[index] = structuredClone(objectSettingsSnapshot);
@@ -4239,7 +4260,8 @@ function openDrawingTemplateMenu(anchor) {
   const menu = document.querySelector('#templateMenu');
   menu.classList.toggle('show');
   menu.querySelector('#quickNamedTemplate').hidden=anchor.id!=='quickTemplate';
-  menu.querySelector('[data-template-action="apply"]').disabled = !drawingTemplates[patternTool(object)?object.path_pattern:object.type];
+  const templateKey = patternTool(object) || (object.fibExtension ? 'fibExtension' : object.type);
+  menu.querySelector('[data-template-action="apply"]').disabled = !drawingTemplates[templateKey];
   const rect = anchor.getBoundingClientRect();
   menu.style.left = `${clamp(rect.left,8,Math.max(8,innerWidth-menu.offsetWidth-8))}px`;
   menu.style.top = `${clamp(rect.bottom+5,8,Math.max(8,innerHeight-menu.offsetHeight-8))}px`;
@@ -4247,10 +4269,12 @@ function openDrawingTemplateMenu(anchor) {
 document.querySelector('#objectTemplate').addEventListener('click', event=>openDrawingTemplateMenu(event.currentTarget));
 document.querySelectorAll('[data-template-action]').forEach(button => button.addEventListener('click', () => {
   const object = objectAtSelection();if(!object)return;
-  const templateKey=patternTool(object)?object.path_pattern:object.type;
-  const excluded = new Set(['id','type','path_pattern','patternEditedAt','name','a','b','c','points','stop','createdAtIndex','createdAtDate','visible','locked','arrow_marker_version','path_version','priceBasis','shareScope']);
+  const templateKey = patternTool(object) || (object.fibExtension ? 'fibExtension' : object.type);
+  const excluded = new Set(['id','type','path_pattern','patternEditedAt','name','a','b','c','points','stop','createdAtIndex','createdAtDate','visible','locked','arrow_marker_version','path_version','priceBasis','priceDataset','shareScope','fibExtension']);
   if (button.dataset.templateAction === 'save') {
-    drawingTemplates[templateKey] = structuredClone(Object.fromEntries(Object.entries(object).filter(([key])=>!excluded.has(key))));
+    const template = Object.fromEntries(Object.entries(object).filter(([key])=>!excluded.has(key)));
+    drawingTemplates[templateKey] = structuredClone(template);
+    window.AplusDrawingStyles.remember(object);
     savePrototypeState();showToast('绘图模板已保存到本机');
   } else if(drawingTemplates[templateKey]) {
     rememberObjects();
