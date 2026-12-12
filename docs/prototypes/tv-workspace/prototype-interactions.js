@@ -2804,6 +2804,9 @@ listenCanvasDrawing('pointerup', event => {
   const pannedToOlder = gesture.mode === 'pan' && gesture.moved &&
     event.clientX > gesture.startX;
   const point = eventPoint(event);
+  if(gesture.moved&&gesture.original?.type==='priceNote'){
+    window.AplusPriceNote?.finish(userObjects.find(o=>o.id===gesture.objectId),gesture.original,point);
+  }
   if(gesture.moved&&gesture.original?.fibTimeKind){
     globalThis.window?.AplusFibTime?.finish(userObjects.find(o=>o.id===gesture.objectId),gesture.original,gesture.start,point,
       gesture.mode==='object-handle'?gesture.handle:null);
@@ -2822,7 +2825,6 @@ listenCanvasDrawing('pointerup', event => {
       JSON.stringify(userObjects.find(item=>item.id===gesture.objectId))!==JSON.stringify(gesture.original)) {
     const moved=userObjects.find(item=>item.id===gesture.objectId);
     if(patternTool(moved))stampPatternEdit(moved);
-    if(moved?.type==='priceNote')window.AplusPriceNote?.edited(moved);
     undoStack.push(gesture.before);indicatorUndoStack.push(structuredClone(indicatorSettings));
     if(undoStack.length>30){undoStack.shift();indicatorUndoStack.shift();}
     redoStack = [];indicatorRedoStack=[]; updateUndoButtons(); flushWorkspaceRender('overlay'); savePrototypeState(); updateObjectTree();
@@ -4094,9 +4096,9 @@ paintPeriodFavorites();
 document.querySelector('#openAlert').addEventListener('click', () => openWorkspaceModal('alertModal'));
 document.querySelector('#openObject').addEventListener('click', openObjectSettings);
 function refreshRemoveMenu() {
+  const noteCount=(window.AplusPriceNote?.hidden(userObjects)||[]).length;
   const options=document.querySelectorAll('#removeModal .remove-option');
   const count=userObjects.filter(o=>o.type!=='pitchfork'||globalThis.AplusPitchfork?.available(o)).length;
-  const noteCount=(window.AplusPriceNote?.hidden(userObjects)||[]).length;
   const indicators=Number(Boolean(indicatorSettings.ema))+Number(Boolean(indicatorSettings.volume))+
     Number(Boolean(indicatorSettings.auto_vwap?.enabled))+(indicatorSettings.extra_emas?.length || 0)+
     (globalThis.AplusTechnicalStudies?.enabledCount(indicatorSettings) ?? 0);
@@ -4137,7 +4139,6 @@ function openDrawingTemplateMenu(anchor) {
   const object = objectAtSelection();
   if(object?.fibTimeKind){globalThis.window?.AplusFibTime?.settings(object);return;}
   if (!object) return;
-  if(object.type==='priceNote'){showToast('价格注释的正文独立保存，不写入模板。');return;}
   const menu = document.querySelector('#templateMenu');
   menu.classList.toggle('show');
   menu.querySelector('#quickNamedTemplate').hidden=anchor.id!=='quickTemplate';
@@ -4148,7 +4149,7 @@ function openDrawingTemplateMenu(anchor) {
 }
 document.querySelector('#objectTemplate').addEventListener('click', event=>openDrawingTemplateMenu(event.currentTarget));
 document.querySelectorAll('[data-template-action]').forEach(button => button.addEventListener('click', () => {
-  const object = objectAtSelection();if(!object||object.type==='priceNote')return;
+  const object = objectAtSelection();if(!object)return;
   const templateKey=patternTool(object)?object.path_pattern:object.type;
   const excluded = new Set(['id','type','path_pattern','patternEditedAt','name','a','b','c','points','stop','createdAtIndex','createdAtDate','visible','locked','arrow_marker_version','path_version','priceBasis','shareScope']);
   if (button.dataset.templateAction === 'save') {
@@ -4328,14 +4329,14 @@ document.querySelector('#togglePanel').addEventListener('click', () => {
   savePrototypeState();setTimeout(renderWorkspace, 190);
 });
 function removeChartObjects(scope) {
+  const hiddenNotes=new Set(window.AplusPriceNote?.hidden(userObjects)||[]);
   const beforeRegression=userObjects,protectedRegression=new Set([
-    ...(globalThis.window?.AplusRegression?.absent(userObjects)||[]),...(window.AplusPriceNote?.hidden(userObjects)||[])
+    ...(globalThis.window?.AplusRegression?.absent(userObjects)||[]),...hiddenNotes
   ]);
   if(!['drawings','indicators','all'].includes(scope))return;
   const eligible=new Set(globalThis.window?.AplusFibTime?.reachable(userObjects)||userObjects);
-  for(const note of window.AplusPriceNote?.hidden(userObjects)||[])eligible.delete(note);
   if(scope!=='indicators' && window.aplusWorkspaceConfirmDelete?.([...eligible].filter(object=>
-      indicatorSettings.remove_locked || !(object.locked||indicatorSettings.lock_drawings))) === false)return;
+      !hiddenNotes.has(object) && (indicatorSettings.remove_locked || !(object.locked||indicatorSettings.lock_drawings)))) === false)return;
   rememberObjects();
   if(scope!=='indicators')userObjects=userObjects.filter(object=>!eligible.has(object)||(!indicatorSettings.remove_locked&&
     (object.locked||indicatorSettings.lock_drawings)));

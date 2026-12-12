@@ -68,6 +68,9 @@ def probe(folder, executable):
         dialog.get_by_role('button',name='确认').click()
         assert price_label()==[first[0]+' · '+note]
         assert page.evaluate("!window.injected && !document.querySelector('img[src=x]')")
+        assert page.evaluate("""()=>{selectObject(userObjects[0].id,410,230);
+          const save=document.querySelector('[data-template-action="save"]');save.click();
+          return !drawingTemplates.priceNote;}""")
         assert page.evaluate("Object.keys(window.AplusDrawingStyles?.changes(window.AplusDrawingStyles.snapshot()) || {}).length") == 0
         save()
         assert store.chart_document(identity)['drawings'][0]['text']==note
@@ -80,6 +83,7 @@ def probe(folder, executable):
         assert cmd('linkedReplay',days[43])
         assert page.evaluate("!drawingVisibleInWorkspace(userObjects[0])")
         assert page.evaluate("!document.querySelector('.object-tree [data-object-id]')")
+        assert page.evaluate('window.aplusWorkspaceState().drawingCount')==0
         page.evaluate("()=>removeChartObjects('drawings')");save()
         assert len(store.chart_document(identity)['drawings'])==1
         assert cmd('linkedReplay',None) and page.evaluate("drawingVisibleInWorkspace(userObjects[0])")

@@ -763,6 +763,14 @@
   };
 })();
 
+(() => {
+  const getBaseState=window.aplusWorkspaceState;
+  window.aplusWorkspaceState=()=>{
+    const state=getBaseState();
+    return {...state,drawingCount:Math.max(0,state.drawingCount-(window.AplusPriceNote?.hidden(userObjects)||[]).length)};
+  };
+})();
+
 // Only confirmed market rows can cross this boundary. Raw chart boot,
 // canvases (which may contain account levels), and user objects never do.
 (() => {

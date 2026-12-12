@@ -94,6 +94,14 @@ window.AplusPriceNote = (() => {
     if(!a||!b||!distinct(a,b)){o.a=structuredClone(old.a);o.b=structuredClone(old.b);return;}
     o.a=a;o.b=b;
   }
+  function finish(o,old,p){
+    if(!o)return;
+    const v=canvas._view;
+    if(!v||p.x<v.left||p.x>v.width-v.right||p.y<v.top||p.y>v.top+v.plotHeight||!canEdit()||!available(o)){
+      o.a=structuredClone(old.a);o.b=structuredClone(old.b);return;
+    }
+    if(o.a.date!==old.a.date||o.b.date!==old.b.date||o.a.value!==old.a.value||o.b.value!==old.b.value)edited(o);
+  }
   function settings(o){
     if(!canEdit()||o.locked||!available(o))return;
     let dialog=document.querySelector('[data-price-note-dialog]');
@@ -157,5 +165,13 @@ window.AplusPriceNote = (() => {
     if(signature===previous)return;
     previous=signature;updateObjectTree();
   }
-  return {available,start,pick,draw,move,settings,edited,hidden,sync};
+  // The generic template stores object text; Price Note intentionally never enters it.
+  document.addEventListener('click',event=>{
+    if(!event.target.closest?.('#objectTemplate,#quickTemplate,[data-quick-control="template"],[data-template-action]')||
+       objectAtSelection()?.type!==kind)return;
+    event.preventDefault();event.stopImmediatePropagation();
+    document.querySelector('#templateMenu')?.classList.remove('show');
+    showToast('价格注释的正文独立保存，不写入模板。');
+  },true);
+  return {available,start,pick,draw,move,finish,settings,hidden,sync};
 })();

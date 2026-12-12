@@ -2,7 +2,6 @@
 window.AplusDrawingQuickbar = (() => {
   const tools = {
     fib:['lineColor','width'], long:['textColor','targetColor','stopColor','order'],
-    priceNote:['lineColor','width','dash'],
     horizontal:['lineColor','width','dash'], vertical:['lineColor','width','dash'],
     ray:['lineColor','textColor','width','dash'], trend:['lineColor','textColor','width','dash'],
     short:['textColor','targetColor','stopColor','order'],
@@ -18,6 +17,7 @@ window.AplusDrawingQuickbar = (() => {
   const alerts = new Set(['fib','long','ray','horizontal','trend','short','rectangle','channel','anchoredVwap']);
   function controls(object) {
     if(object.type==='regressionTrend')return ['lineColor','width','settings','lock','delete'];
+    if(object.type==='priceNote')return ['lineColor','width','dash','settings','lock','delete'];
     // Keep compatibility-only text/ruler objects on their existing minimal bar.
     if(!tools[object.type])return ['lineColor',...(object.type==='text'?[]:['width']),'settings','delete'];
     const specific=tools[object.type];

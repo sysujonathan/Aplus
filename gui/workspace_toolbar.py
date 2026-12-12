@@ -16,7 +16,7 @@ FAVORITES = (
 FAVORITE_CHOICES = (*FAVORITES, ('fibExtension','斐波那契趋势扩展'), ('anchoredVwap','锚定 VWAP'),
                     ('fibTimeZone','斐波那契时区'), ('fibTrendTime','斐波那契趋势时间'),
                     ('horizontal','水平线'), ('vertical','垂直线'), ('text','文字'), ('smile','图标'), ('ruler','测量'),
-                    ('priceNote','价格注释'), ('zoom','框选放大'), ('zoomOut','框选缩小'), ('regressionTrend','回归趋势'),
+                    ('zoom','框选放大'), ('zoomOut','框选缩小'), ('regressionTrend','回归趋势'),
                     ('fixedVolumeProfile','固定范围成交量分布图'), ('anchoredVolumeProfile','锚定成交量分布图'),
                     ('dateRange','日期范围'), ('datePriceRange','日期和价格范围'), ('xabcd','XABCD 形态'),
                     ('abcd','ABCD 形态'),('headShoulders','头肩形态'))
@@ -55,6 +55,7 @@ _PITCHFORK_TOOLS = {
 GROUPS['trend'] = [_PITCHFORK_TOOLS.get(row[0], row) if len(row) == 2 and row[1] is None else row
                    for row in GROUPS['trend']]
 FAVORITE_CHOICES += tuple((tool, label) for label, tool in _PITCHFORK_TOOLS.values())
+FAVORITE_CHOICES += (('priceNote','价格注释'),)
 
 
 class WorkspaceQuickSearch(simpledialog.Dialog):
