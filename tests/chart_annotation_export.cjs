@@ -3,6 +3,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const root = path.join(__dirname,'../docs/prototypes/tv-workspace');
 const js = file => fs.readFileSync(path.join(root,file),'utf8');
 const interact = js('prototype-interactions.js');
+console.log('annotation export: Node loaded the workspace script');
 function fn(name) {
   const i = interact.indexOf('function '+name+'('); assert.ok(i >= 0);
   return interact.slice(i,interact.indexOf('\n}',i)+2);
