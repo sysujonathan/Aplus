@@ -16,7 +16,7 @@ FAVORITES = (
 FAVORITE_CHOICES = (*FAVORITES, ('fibExtension','斐波那契趋势扩展'), ('anchoredVwap','锚定 VWAP'),
                     ('fibTimeZone','斐波那契时区'), ('fibTrendTime','斐波那契趋势时间'),
                     ('horizontal','水平线'), ('vertical','垂直线'), ('text','文字'), ('smile','图标'), ('ruler','测量'),
-                    ('zoom','框选放大'), ('zoomOut','框选缩小'),
+                    ('zoom','框选放大'), ('zoomOut','框选缩小'), ('regressionTrend','回归趋势'),
                     ('fixedVolumeProfile','固定范围成交量分布图'), ('anchoredVolumeProfile','锚定成交量分布图'),
                     ('dateRange','日期范围'), ('datePriceRange','日期和价格范围'), ('xabcd','XABCD 形态'),
                     ('abcd','ABCD 形态'),('headShoulders','头肩形态'))
@@ -25,7 +25,7 @@ GROUPS = {
               ('荧光笔','cursor-highlight'),('橡皮擦','cursor-eraser'),('浮动数据窗口','floatingDataWindow',None)],
     'trend': [('线',),('趋势线','trend'),('射线',None),('信息线',None),('延长线',None),('趋势角度',None),
               ('水平线','horizontal'),('水平射线','ray'),('垂直线','vertical'),('横线',None),
-              ('通道',),('平行通道','channel'),('回归趋势',None),('平顶/平底',None),('不相交通道',None),
+              ('通道',),('平行通道','channel'),('回归趋势','regressionTrend'),('平顶/平底',None),('不相交通道',None),
               ('分叉线',),('分叉线',None),('希夫干草叉',None),('改良希夫干草叉',None),('内部分叉线',None)],
     'fib': [('斐波那契',),('斐波那契回撤','fib'),('斐波那契趋势扩展','fibExtension'),
             ('斐波那契通道',None),('斐波那契时区','fibTimeZone'),('斐波那契速度阻力扇',None),

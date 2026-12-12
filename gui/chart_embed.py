@@ -162,6 +162,20 @@ class ChartSessionBridge:
         from workbench.workspace_layouts import save_period_favorite
         return save_period_favorite(self.store, period, favorite)
 
+    def fit_regression_channel(self, request, session_token=None):
+        with self._lock:
+            self._check_token(session_token)
+            if self.current is None:
+                return {'ok': False, 'message': '当前没有已选择的真实行情'}
+            current = self.current
+        # A slow offline dataset verification must not hold the switching lock.
+        result = current.fit_regression_channel(request)
+        with self._lock:
+            self._check_token(session_token)
+            if current is not self.current:
+                raise ValueError('已切换图格；旧回归结果无效')
+        return result
+
     def _check_token(self, session_token):
         if self.active_token and session_token != self.active_token:
             raise ValueError('图表页面已切换，旧页面修改未写入当前标的')
@@ -566,10 +580,12 @@ class EmbeddedChartHost:
         if boot['identity'] != self._history_identity:
             return False
         # Market data only: saved drawings/settings/baselines never travel here.
+        tag = boot.get('regressionRecord')
         paper_dataset = boot.get('paperDataset')
         boot = {key: boot[key] for key in ('identity', 'symbol', 'source', 'adjustment',
                 'contextKind', 'strategyType', 'timeframe', 'series', 'seriesCloseDates', 'axisDates')}
         boot['paperDataset'] = paper_dataset
+        boot['regressionRecord'] = tag
         request = dict(id=uuid.uuid4().hex, token=self.token, boot=boot)
         atomic_json(self.history, request)
         self._history_request_id = request['id']

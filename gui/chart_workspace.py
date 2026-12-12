@@ -589,6 +589,8 @@ class ChartWorkspaceDialog:
                 for x, value in zip(xs, values.reindex(visible)) if math.isfinite(value)]
 
     def _draw_object(self, obj, *, selected=False):
+        if isinstance((obj.get('web') or {}).get('regression'), dict):
+            return  # This compatibility renderer has no verified regression calculation.
         points = [self._xy(point) for point in obj['points']]
         if any(point is None for point in points):
             return
@@ -873,6 +875,11 @@ class ChartWorkspaceDialog:
             doc['drawings'] = [o for o in doc['drawings'] if (o.get('web') or {}).get('fibTimeKind')]
         if scope in ('indicators', 'all'):
             doc['settings']['ema'] = doc['settings']['bar_count'] = False
+        if scope in ('drawings','all'):
+            preserved = {o['id'] for o in self.history.value['drawings'] if isinstance((o.get('web') or {}).get('regression'),dict)}
+            if preserved:
+                retained={o['id'] for o in doc['drawings']} | preserved
+                doc['drawings']=[o for o in self.history.value['drawings'] if o['id'] in retained]
         if doc == self.history.value:
             return
         if scope in ('drawings', 'all'):
@@ -1217,6 +1224,7 @@ class ChartWorkspaceDialog:
             if (obj.get('web') or {}).get('fibTimeKind'):
                 continue
             state = ('隐藏' if not obj.get('visible',True) else '锁定' if obj.get('locked') else '显示')
+            if isinstance((obj.get('web') or {}).get('regression'),dict): continue
             self.tree.insert('',tk.END,iid='d:'+obj['id'],text=labels.get(obj['kind'], obj['kind']),values=(state,))
         for alert in self.history.value['alerts']:
             state = '启用' if alert.get('enabled') else '停用'
@@ -1305,7 +1313,7 @@ class ChartWorkspaceDialog:
                     if point: draw.text((x,point[1]-18),str(count),fill=settings['count_color'])
         if self.hide_drawings: return image
         for obj in self._visible_drawings():
-            if not obj.get('visible',True): continue
+            if isinstance((obj.get('web') or {}).get('regression'),dict) or not obj.get('visible',True): continue
             pts=[self._xy(p) for p in obj['points']]
             if any(p is None for p in pts): continue
             color=obj.get('color','#26b9c5'); width=int(obj.get('width',2)); kind=obj['kind']
