@@ -103,6 +103,8 @@ def icon(master, name, size, color='#B8BBC2', *, filled=False):
     if name in ('fibTimeZone', 'fibTrendTime'):
         name = 'fib'
     stroke = max(1, round(1.2*factor))
+    if name == 'regressionTrend':
+        name = 'channel'
     if name in ('activeBadge','badge'):
         box = tuple(round(v*factor) for v in (1,1,23,23))
         draw.ellipse(box,fill='#ECECEC' if name=='activeBadge' else None,outline='#83858A',width=stroke)
