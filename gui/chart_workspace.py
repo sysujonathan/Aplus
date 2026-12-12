@@ -463,7 +463,9 @@ class ChartWorkspaceDialog:
             button.configure(bg=ACCENT if key == self.timeframe else CONTROL_BG)
 
     def _visible_drawings(self):
-        values = self.value['drawings']
+        # The compatibility renderer does not have the explicit minute confirmation
+        # or source-aware bar-count projection model; do not draw a false plain path.
+        values = [o for o in self.value['drawings'] if not (o.get('web') or {}).get('fibTimeKind')]
         if self.replay_index is None:
             return values
         cutoff = pd.Timestamp(self.frame.date.iloc[self.replay_index])
@@ -867,7 +869,8 @@ class ChartWorkspaceDialog:
 
     def remove_scope(self, scope):
         doc = deepcopy(self.history.value)
-        if scope in ('drawings', 'all'): doc['drawings'] = []
+        if scope in ('drawings', 'all'):
+            doc['drawings'] = [o for o in doc['drawings'] if (o.get('web') or {}).get('fibTimeKind')]
         if scope in ('indicators', 'all'):
             doc['settings']['ema'] = doc['settings']['bar_count'] = False
         if doc == self.history.value:
@@ -1211,6 +1214,8 @@ class ChartWorkspaceDialog:
         self.tree.delete(*self.tree.get_children())
         labels = DRAWING_LABELS
         for obj in self.history.value['drawings']:
+            if (obj.get('web') or {}).get('fibTimeKind'):
+                continue
             state = ('隐藏' if not obj.get('visible',True) else '锁定' if obj.get('locked') else '显示')
             self.tree.insert('',tk.END,iid='d:'+obj['id'],text=labels.get(obj['kind'], obj['kind']),values=(state,))
         for alert in self.history.value['alerts']:

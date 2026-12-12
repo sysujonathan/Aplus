@@ -14,6 +14,7 @@ FAVORITES = (
     ('rectangle','矩形'), ('channel','平行通道'), ('arrow','箭头标记'), ('path','路径'),
 )
 FAVORITE_CHOICES = (*FAVORITES, ('fibExtension','斐波那契趋势扩展'), ('anchoredVwap','锚定 VWAP'),
+                    ('fibTimeZone','斐波那契时区'), ('fibTrendTime','斐波那契趋势时间'),
                     ('horizontal','水平线'), ('vertical','垂直线'), ('text','文字'), ('smile','图标'), ('ruler','测量'),
                     ('zoom','框选放大'), ('zoomOut','框选缩小'),
                     ('fixedVolumeProfile','固定范围成交量分布图'), ('anchoredVolumeProfile','锚定成交量分布图'),
@@ -27,8 +28,8 @@ GROUPS = {
               ('通道',),('平行通道','channel'),('回归趋势',None),('平顶/平底',None),('不相交通道',None),
               ('分叉线',),('分叉线',None),('希夫干草叉',None),('改良希夫干草叉',None),('内部分叉线',None)],
     'fib': [('斐波那契',),('斐波那契回撤','fib'),('斐波那契趋势扩展','fibExtension'),
-            ('斐波那契通道',None),('斐波那契时区',None),('斐波那契速度阻力扇',None),
-            ('斐波那契趋势时间',None),('斐波那契圈',None),('斐波那契螺旋',None),
+            ('斐波那契通道',None),('斐波那契时区','fibTimeZone'),('斐波那契速度阻力扇',None),
+            ('斐波那契趋势时间','fibTrendTime'),('斐波那契圈',None),('斐波那契螺旋',None),
             ('斐波那契速度阻力弧',None),('斐波那契楔形',None),('倾斜扇形',None),
             ('江恩',),('江恩箱',None),('固定江恩正方',None),('江恩正方',None),('江恩扇',None)],
     'patterns': [('形态',),('XABCD 形态','xabcd'),('ABCD 形态','abcd'),('头肩形态','headShoulders'),('艾略特波浪',None)],
