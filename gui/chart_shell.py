@@ -195,6 +195,8 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
     shutil.copyfile(ASSETS / 'chart-profile-periods.js', target / 'chart-profile-periods.js')
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
     encoded = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
+    for name in ("chart-regression-channel.js", "regression-channel.css"):
+        shutil.copyfile(ASSETS / name, target / name)
     html = html.replace(
         "<script>window.tvPrototypeV2 = true;</script>",
         f"<script>window.tvPrototypeV2 = true;window.APLUS_CHART_BOOT={encoded};</script>",

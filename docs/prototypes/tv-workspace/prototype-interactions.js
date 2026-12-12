@@ -39,6 +39,7 @@ const toolNames = {
   fibTimeZone:'斐波那契时区', fibTrendTime:'斐波那契趋势时间',
   dateRange: '日期范围', datePriceRange: '日期和价格范围'
 };
+toolNames.regressionTrend='回归趋势通道';
 const onePointTools = new Set(['ray', 'horizontal', 'vertical', 'up', 'down', 'text', 'anchoredVwap', 'anchoredVolumeProfile']);
 const fibLevelDefaults = [
   [0, true, '#4caf50'], [.236, false, '#4caf50'], [.382, false, '#4caf50'], [.5, true, '#4caf50'],
@@ -467,6 +468,7 @@ function saveFibTemplate(object) {
 function objectVisibleAtTimeframe(object) {
   if (object.type === 'pitchfork' && !globalThis.AplusPitchfork?.available(object)) return false;
   if (object.visibility?.[activeTimeframeUnit] === false) return false;
+  if(object.type==='regressionTrend')return globalThis.window?.AplusRegression?.status(object).state==='ready';
   if (object.type !== 'fib') return true;
   const visibility = ensureFibSettings(object).fibVisibility;
   const minutes = /^m\d+$/.test(activeTimeframeUnit) ? Number(activeTimeframeUnit.slice(1)) : null;
@@ -951,6 +953,7 @@ function toggleLogPriceScale() {
 }
 
 function renderWorkspace(mode = 'all') {
+  globalThis.window?.AplusRegression?.beginPaint();globalThis.window?.AplusRegression?.sync();
   const visibleObjects = userObjects.filter(drawingVisibleInWorkspace);
   // A future D (or creation time) must not be selectable in the object tree.
   const exposure=userObjects.filter(o=>patternTool(o) && manualPatternAvailable(o)).map(o=>o.id).join('|');
@@ -1283,6 +1286,7 @@ function renderWorkspace(mode = 'all') {
   overlay.clearRect(0, 0, width, height);
   overlay.save(); overlay.beginPath(); overlay.rect(left, top, plotWidth, plotHeight); overlay.clip();
   if (drawingsVisible) {
+    globalThis.window?.AplusRegression?.paintPreview(overlay,canvas._view);
     const selectedDrawing=visibleObjects.find(item=>item.id===selectedId);
     visibleObjects.filter(item=>item!==selectedDrawing).forEach(item=>drawUserObject(overlay,canvas._view,item));
     if(selectedDrawing)drawUserObject(overlay,canvas._view,selectedDrawing);
@@ -1790,6 +1794,7 @@ function drawingVwapBands(object) {
 function drawUserObject(ctx, view, object, draft = false) {
   object=window.previewDrawingForRender?.(object)||object;
   if (!object || !object.a) return;
+  if(object.type==='regressionTrend'){globalThis.window?.AplusRegression?.paint(ctx,view,object,object.id===selectedId&&!draft);return;}
   const { left, width, right, top, height, bottom, y, xGlobal, candleWidth } = view;
   const plotRight = width - right;
   if (draft && globalThis.AplusPitchfork?.isTool(activeDrawingTool)) { globalThis.AplusPitchfork.preview(ctx,view); return; }
@@ -2103,6 +2108,8 @@ function selectObject(id, x, y, refreshTree = true) {
 function objectAtSelection() { return userObjects.find(item => item.id === selectedId && (!patternTool(item) || manualPatternAvailable(item))); }
 
 function startTool(type, button) {
+  const reg=globalThis.window?.AplusRegression;reg?.begin();
+  if(type==='regressionTrend'&&(!reg?.scope().ok||replayPlaying)){showToast(reg?.scope().error||'请暂停并选择有确认日线的图格。');return false;}
   if (window.aplusPriceMovementCanvas?.()) {
     showToast('价格驱动图按价格事件定位。画线请切回普通 K 线。');
     return false;
@@ -2163,6 +2170,7 @@ function normalizeDrawingPrice(value) {
   return tick>0?Number((Math.round(value/tick)*tick).toFixed(8)):value;
 }
 function snapDrawingPoint(point) {
+  if(typeof activeDrawingTool!=='undefined'&&activeDrawingTool==='regressionTrend')return {index:Math.round(point.index),value:point.value};
   const limits = chartCoordinates.bounds(bars, activeTimeframeUnit);
   const snapped = { index: clamp(Math.round(point.index), limits.min, limits.max), value: normalizeDrawingPrice(point.value) };
   if (!magnetEnabled || !canvas._view) return snapped;
@@ -2203,6 +2211,7 @@ function placeDrawing(point, snapPrice = true) {
     if (timeOnly) snapped.value = anchor.close;
     snapped.date = anchor.date;
   }
+  if(activeDrawingTool==='regressionTrend'){globalThis.window?.AplusRegression?.pick(point);return;}
   if (!draftAnchor) {
     draftAnchor = snapped;
     draftCursor = { ...draftAnchor };
@@ -2611,6 +2620,7 @@ function moveObjectFromOriginal(object, original, start, point, handle) {
     [object.a,object.b] = [moved[0],moved[1] || moved[0]];
     return;
   }
+  if(original.type==='regressionTrend')return; // Commit only after calendar and interval verification.
   if (handle) {
     const snapped = snapDrawingPoint(point);
     const edited = old => ({ ...snapped,
@@ -3577,6 +3587,7 @@ function renderVisibilitySettings(object) {
 }
 
 function openObjectSettings() {
+  const fit=objectAtSelection();if(fit?.type==='regressionTrend'){globalThis.window?.AplusRegression?.settings(fit);return;}
   const object = objectAtSelection();
   if (!object) { showToast('先在图上单击一个人工标绘'); return; }
   if(object.fibTimeKind){globalThis.window?.AplusFibTime?.settings(object);return;}
@@ -3659,6 +3670,7 @@ function updateObjectTree() {
     });
     if (label.dataset.layer === 'ema') label.addEventListener('dblclick', () => window.openEmaSettings?.());
   });
+  globalThis.window?.AplusRegression?.decorate(tree);
   tree.querySelectorAll('[data-technical-study]').forEach(label=>{
     label.querySelector('input').addEventListener('change',event=>
       setTechnicalStudy(label.dataset.technicalStudy,{enabled:event.target.checked}));
@@ -3888,6 +3900,8 @@ window.aplusApplyHistory = incoming => {
     chartBoot.axisDates[unit] = incoming.axisDates?.[unit] || [];
   }
   chartCoordinates.configure(chartBoot.axisDates);
+  globalThis.window?.AplusRegression?.changedSource();
+  chartBoot.regressionRecord=incoming.regressionRecord||null; // Never retain an old adjusted snapshot tag.
   chartBoot.paperDataset = incoming.paperDataset || null;
   chartBoot.latest = incoming.series.daily.at(-1);
   delete chartBoot.baseDailySeries;
@@ -4296,6 +4310,7 @@ document.querySelector('#togglePanel').addEventListener('click', () => {
   savePrototypeState();setTimeout(renderWorkspace, 190);
 });
 function removeChartObjects(scope) {
+  const beforeRegression=userObjects,protectedRegression=new Set(globalThis.window?.AplusRegression?.absent(userObjects)||[]);
   if(!['drawings','indicators','all'].includes(scope))return;
   const eligible=new Set(globalThis.window?.AplusFibTime?.reachable(userObjects)||userObjects);
   if(scope!=='indicators' && window.aplusWorkspaceConfirmDelete?.([...eligible].filter(object=>
@@ -4311,6 +4326,9 @@ function removeChartObjects(scope) {
       indicatorSettings.extra_emas=[];
       calculateEma();
     }
+  }
+  if(scope!=='indicators'&&protectedRegression.size){
+    const keep=new Set([...userObjects,...protectedRegression]);userObjects=beforeRegression.filter(o=>keep.has(o));
   }
   selectedId=null;document.querySelector('#selectedObject').classList.remove('visible');
   document.querySelector('#removeModal').classList.remove('show');

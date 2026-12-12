@@ -1,0 +1,4 @@
+dialog.reg-channel-dialog{background:#141a22;color:#e4eaf3;border:1px solid #435463;border-radius:7px;padding:14px;max-height:80vh;max-width:90vw;overflow:auto;font:13px 'Segoe UI',sans-serif}
+dialog.reg-channel-dialog::backdrop{background:#0008}dialog.reg-channel-dialog h3{margin:0}dialog.reg-channel-dialog p{max-width:390px}
+dialog.reg-channel-dialog label{display:block;margin:5px 0}dialog.reg-channel-dialog input:not([type=checkbox]),dialog.reg-channel-dialog select{background:#242e39;color:inherit;border:1px solid #596979;padding:3px}
+dialog.reg-channel-dialog footer{display:flex;justify-content:flex-end;gap:8px}dialog.reg-channel-dialog button{padding:4px 13px}dialog.reg-channel-dialog [role=alert]{color:#feb58f}
