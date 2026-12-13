@@ -3421,7 +3421,7 @@ function refreshFibStylePreviews(object) {
     }
     if(button.dataset.strokePreview==='channel'){
       const level=object.channelLevels[Number(button.closest('[data-channel-index]').dataset.channelIndex)];
-      line.style.borderTopWidth=(level.width||1)+'px';line.style.borderTopStyle=level.dash||'solid';
+      line.style.borderTopWidth=(level.width||object.width||1)+'px';line.style.borderTopStyle=level.dash||object.dash||'solid';
       button.querySelector('.stroke-preview-color').style.background=level.color||object.color;return;
     }
     if(button.dataset.strokePreview==='line'){
@@ -3733,7 +3733,10 @@ function closeObjectSettings(revert = false) {
   if (!revert && objectSettingsSnapshot) {
     window.flushChartColorEditor?.();
     const current = userObjects.find(item => item.id === objectSettingsSnapshot.id);
-    if (current && objectSettingsHistory?.dirty) window.AplusDrawingStyles.remember(current, objectSettingsHistory.styleBefore);
+    if (current && objectSettingsHistory?.dirty) {
+      const {styleBefore, templateApplied} = objectSettingsHistory;
+      window.AplusDrawingStyles.remember(current, styleBefore, {templateApplied});
+    }
   }
   if (revert && objectSettingsSnapshot) {
     const index = userObjects.findIndex(item => item.id === objectSettingsSnapshot.id);
@@ -4284,6 +4287,11 @@ document.querySelectorAll('[data-template-action]').forEach(button => button.add
       renderToolSpecificSettings(object);renderVisibilitySettings(object);
       if(['long','short'].includes(object.type))renderPositionInputs(object);
       if(['trend','ray','channel','rectangle','path','arrow','up','down'].includes(object.type))renderDrawingTextSettings(object);
+      if (objectSettingsSnapshot?.id === object.id && objectSettingsHistory) {
+        // The template edits this drawing. Only later manual edits teach the default.
+        objectSettingsHistory.styleBefore = structuredClone(object);
+        objectSettingsHistory.templateApplied = true;
+      }
     }
     savePrototypeState();renderWorkspace('overlay');
   }

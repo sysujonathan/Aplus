@@ -66,6 +66,48 @@ def test_saving_old_chart_template_does_not_overwrite_another_symbols_style(char
     assert store.load_ui_preferences('chart_drawing_styles') == preference
 
 
+@pytest.mark.parametrize('mode, local_color, local_width, global_width', [
+    ('confirm', '#336699', 1, 4),
+    ('edit', '#336699', 2, 2),
+    ('cancel', '#9900ff', 3, 4),
+])
+def test_applying_template_in_properties_only_remembers_later_manual_edits(
+        chart_windows, style_saves, mode, local_color, local_width, global_width):
+    store, contexts, (fresh, stale) = chart_windows
+    fresh.save_state(style_saves['latestStyle'], 0)
+    preference = store.load_ui_preferences('chart_drawing_styles')
+
+    for revision, state in enumerate(style_saves['templateApplications'][mode]):
+        stale.save_state(state, revision)
+
+    reopened_fresh, reopened_stale = [workspace_boot(Store(store.root), context) for context in contexts]
+    assert reopened_stale['drawings'][0]['color'] == local_color
+    assert reopened_stale['drawings'][0]['width'] == local_width
+    assert reopened_fresh['drawingStyles']['trend'] == {'color': '#ff0000', 'width': global_width}
+    assert reopened_stale['drawingStyles'] == reopened_fresh['drawingStyles']
+    if mode != 'edit':
+        assert store.load_ui_preferences('chart_drawing_styles') == preference
+
+
+def test_first_remembered_channel_row_edit_does_not_seed_other_rows_from_template(chart_windows, style_saves):
+    store, contexts, (fresh, stale) = chart_windows
+    fresh.save_state(style_saves['latestChannelStyle'], 0)
+    assert fresh.read_drawing_styles()['channel'] == {'color': '#ff0000', 'width': 4}
+
+    for revision, state in enumerate(style_saves['channelTemplateApplication']):
+        stale.save_state(state, revision)
+
+    reopened_fresh, reopened_stale = [workspace_boot(Store(store.root), context) for context in contexts]
+    local_rows = reopened_stale['drawings'][0]['channelLevels']
+    assert local_rows[1] == dict(value=.2, enabled=True, color='#336699', width=3)
+    global_style = reopened_fresh['drawingStyles']['channel']
+    assert global_style['color'] == '#ff0000' and global_style['width'] == 4
+    global_rows = global_style['channelLevels']
+    assert global_rows[0] == dict(value=-.25, enabled=False)
+    assert global_rows[1] == dict(value=0, enabled=True, width=3)
+    assert global_rows[2] == dict(value=.25, enabled=False)
+
+
 def test_legacy_level_count_does_not_replace_the_remembered_layout(chart_windows, style_saves):
     store, contexts, (fresh, stale) = chart_windows
     fresh.save_state(style_saves['windows']['fib'][0], 0)

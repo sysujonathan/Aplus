@@ -59,7 +59,7 @@ window.AplusDrawingStyles = (() => {
     if (Object.keys(rows).length) return {seed, rows};
   }
 
-  function remember(object, previous) {
+  function remember(object, previous, {templateApplied = false} = {}) {
     const tool = toolOf(object);
     if (!previous || !Object.hasOwn(toolNames, tool) || tool === 'ruler') return;
     const before = pick(previous);
@@ -68,7 +68,26 @@ window.AplusDrawingStyles = (() => {
     for (const [key, value] of Object.entries(pick(object))) {
       if (levelKeys.includes(key)) {
         const patch = levelPatch(key, previous, before[key], value);
-        if (patch) patches[key] = patch;
+        if (!patch) continue;
+        if (templateApplied) {
+          // A first remembered row edit must seed from tool defaults, not template rows.
+          const defaults = {type: object.type, fibExtension: object.fibExtension,
+            color: '#2962ff', width: 2, dash: 'solid'};
+          if (key === 'fibLevels') ensureFibSettings(defaults);
+          else ensureChannelLevels(defaults);
+          const seed = pick(defaults)[key];
+          if (seed.length !== patch.seed.length) continue;
+          patch.seed = seed;
+          if (key === 'channelLevels') {
+            // Unedited rows inherit the current drawing's outer stroke values.
+            for (const level of patch.seed) {
+              delete level.color;
+              delete level.width;
+              if (level.value !== .5) delete level.dash;
+            }
+          }
+        }
+        patches[key] = patch;
       } else if (before[key] !== value) fields[key] = value;
     }
     if (!Object.keys(fields).length && !Object.keys(patches).length) return;
@@ -307,7 +326,7 @@ function renderChannelSettings(object) {
   host.innerHTML=`<div class="channel-levels">${object.channelLevels.map((level,index)=>`<div class="channel-level-row ${level.enabled?'':'disabled'}" data-channel-index="${index}">
       ${boundary(index)?'<span></span>':`<input type="checkbox" data-channel-field="enabled" aria-label="启用 ${level.value} 通道线" ${level.enabled?'checked':''}>`}
       <input type="number" step="any" data-channel-field="value" aria-label="通道比例 ${index+1}" value="${level.value}" ${level.enabled?'':'disabled'}>
-      <span class="stroke-preview-button" data-stroke-preview="channel"><i class="stroke-preview-color" style="background:${level.color||object.color}"></i><i class="stroke-preview-line" style="border-top-width:${level.width||1}px;border-top-style:${level.dash||'solid'}"></i><input type="color" data-channel-field="color" data-stroke-width="width" data-stroke-dash="dash" aria-label="通道比例 ${level.value} 颜色、粗细和线型" value="${level.color||object.color}" ${level.enabled?'':'disabled'}></span></div>`).join('')}</div>
+      <span class="stroke-preview-button" data-stroke-preview="channel"><i class="stroke-preview-color" style="background:${level.color||object.color}"></i><i class="stroke-preview-line" style="border-top-width:${level.width||object.width||1}px;border-top-style:${level.dash||object.dash||'solid'}"></i><input type="color" data-channel-field="color" data-stroke-width="width" data-stroke-dash="dash" aria-label="通道比例 ${level.value} 颜色、粗细和线型" value="${level.color||object.color}" ${level.enabled?'':'disabled'}></span></div>`).join('')}</div>
     <div class="setting-row"><span>延伸</span><details class="position-stats"><summary><span data-channel-extension-label>${extensionLabel()}</span><span>⌄</span></summary><div class="stats-menu">
       <label><input type="checkbox" data-setting="extendLeft" ${object.extendLeft?'checked':''}>延伸左边线条</label>
       <label><input type="checkbox" data-setting="extendRight" ${object.extendRight?'checked':''}>延伸右边线条</label></div></details></div>
