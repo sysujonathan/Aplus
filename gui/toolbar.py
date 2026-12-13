@@ -18,6 +18,11 @@ from .theme import ACCENT, ACCENT_HOVER, BORDER, CONTROL_BG, HOVER, MUTED, TEXT,
 from workbench.sources import (market_source, set_market_source, SOURCES, UPDATE_SOURCES,
                                RETIRED_MESSAGE, update_selection)
 
+# Drive reads may block, but a multi-package first sync can legitimately take
+# more than five minutes while continuously downloading / rebuilding files.
+_DESKTOP_SYNC_IDLE_SECONDS = 5 * 60
+_DESKTOP_SYNC_MAX_SECONDS = 60 * 60
+
 _LABEL_FG = MUTED
 _ALL = "全部"
 _BOARD_SHORT = {
@@ -1229,6 +1234,8 @@ class ToolBar(ttk.Frame):
         self.btn_desktop_sync.state(['disabled'])
         self._header_data_var.set('正在同步行情和匹配结果…')
         started = time.monotonic()
+        last_progress = started
+        activity_lock = threading.Lock()
         timed_out = False
         log = logging.getLogger('aplus.desktop_sync')
 
@@ -1316,15 +1323,27 @@ class ToolBar(ttk.Frame):
                 result = replies.get_nowait()
                 finished(result)
             except queue.Empty:
-                if not timed_out and time.monotonic() - started >= 300:
-                    timed_out = True
-                    cancelled.set()
-                    message = '同步超时，正在收尾，请稍候…'
-                    log.warning('%s', message)
-                    self._header_data_var.set(message)
+                if not timed_out:
+                    # The worker owns progress; check its timestamp and issue
+                    # cancellation together so a concurrent heartbeat isn't lost.
+                    with activity_lock:
+                        now = time.monotonic()
+                        elapsed, idle = now - started, now - last_progress
+                        timed_out = (idle >= _DESKTOP_SYNC_IDLE_SECONDS or
+                                     elapsed >= _DESKTOP_SYNC_MAX_SECONDS)
+                        if timed_out:
+                            cancelled.set()
+                    if timed_out:
+                        message = '同步超时，正在收尾，请稍候…'
+                        reason = '总时限' if elapsed >= _DESKTOP_SYNC_MAX_SECONDS else '无进展'
+                        log.warning('%s %s；总计 %.1f 秒，距最近进展 %.1f 秒', message, reason, elapsed, idle)
+                        self._header_data_var.set(message)
                 self.after(50 if not timed_out else 500, poll)
 
         def progress(message):
+            nonlocal last_progress
+            with activity_lock:
+                last_progress = time.monotonic()
             log.info('%s', message)
 
         def run():
