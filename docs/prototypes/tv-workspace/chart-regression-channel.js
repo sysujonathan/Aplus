@@ -141,6 +141,7 @@
       const o={id:'reg-'+crypto.randomUUID(),type:KIND,name:'回归趋势通道',a,b,priceBasis:s.basis,color:'#52beb2',width:2,visible:true,
         createdAtIndex:s.last,createdAtDate:dayOf(born),regression:{...prefs,unit:'daily',version:1,
           symbol:s.symbol,source:s.source,basis:s.basis,record:s.tag,count:f.count,hash:f.hash,born}};
+      Object.assign(o, window.AplusDrawingStyles?.forTool(KIND));
       rememberObjects();userObjects.push(o);draft=null;exitDrawingMode();savePrototypeState();updateObjectTree();selectObject(o.id,point.x,point.y);renderWorkspace('overlay');
       showToast('回归通道已保存：'+f.count+' 根确认日柱。');
     }catch(err){if(key===generation)showToast('未保存：'+err.message);}
@@ -157,6 +158,7 @@
     const x0=v.xGlobal(z.left),x1=v.xGlobal(z.right),xy=(ys)=>[x0,v.y(ys[0]),x1,v.y(ys[1])];
     const base=xy(z.base),up=xy(z.up),dn=xy(z.down);
     ctx.save();ctx.strokeStyle=o.color||'#52beb2';ctx.fillStyle=ctx.strokeStyle;ctx.lineWidth=o.width||2;
+    ctx.globalAlpha *= o.strokeAlpha ?? o.alpha ?? 1;
     if(g.fill&&g.showUpper&&g.showLower){ctx.save();ctx.globalAlpha*=.085;ctx.beginPath();ctx.moveTo(up[0],up[1]);ctx.lineTo(up[2],up[3]);ctx.lineTo(dn[2],dn[3]);ctx.lineTo(dn[0],dn[1]);ctx.closePath();ctx.fill();ctx.restore();}
     const line=(q,dash)=>{if(!q.every(Number.isFinite))return;ctx.setLineDash(dash);ctx.beginPath();ctx.moveTo(q[0],q[1]);ctx.lineTo(q[2],q[3]);ctx.stroke();registerSegment(o.id,...q);};
     line(base,[]);if(g.showUpper)line(up,[5,3]);if(g.showLower)line(dn,[5,3]);
@@ -186,7 +188,11 @@
         (!consent&&status(o,now).state!=='ready')||o.locked||indicatorSettings.lock_drawings)throw Error('期间图格、行情或标注已变；没有覆盖新的状态。');
       const [a,b]=points(w,f),edit=clock(now);rememberObjects();o.a=a;o.b=b;
       o.regression={...o.regression,...opt,record:now.tag,count:f.count,hash:f.hash,edited:edit};
-      if(appearance){o.color=appearance.color;o.width=appearance.width;}
+      if (appearance) {
+        const previous = {...o};
+        Object.assign(o, appearance);
+        window.AplusDrawingStyles?.remember(o, previous);
+      }
       savePrototypeState();updateObjectTree();renderWorkspace('overlay');return f;
     }finally{if(pendingApply.get(o.id)===ticket)pendingApply.delete(o.id);}
   }

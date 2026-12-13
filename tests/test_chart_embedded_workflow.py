@@ -44,6 +44,40 @@ def test_switch_reads_document_after_outgoing_flush_not_selection_time(tmp_path)
     assert stale['drawings'] == []
 
 
+def test_drawing_style_memory_follows_store_not_symbol_or_stale_pane(tmp_path):
+    store, frame, first = setup(tmp_path)
+    other = dict(frame=frame, record=dict(source='another-source', adjustment='不复权'),
+                 code='sz.000002', timeframe='daily', workspace={'layout': 'test', 'pane': 'two'})
+    stale_boot = workspace_boot(store, other)
+    old_window = ChartBridge(store, stale_boot)
+    pages = []
+    session = ChartSessionBridge(store, first, pages.append)
+    session.pending = {'token': 7, 'boot': stale_boot}
+    state = dict(timeframe='daily', objects=[dict(id='drawn', type='trend',
+        a=dict(index=0, value=9), b=dict(index=2, value=11), width=4, color='#ff9800', text='本股笔记')],
+        drawingStyleChanges={'trend': {'width': 4, 'color': '#ff9800'}})
+    session.save_state(state, 0)
+    # A window with an older boot updates only the specific fields the user changed.
+    old_window.save_state(dict(objects=[], drawingStyleChanges={'trend': {'dash': 'dashed'},
+        'rectangle': {'backgroundAlpha': .3}}), 0)
+    assert session.activate_context() == {'token': 7}
+    expected = {'trend': {'width': 4, 'color': '#ff9800', 'dash': 'dashed'},
+                'rectangle': {'backgroundAlpha': .3}}
+    assert pages[-1]['drawingStyles'] == expected
+    assert pages[-1]['drawings'] == []
+    assert session.read_drawing_styles(7) == expected
+    assert workspace_boot(Store(tmp_path), other)['drawingStyles'] == expected
+    assert 'drawingStyleChanges' not in store.chart_document(stale_boot['identity'])['settings']['pane_states']['test:two']
+    assert store.chart_document(first['identity'])['drawings'][0]['text'] == '本股笔记'
+
+    with pytest.raises(ValueError, match='无效属性'):
+        session.save_state(dict(objects=[], drawingStyleChanges={'trend': {'text': '不能复制到其他股票'}}), 1, 7)
+    with pytest.raises(ValueError, match='版本已变化'):
+        session.save_state(dict(objects=[], drawingStyleChanges={'trend': {'color': '#9800ff'}}), 0, 7)
+    assert old_window.read_drawing_styles() == expected
+    assert store.chart_document(stale_boot['identity'])['revision'] == 1
+
+
 def test_manual_watch_display_period_keeps_daily_coordinates_and_saved_analysis(tmp_path):
     from gui.chart_bridge import refresh_workspace_boot
     store, frame, _ = setup(tmp_path)

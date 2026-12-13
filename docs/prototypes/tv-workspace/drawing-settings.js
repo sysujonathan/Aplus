@@ -1,4 +1,141 @@
 /* Tool-specific settings learned from the authorized TV interface. */
+// Reusable appearance excludes chart geometry, notes and risk inputs.
+window.AplusDrawingStyles = (() => {
+  const fields = `color width dash alpha strokeAlpha backgroundColor backgroundAlpha fill
+    textColor textAlpha fontSize textBold textItalic textVertical textAlign
+    middleColor middleAlpha middleWidth middleDash showMiddle startStyle endStyle
+    targetColor stopColor targetAlpha stopAlpha regionAlpha
+    fibTrendLine fibTrendWidth fibTrendDash fibTrendAlpha fibHorizontalWidth fibHorizontalDash
+    fibUseOneColor fibSingleColor fibSingleAlpha fibBackground fibBackgroundAlpha
+    fibShowPrices fibShowLevels fibLevelFormat fibLabelHorizontal fibLabelVertical
+    fibText fibTextHorizontal fibTextVertical fibFontSize
+    fibTimeLabels fibTimeBase fibTimeFill`.trim().split(/\s+/);
+  const levelFields = ['value', 'enabled', 'color', 'width', 'dash', 'alpha'];
+  const levelKeys = ['fibLevels', 'channelLevels'];
+  const pending = new Set();
+  let readSequence = 0;
+
+  function pick(object) {
+    if (!object) return {};
+    const select = (source, keys) => Object.fromEntries(keys.flatMap(key => {
+      const value = source?.[key];
+      if (value == null) return [];
+      // Accept shorthand CSS colors from older objects without copying arbitrary CSS.
+      if (typeof value === 'string' && (key === 'color' || key.endsWith('Color'))) {
+        if (/^#[0-9a-f]{3}$/i.test(value)) return [[key, value.replace(/[0-9a-f]/gi, digit => digit.repeat(2))]];
+        if (!/^#[0-9a-f]{6}$/i.test(value)) return [];
+      }
+      return [[key, value]];
+    }));
+    const style = select(object, fields);
+    for (const key of levelKeys) {
+      if (Array.isArray(object[key])) style[key] = object[key].map(level => select(level, levelFields));
+    }
+    return style;
+  }
+
+  function toolOf(object) {
+    if (object.fibExtension) return 'fibExtension';
+    return object.fibTimeKind || object.path_pattern || object.forkVariant || object.type;
+  }
+
+  function forTool(tool) {
+    return structuredClone(chartBoot.drawingStyles?.[tool] || {});
+  }
+
+  function levelPatch(key, previous, seed, levels) {
+    if (!seed) {
+      const legacy = structuredClone(previous);
+      if (key === 'fibLevels') ensureFibSettings(legacy);
+      else ensureChannelLevels(legacy);
+      seed = pick(legacy)[key];
+    }
+    // Both editors have fixed rows. The displayed ratio is editable and may repeat.
+    if (!seed || seed.length !== levels.length) return;
+    const rows = Object.fromEntries(levels.flatMap((level, index) => {
+      const fields = Object.fromEntries(Object.entries(level).filter(([key, value]) => seed[index][key] !== value));
+      return Object.keys(fields).length ? [[index, fields]] : [];
+    }));
+    if (Object.keys(rows).length) return {seed, rows};
+  }
+
+  function remember(object, previous, {templateApplied = false} = {}) {
+    const tool = toolOf(object);
+    if (!previous || !Object.hasOwn(toolNames, tool) || tool === 'ruler') return;
+    const before = pick(previous);
+    const fields = {};
+    const patches = {};
+    for (const [key, value] of Object.entries(pick(object))) {
+      if (levelKeys.includes(key)) {
+        const patch = levelPatch(key, previous, before[key], value);
+        if (!patch) continue;
+        if (templateApplied) {
+          // A first remembered row edit must seed from tool defaults, not template rows.
+          const defaults = {type: object.type, fibExtension: object.fibExtension,
+            color: '#2962ff', width: 2, dash: 'solid'};
+          if (key === 'fibLevels') ensureFibSettings(defaults);
+          else ensureChannelLevels(defaults);
+          const seed = pick(defaults)[key];
+          if (seed.length !== patch.seed.length) continue;
+          patch.seed = seed;
+          if (key === 'channelLevels') {
+            // Unedited rows inherit the current drawing's outer stroke values.
+            for (const level of patch.seed) {
+              delete level.color;
+              delete level.width;
+              if (level.value !== .5) delete level.dash;
+            }
+          }
+        }
+        patches[key] = patch;
+      } else if (before[key] !== value) fields[key] = value;
+    }
+    if (!Object.keys(fields).length && !Object.keys(patches).length) return;
+    readSequence += 1;
+    chartBoot.drawingStyles ||= {};
+    const current = chartBoot.drawingStyles[tool] ||= {};
+    Object.assign(current, fields);
+    for (const [key, {seed, rows}] of Object.entries(patches)) {
+      const levels = current[key] ?? seed;
+      if (levels.length === seed.length) current[key] = levels.map((level, index) => ({...level, ...rows[index]}));
+    }
+    pending.add({tool, fields, patches});
+  }
+
+  function snapshot() {
+    return [...pending];
+  }
+
+  function changes(snapshot) {
+    const styles = {};
+    for (const edit of snapshot) {
+      if (!pending.has(edit)) continue;
+      const current = styles[edit.tool] ||= {};
+      Object.assign(current, edit.fields);
+      for (const [key, patch] of Object.entries(edit.patches)) (current[key] ||= []).push(patch);
+    }
+    return styles;
+  }
+
+  function acknowledge(snapshot) {
+    let saved = false;
+    for (const edit of snapshot) if (pending.delete(edit)) saved = true;
+    if (saved) refresh();
+  }
+
+  function refresh() {
+    const read = window.pywebview?.api?.read_drawing_styles;
+    if (!read || pending.size) return;
+    const sequence = ++readSequence;
+    read(chartBoot.sessionToken).then(styles => {
+      // A delayed read cannot roll back a newer local edit or read.
+      if (sequence === readSequence) chartBoot.drawingStyles = styles;
+    }).catch(() => {});
+  }
+
+  window.addEventListener?.('focus', refresh);
+  return {forTool, remember, snapshot, changes, acknowledge, refresh};
+})();
 const positionStatNames={tp_price:'TP价格偏移',tp_percent:'TP百分比偏移',tp_ticks:'TP tick偏移',
   tp_amount:'TP金额',tp_pl:'TP PL',pnl:'开盘/收盘损益',quantity:'数量',ratio:'风险/回报比',
   sl_price:'SL价格偏移',sl_percent:'SL百分比偏移',sl_ticks:'SL tick偏移',sl_amount:'SL金额',sl_pl:'SL PL'};
@@ -189,7 +326,7 @@ function renderChannelSettings(object) {
   host.innerHTML=`<div class="channel-levels">${object.channelLevels.map((level,index)=>`<div class="channel-level-row ${level.enabled?'':'disabled'}" data-channel-index="${index}">
       ${boundary(index)?'<span></span>':`<input type="checkbox" data-channel-field="enabled" aria-label="启用 ${level.value} 通道线" ${level.enabled?'checked':''}>`}
       <input type="number" step="any" data-channel-field="value" aria-label="通道比例 ${index+1}" value="${level.value}" ${level.enabled?'':'disabled'}>
-      <span class="stroke-preview-button" data-stroke-preview="channel"><i class="stroke-preview-color" style="background:${level.color||object.color}"></i><i class="stroke-preview-line" style="border-top-width:${level.width||1}px;border-top-style:${level.dash||'solid'}"></i><input type="color" data-channel-field="color" data-stroke-width="width" data-stroke-dash="dash" aria-label="通道比例 ${level.value} 颜色、粗细和线型" value="${level.color||object.color}" ${level.enabled?'':'disabled'}></span></div>`).join('')}</div>
+      <span class="stroke-preview-button" data-stroke-preview="channel"><i class="stroke-preview-color" style="background:${level.color||object.color}"></i><i class="stroke-preview-line" style="border-top-width:${level.width||object.width||1}px;border-top-style:${level.dash||object.dash||'solid'}"></i><input type="color" data-channel-field="color" data-stroke-width="width" data-stroke-dash="dash" aria-label="通道比例 ${level.value} 颜色、粗细和线型" value="${level.color||object.color}" ${level.enabled?'':'disabled'}></span></div>`).join('')}</div>
     <div class="setting-row"><span>延伸</span><details class="position-stats"><summary><span data-channel-extension-label>${extensionLabel()}</span><span>⌄</span></summary><div class="stats-menu">
       <label><input type="checkbox" data-setting="extendLeft" ${object.extendLeft?'checked':''}>延伸左边线条</label>
       <label><input type="checkbox" data-setting="extendRight" ${object.extendRight?'checked':''}>延伸右边线条</label></div></details></div>

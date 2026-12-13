@@ -44,14 +44,14 @@ function showChartCustomColorEditor(popup,input,accept) {
   refresh();
 }
 function closeChartColorPicker() { window.flushChartColorEditor();chartColorPopup?.remove(); chartColorPopup = null; chartPopupAnchor = null; }
-function appendChartStrokeChoices(popup, object, key, closeOnChoice = false) {
+function appendChartStrokeChoices(popup, object, key, closeOnChoice = false, parent = object) {
   const width = key==='width'||key.endsWith('Width');
   const group = document.createElement('div');group.className = 'stroke-choice-group';
   group.setAttribute('role','group');group.setAttribute('aria-label',width?'粗细':'线型');
   const choices = width ? [1,2,3,4].map(n=>[n,n+' px']) : [['solid','线形图'],['dashed','短虚线'],['dotted','点虚线']];
   choices.forEach(([value,label])=>{
     const button = document.createElement('button');button.type='button';button.setAttribute('aria-label',label);
-    button.setAttribute('aria-pressed',String((object[key] ?? (width?object.width||1:key==='fibTrendDash'?'dashed':object.dash||'solid'))===value));
+    button.setAttribute('aria-pressed',String((object[key] ?? (width?parent.width||1:key==='fibTrendDash'?'dashed':parent.dash||'solid'))===value));
     const line=document.createElement('i');line.className='stroke-preview-line';
     line.style.borderTopWidth=(width?value:1)+'px';line.style.borderTopStyle=width?'solid':value;button.append(line);
     if(!width){const text=document.createElement('span');text.textContent=label;button.append(text);}
@@ -170,8 +170,8 @@ window.openChartColorPicker = (input, anchor = input, objectOverride = null, opt
     if(input.id==='emaBbFillColor')document.querySelector('#emaBbFillAlpha').value=value;
   };}
   const strokeObject=input.dataset.channelField==='color'?level:object;
-  if(strokeObject && input.dataset.strokeWidth)appendChartStrokeChoices(popup,strokeObject,input.dataset.strokeWidth);
-  if(strokeObject && input.dataset.strokeDash)appendChartStrokeChoices(popup,strokeObject,input.dataset.strokeDash);
+  if(strokeObject && input.dataset.strokeWidth)appendChartStrokeChoices(popup,strokeObject,input.dataset.strokeWidth,false,object);
+  if(strokeObject && input.dataset.strokeDash)appendChartStrokeChoices(popup,strokeObject,input.dataset.strokeDash,false,object);
   document.body.append(popup);positionChartPicker(popup,anchor);
 };
 document.addEventListener('click', event => {

@@ -104,6 +104,7 @@
       points:ps,a:ps[0],b:ps.at(-1),priceBasis:s.basis,createdAtIndex:s.last,createdAtDate:marketClock(s),
       color:/^#[a-f\d]{6}$/i.test(prefs.color)?prefs.color:'#4cadbe',width:prefs.width||1,visible:true,
       startStyle:'none',endStyle:'none'};
+    Object.assign(o, window.AplusDrawingStyles?.forTool(kind));
     if(s.unit==='daily'&&chartBoot.basisDataset)o.priceDataset=chartBoot.basisDataset;
     rememberObjects();userObjects.push(o);exitDrawingMode();draftScope=null;
     savePrototypeState();updateObjectTree();selectObject(o.id,screen.x,screen.y);renderWorkspace('overlay');
@@ -273,7 +274,9 @@
       const delta=edits(current,{anchors:fields.map(f=>({date:f.date.value.trim(),value:Number(f.value.value)})),
         levels,color:color.value,width:width.value,base:base.checked,labels:labels.checked,fill:fill.checked},now);
       if(!delta){error.textContent='请输入 1～20 个不重复的有限倍率（绝对值 ≤256），有效线宽及已收盘的精确锚点；A、B 不得同柱。';return;}
+      const previous = {...current};
       rememberObjects();Object.assign(current,delta);stamp(current,now);if(asDefault.checked)drawingTemplates[kind]=prefs(current);
+      window.AplusDrawingStyles?.remember(current, previous);
       dlg.close();savePrototypeState();updateObjectTree();renderWorkspace('overlay');showToast('时间投影已保存。');
     };
     dlg.addEventListener('close',()=>{if(dialog===dlg){dialog=null;dialogId=null;}dlg.remove();},{once:true});

@@ -40,6 +40,7 @@ vm.runInContext(fs.readFileSync(path.join(__dirname,'../docs/prototypes/tv-works
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../docs/prototypes/tv-workspace/chart-position.js'),'utf8'),context);
 vm.runInContext(extract('saveViewState'),context);
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../docs/prototypes/tv-workspace/drawing-settings.js'),'utf8'),context);
+const styles = context.window.AplusDrawingStyles;
 for(const [object,expected] of [
   [{type:'trend'},{fontSize:14,vertical:'top',horizontal:'center'}],
   [{type:'ray'},{fontSize:12,vertical:'bottom',horizontal:'right'}],
@@ -915,6 +916,7 @@ const quickFib={...makeQuickObject('fib'),fibTrendLine:true,fibTrendWidth:2,fibH
   fibTrendDash:'dashed',fibLevels:[{value:0,enabled:true,color:'#fff000',alpha:.7},
     {value:.5,enabled:true,color:'#001122',alpha:.3},{value:1,enabled:false,color:'#334455',alpha:1}]};
 const geometryBefore=JSON.stringify([quickFib.a,quickFib.b,quickFib.fibLevels.map(l=>[l.value,l.enabled])]);
+const beforeQuickFib = structuredClone(quickFib);
 assert.equal(quick.value(quickFib,'lineColor'),null);assert.equal(quick.value(quickFib,'width'),null);
 quick.apply(quickFib,'lineColor','#f23645');quick.apply(quickFib,'width',3);
 assert.ok(quickFib.fibLevels.every(l=>l.color==='#f23645'));
@@ -926,14 +928,32 @@ quick.apply(quickFib,'lineColor',.55,true);
 paths=[];context.drawUserObject(ctx,view,quickFib);
 assert.ok(paths.every(p=>p.alpha===.55),'Fib quick opacity reaches trend and every horizontal line');
 assert.ok(quickFib.fibLevels.every(l=>l.alpha===.55),'disabled Fib levels retain the chosen opacity too');
+context.toolNames = {fib:'回撤', fibExtension:'扩展', channel:'平行通道', long:'多头测算'};
+const rememberedFib = structuredClone(quickFib);
+rememberedFib.fibLevels[0].text = '只属于原对象的备注';
+styles.remember(rememberedFib, beforeQuickFib);
+assert.equal(styles.forTool('fib').fibHorizontalWidth, 3);
+assert.ok(styles.forTool('fib').fibLevels.every(level => level.alpha === .55 && !('text' in level)));
+assert.equal(Object.keys(styles.forTool('fibExtension')).length, 0);
+const firstStyles = styles.snapshot();
+styles.remember({...rememberedFib, fibHorizontalWidth: 4}, rememberedFib);
+styles.acknowledge(firstStyles);
+assert.equal(JSON.stringify(styles.changes(styles.snapshot())), '{"fib":{"fibHorizontalWidth":4}}',
+  'an older save acknowledgement must not remove a newer edit');
 const quickChannel={...makeQuickObject('channel'),c:{index:10,value:40},fill:false,
   channelLevels:[-.25,0,.25,.5,.75,1,1.25].map((value,index)=>({value,enabled:[1,3,5].includes(index),
     color:index===3?'#f23645':'#ffffff',width:index===3?4:1,dash:index===3?'dashed':'solid',alpha:.8}))};
 const channelGeometry=JSON.stringify([quickChannel.a,quickChannel.b,quickChannel.c]);
+const beforeQuickChannel = structuredClone(quickChannel);
 quick.apply(quickChannel,'lineColor','#2962ff');quick.apply(quickChannel,'width',2);
 assert.ok(quickChannel.channelLevels.every(l=>l.color==='#2962ff'&&l.width===2));
 assert.equal(quickChannel.channelLevels[3].dash,'dashed','uniform width must preserve independent dashes');
 assert.equal(JSON.stringify([quickChannel.a,quickChannel.b,quickChannel.c]),channelGeometry);
+styles.remember(quickChannel, beforeQuickChannel);
+const nextChannelStyle = styles.forTool('channel');
+assert.equal(nextChannelStyle.channelLevels[3].dash, 'dashed');
+assert.ok(nextChannelStyle.channelLevels.every(level => level.width === 2));
+assert.ok(!('a' in nextChannelStyle || 'b' in nextChannelStyle || 'c' in nextChannelStyle));
 paths=[];context.drawUserObject(ctx,view,quickChannel);
 assert.equal(paths.length,3);assert.ok(paths.every(p=>p.color==='#2962ff'&&p.width===2));
 const coloredFills=[];ctx.fill=()=>coloredFills.push({color:ctx.fillStyle,alpha:ctx.globalAlpha});

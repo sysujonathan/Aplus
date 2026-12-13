@@ -82,6 +82,8 @@ def child(session):
                     operation=request['op']
                     if operation=='place':
                         kind=request['tool']
+                        color=request['color']
+                        assert color in ('#cc33aa','#236cb2','#13865a','#a65b26')
                         assert kind in ('fib','long','short','trend','ray','up','down','rectangle','channel','arrow','path')
                         expression="""(() => {
                           const kind=KIND;
@@ -97,9 +99,11 @@ def child(session):
                           if(obj?.type!==kind)throw Error('tool did not create expected object');
                           selectedId=obj.id;renderWorkspace();
                           const control=drawingQuickbar.controls(obj).find(k=>k.endsWith('Color'));
-                          if(!commitQuickDrawingStyle(obj,control,'#cc33aa'))throw Error('quick property edit refused');
+                          const color=PROBE_COLOR;
+                          if(drawingQuickbar.value(obj,control)===color)throw Error('probe color already present');
+                          if(!commitQuickDrawingStyle(obj,control,color))throw Error('quick property edit refused');
                           return true;
-                        })()""".replace('KIND',json.dumps(kind))
+                        })()""".replace('KIND',json.dumps(kind)).replace('PROBE_COLOR',json.dumps(color))
                         assert window.evaluate_js(expression)
                         window.evaluate_js('window.toolbarSaved=false;savePrototypeState(true).then(()=>window.toolbarSaved=!bridgeSaveFailed);')
                         deadline=time.monotonic()+12
@@ -239,6 +243,18 @@ def child(session):
                             assert time.monotonic()<deadline,'indicator template save timed out'
                             time.sleep(.05)
                         assert template is True,template
+                        # Applying the template updates the canvas immediately, but the
+                        # Store can still be draining earlier intermediate snapshots.
+                        window.evaluate_js('''window.studySaveResult=null;
+                            savePrototypeState(true).then(() => {
+                              window.studySaveResult=bridgeSaveFailed
+                                ? document.querySelector('.save-state').textContent : true;
+                            });''')
+                        deadline=time.monotonic()+15
+                        while (study_save := window.evaluate_js('window.studySaveResult')) is None:
+                            assert time.monotonic()<deadline,'indicator template state save timed out'
+                            time.sleep(.05)
+                        assert study_save is True,study_save
                     elif operation=='study-alert':
                         window.evaluate_js("""window.studyAlertResult=null;
                           (async () => {
@@ -697,7 +713,9 @@ def run(folder):
         return result['data']
     try:
         dates=pd.bdate_range('2026-01-05','2026-11-04').strftime('%Y-%m-%d')
-        for count in (1,4,6,9):
+        for count, probe_color in ((1,'#cc33aa'),(4,'#236cb2'),(6,'#13865a'),(9,'#a65b26')):
+            # Each layout shares the Store; a tool now inherits the previous
+            # layout's color. Use a different color to test a real undoable edit.
             root.update()
             grid.controls.layout_button.invoke()
             grid.controls._layout_popup.choices[count].invoke()
@@ -777,13 +795,13 @@ def run(folder):
             if count==1:
                 identity=ask(host,'technical-studies')['identity']
                 pane_key=host.workspace['layout']+':'+host.workspace['pane']
-                def study_settings_saved():
-                    saved=(store.chart_document(identity)['settings'].get('pane_states',{})
-                           .get(pane_key,{}).get('indicators',{}).get('technical_studies') or {})
-                    return saved.get('rsi',{}).get('length')==9 and saved.get('atr',{}).get('method')=='wma'
-                wait(study_settings_saved,'technical indicator parameters saved to chart pane')
+                saved=(store.chart_document(identity)['settings'].get('pane_states',{})
+                       .get(pane_key,{}).get('indicators',{}).get('technical_studies') or {})
+                assert saved.get('rsi',{}).get('length')==9 and saved.get('atr',{}).get('method')=='wma',saved
                 reopened=workspace_boot(store,{**contexts[0],'workspace':host.workspace,'embedded':True})
-                assert reopened['state']['indicators']['technical_studies']['rsi']['timeframe']=='weekly'
+                loaded=reopened['state']['indicators'].get('technical_studies') or {}
+                assert loaded==saved,(loaded,saved)
+                assert loaded['rsi']['timeframe']=='weekly' and loaded['rsi']['waitClose'] is True
                 ask(host,'study-alert')
                 ask(host,'clear-technical-studies')
                 ask(host,'relative-price-axis')
@@ -827,21 +845,21 @@ def run(folder):
             for number,(tool,_title) in enumerate(FAVORITES,1):
                 tools.buttons[tool][-1].invoke()
                 wait(lambda:(host._last_workspace_state or {}).get('tool')==tool,'tool ack '+tool)
-                data=ask(host,'place',tool=tool)
+                data=ask(host,'place',tool=tool,color=probe_color)
                 assert data['count']==number and data['types'][-1]==tool,data
-                assert data['colors'][-1]=='#cc33aa',data
+                assert data['colors'][-1]==probe_color,data
                 assert data['top']==data['left']==data['favorites']=='none'
                 assert data['bidAsk']=='none'
             grid.controls.command('action','undo')
-            wait(lambda:ask(host)['colors'][-1]!='#cc33aa','quick edit undo')
+            wait(lambda:ask(host)['colors'][-1]!=probe_color,'quick edit undo')
             grid.controls.command('action','redo')
-            wait(lambda:ask(host)['colors'][-1]=='#cc33aa','quick edit redo')
+            wait(lambda:ask(host)['colors'][-1]==probe_color,'quick edit redo')
             identity=ask(host)['identity']
             wait(lambda:len(store.chart_document(identity)['drawings'])==11,'real Store has 11 tools')
             host.show(contexts[0])
             wait(lambda:host.ready() and (host._last_workspace_state or {}).get('token')==host.token,'saved context reopened')
             data=ask(host)
-            assert data['count']==11 and all(c=='#cc33aa' for c in data['colors']),data
+            assert data['count']==11 and all(c==probe_color for c in data['colors']),data
             if count == 1:
                 ask(host, 'data-window')
                 ask(host, 'floating-data-window', enabled=True)
