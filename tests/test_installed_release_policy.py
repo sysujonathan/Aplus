@@ -122,22 +122,38 @@ def test_version_resources_use_one_identity_without_optional_build_dependencies(
     assert 'AssemblyFileVersion("2026.10.30.6")' in assembly.read_text()
 
 
+@pytest.mark.parametrize('token',[None,'test-release-token'])
 @pytest.mark.parametrize('failure',[None,'ci','main','bytes','preview','main_changed'])
-def test_publisher_requires_accepted_main_and_bytes_but_not_certificate(tmp_path,monkeypatch,failure):
-    from tools import publish_installer as publish
+def test_publisher_requires_accepted_main_and_bytes_but_not_certificate(tmp_path,monkeypatch,failure,token):
+    from tools import publish_installer as publish, release_preflight
     from workbench import version_update
     value=manifest();setup=tmp_path/Path(value['package']['url']).name
     setup.write_bytes(b'installer bytes')
     if failure=='preview':value['preview']=True
     if failure=='bytes':setup.write_bytes(b'wrong installer')
     metadata=tmp_path/'latest.json';metadata.write_text(json.dumps(value))
+    if token:
+        monkeypatch.setenv('GH_TOKEN',token)
+    else:
+        monkeypatch.delenv('GH_TOKEN',raising=False)
     checked=[]
-    def main_api(path):
+    acceptance_path=f"/actions/runs?head_sha={value['commit']}&branch=main&event=push&per_page=30"
+    def open_check(request, *, timeout):
+        assert request.get_header('Authorization')==('Bearer '+token if token else None)
+        path=request.full_url.removeprefix(version_update.API)
         checked.append(path)
-        changed=failure=='main' or (failure=='main_changed' and len(checked)>1)
-        return dict(sha='b'*40 if changed else value['commit'])
-    monkeypatch.setattr(version_update,'github_json',main_api)
-    monkeypatch.setattr(version_update,'acceptance',lambda sha:failure!='ci')
+        if path=='/commits/main':
+            changed=failure=='main' or (failure=='main_changed' and checked.count(path)>1)
+            payload=dict(sha='b'*40 if changed else value['commit'])
+        else:
+            assert path==acceptance_path
+            payload=dict(workflow_runs=[dict(
+                head_sha=value['commit'],head_branch='main',event='push',name='A acceptance',
+                path='.github/workflows/checks.yml',status='completed',
+                conclusion='failure' if failure=='ci' else 'success')])
+        return io.BytesIO(json.dumps(payload).encode())
+    monkeypatch.setattr(version_update,'urlopen',open_check)
+    monkeypatch.setattr(release_preflight,'urlopen',open_check)
     invoked=Mock();monkeypatch.setattr(publish.subprocess,'run',invoked)
     monkeypatch.setattr('sys.argv',['publish',str(setup),'--manifest',str(metadata)])
     if failure:
@@ -145,10 +161,21 @@ def test_publisher_requires_accepted_main_and_bytes_but_not_certificate(tmp_path
         assert invoked.call_count==(1 if failure=='main_changed' else 0)
     else:
         publish.main()
+        assert checked==['/commits/main',acceptance_path]*2
         assert invoked.call_count==2
         create,edit=[c.args[0] for c in invoked.call_args_list]
         assert create[:3]==['gh','release','create'] and '--draft' in create
         assert edit[:3]==['gh','release','edit'] and '--latest' in edit
+
+
+def test_desktop_github_json_ignores_environment_token(monkeypatch):
+    from workbench import version_update
+    monkeypatch.setenv('GH_TOKEN','test-release-token')
+    opener=Mock(return_value=io.BytesIO(b'{}'))
+    monkeypatch.setattr(version_update,'urlopen',opener)
+    assert version_update.github_json('/commits/main')=={}
+    opener.assert_called_once()
+    assert opener.call_args.args[0].get_header('Authorization') is None
 
 
 @pytest.mark.parametrize('mutate',[

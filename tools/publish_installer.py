@@ -6,6 +6,7 @@ gh uses the release maintainer's authorization.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -107,11 +108,13 @@ def main():
     parser.add_argument('--receipt',type=Path)
     args=parser.parse_args()
     from workbench.installed_update import validate_manifest
+    from tools.release_preflight import release_api
     from workbench.version_update import github_json, acceptance
+    api=release_api if os.environ.get("GH_TOKEN") else github_json
     value=validate_manifest(json.loads(args.manifest.read_text(encoding='utf-8')))
     if args.expected_commit and value['commit']!=args.expected_commit:
         raise SystemExit('Downloaded artifact does not match its build job commit')
-    if github_json('/commits/main')['sha']!=value['commit'] or not acceptance(value['commit']):
+    if api('/commits/main')['sha']!=value['commit'] or not acceptance(value['commit'], api):
         raise SystemExit('Only exact accepted current main may become latest')
     package=value['package']
     if args.setup.name!=package['url'].rsplit('/',1)[-1]:
@@ -148,7 +151,7 @@ def main():
         verify_uploaded(tag,value,existing)
     # Recheck at the actual publication point; an older slow build must never
     # overwrite latest after main has moved.
-    if github_json('/commits/main')['sha']!=value['commit'] or not acceptance(value['commit']):
+    if api('/commits/main')['sha']!=value['commit'] or not acceptance(value['commit'], api):
         raise SystemExit('Main changed; draft retained and not published')
     if args.resume:ensure_forward_release(value)
     if not existing or existing.get('draft') is True:

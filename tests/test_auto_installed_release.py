@@ -229,15 +229,16 @@ def release_world(tmp_path,monkeypatch):
     setup=tmp_path/Path(value['package']['url']).name;setup.write_bytes(b'installer bytes')
     metadata=tmp_path/'latest.json';metadata.write_text(json.dumps(value))
     state=SimpleNamespace(release=None,files={},latest=None,calls=[],fail_upload=False)
+    monkeypatch.setenv('GH_TOKEN','test-release-token')
     def api(path):
+        if path=='/commits/main':return dict(sha=HEAD)
         if path=='/releases/latest':
             if state.latest is None:raise HTTPError('https://api.github.com',404,'Not Found',{},None)
             return {}
         raise AssertionError(path)
     monkeypatch.setattr(gate,'release_api',api)
     monkeypatch.setattr(update,'load_manifest',lambda **kwargs:copy.deepcopy(state.latest))
-    monkeypatch.setattr(version_update,'github_json',lambda path:dict(sha=HEAD))
-    monkeypatch.setattr(version_update,'acceptance',lambda sha:True)
+    monkeypatch.setattr(version_update,'acceptance',lambda sha, api:True)
     monkeypatch.setattr(publisher.time,'sleep',Mock())
     def assets():
         state.release['assets']=[dict(name=name,size=len(raw)) for name,raw in state.files.items()]
@@ -337,11 +338,13 @@ def test_newer_stable_cannot_be_replaced_even_by_same_main(release_world):
 def test_upload_cannot_be_promoted_after_main_or_latest_acceptance_changes(release_world,monkeypatch,failure):
     _,_,_,state,_=release_world
     checks=[]
+    original=gate.release_api
     def api(path):
+        if path!='/commits/main':return original(path)
         checks.append(path)
         return dict(sha='d'*40 if failure=='main_moved' and len(checks)>1 else HEAD)
-    monkeypatch.setattr(version_update,'github_json',api)
-    monkeypatch.setattr(version_update,'acceptance',lambda sha:failure!='ci_failed' or len(checks)==1)
+    monkeypatch.setattr(gate,'release_api',api)
+    monkeypatch.setattr(version_update,'acceptance',lambda sha, api:failure!='ci_failed' or len(checks)==1)
     with pytest.raises(SystemExit,match='Main changed'):publisher.main()
     assert state.release['draft'] is True and state.latest is None
     assert not any(call[:3]==['gh','release','edit'] for call in state.calls)
