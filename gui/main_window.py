@@ -1022,6 +1022,10 @@ class AplusMainWindow(ttk.Window):
         if getattr(self,'_initial_candidates',False):
             self._initial_candidates=False
             if self._startup_layout or self._chart_mode != 'candidates':return False
+        if self.chart.keeps_custom_panes:
+            # MatchList suppresses its synthetic first-row selection and marks
+            # this list for the next real click or Page command.
+            return False
         self._chart_mode = "candidates"
         self.toolbar.set_chart_source("匹配")
         self.chart.set_items(chart_items(rows, "candidate"))
@@ -1040,12 +1044,12 @@ class AplusMainWindow(ttk.Window):
                 )
                 self._chart_mode = "candidates"
                 self.toolbar.set_chart_source("策略")
-                self.chart.set_items(items, selected_index=index)
+                self.chart.set_items(items, selected_index=index, sidebar=True)
             else:
                 if not self.chart.focus_observation(observation_id):
                     rows = self.candidates.rows()
                     index = next((i for i,r in enumerate(rows) if r.get('observation_id')==observation_id),0)
-                    self.chart.set_items(chart_items(rows,'candidate'),selected_index=index)
+                    self.chart.set_items(chart_items(rows,'candidate'),selected_index=index,sidebar=True)
             self._status_text.set(f"已加载：{code}")
         elif code and self.store is not None:
             from .data import latest_observation
@@ -1069,7 +1073,7 @@ class AplusMainWindow(ttk.Window):
                 self._status_text.set(f"已加载：{code}")
             else:
                 self._status_text.set(f"无 {code} 的行情快照")
-        else:
+        elif self.store is None or not self.chart.keeps_custom_panes:
             self.chart.clear()
 
     def on_watch_selected(self, code, observation_id=None):
@@ -1083,7 +1087,7 @@ class AplusMainWindow(ttk.Window):
             index = next(i for i, item in enumerate(items) if item.code == code)
             self._chart_mode = 'watch'
             self.toolbar.set_chart_source('关注')
-            self.chart.set_items(items, selected_index=index)
+            self.chart.set_items(items, selected_index=index, sidebar=True)
             self._status_text.set(f'手动关注：{code} · K图按需加载，不运行策略扫描')
             return
         if not observation_id:
@@ -1116,7 +1120,7 @@ class AplusMainWindow(ttk.Window):
             )
             self._chart_mode = "watch"
             self.toolbar.set_chart_source("关注")
-            self.chart.set_items(items, selected_index=index)
+            self.chart.set_items(items, selected_index=index, sidebar=True)
             self._status_text.set(f"关注浏览：{code}（左右键切换关注列表）")
         else:
             self._status_text.set(f"无 {code} 的可用行情快照")
@@ -1126,7 +1130,11 @@ class AplusMainWindow(ttk.Window):
             current = self.chart.current_item()
             rows = self.candidates.rows()
             index = next((i for i,r in enumerate(rows) if current and r.get('observation_id')==current.observation_id),0)
-            self.chart.set_items(chart_items(rows,'candidate'),selected_index=index)
+            items = chart_items(rows, 'candidate')
+            if not items and not self.chart.keeps_custom_panes:
+                self.chart.clear()
+                return
+            self.chart.set_page_source(items, selected_index=index)
         self.chart.page(delta)
 
     def _on_chart_layout(self, count):

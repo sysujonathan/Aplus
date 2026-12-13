@@ -924,6 +924,7 @@ class WorkspaceControls:
         self.replay_all.set(layout.get('replayAll', False))
         self.grid.set_grid(layout['rows'],layout['columns'], render=False)
         panes = layout['panes']
+        self.grid._custom_panes = any(pane.get('item') or pane.get('pendingBinding') for pane in panes)
         self.grid._display_items = [ChartItem(**pane['item']) if pane.get('item') else None for pane in panes]
         self.grid._display_items += [None] * (self.grid._layout_count-len(panes))
         self.grid._active_slot = layout['active']
