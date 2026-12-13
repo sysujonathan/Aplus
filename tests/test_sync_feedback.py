@@ -148,6 +148,81 @@ def test_desktop_sync_reports_timeout_while_drive_io_is_blocked(monkeypatch, sam
     assert not store.rows("SELECT value FROM meta WHERE key='sync_asof'")
 
 
+
+@pytest.mark.parametrize('end', ['complete', 'stalled', 'hard-cap'])
+def test_active_desktop_sync_can_outlive_five_minutes(monkeypatch, sample, end):
+    import queue
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from gui import toolbar
+
+    _, store, source = sample
+    # A synthetic monotonic clock drives real toolbar/worker callbacks. Once
+    # unblocked, the regular sync implementation still owns commit/rollback.
+    moment = [0]
+    commands, acknowledged = queue.Queue(), queue.Queue()
+    callbacks = []
+    original = sync_client.apply_sync_source
+
+    def controlled_apply(*args, progress, cancelled):
+        acknowledged.put(True)
+        while (step := commands.get(timeout=5)) is not None:
+            progress(f'重建并校验 {step}/5276')
+            acknowledged.put(True)
+        return original(*args, progress=progress, cancelled=cancelled)
+
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _store: source)
+    monkeypatch.setattr(sync_client, 'apply_sync_source', controlled_apply)
+    monkeypatch.setattr(toolbar, 'time', SimpleNamespace(monotonic=lambda: moment[0]))
+    view = SimpleNamespace(
+        _job_id=None, _desktop_sync_running=False, _on_job_finished=None,
+        btn_desktop_sync=Mock(), _header_data_var=Mock(),
+        after=lambda _delay, callback: callbacks.append(callback),
+        store=store, service=SimpleNamespace(reserve_idle=Mock(), release_idle=Mock()),
+    )
+    before = state(store)
+    toolbar.ToolBar._on_desktop_sync(view)
+    assert acknowledged.get(timeout=3)
+
+    def beat(t):
+        moment[0] = t
+        commands.put(t)
+        assert acknowledged.get(timeout=3)
+        callbacks.pop(0)()
+
+    try:
+        beat(240)
+        beat(480)
+        assert not view._desktop_sync_cancelled.is_set()
+        if end == 'stalled':
+            moment[0] += 299
+            callbacks.pop(0)()
+            assert not view._desktop_sync_cancelled.is_set()
+            moment[0] += 1
+            callbacks.pop(0)()
+        elif end == 'hard-cap':
+            # A fresh heartbeat at the absolute deadline must not save the job.
+            for t in range(720, 3600, 240):
+                beat(t)
+                assert not view._desktop_sync_cancelled.is_set()
+            beat(3600)
+        assert view._desktop_sync_cancelled.is_set() is (end != 'complete')
+        view.service.release_idle.assert_not_called()
+    finally:
+        commands.put(None)
+        view._desktop_sync_worker.join(5)
+    assert not view._desktop_sync_worker.is_alive()
+    view.service.release_idle.assert_called_once_with()
+    callbacks.pop(0)()
+    if end == 'complete':
+        assert '已同步到' in view._header_data_var.set.call_args.args[0]
+        assert store.rows("SELECT value FROM meta WHERE key='sync_asof'")
+    else:
+        assert state(store) == before
+
+
 @pytest.mark.parametrize('failure', ['unsupported-volume', 'unimplemented'])
 def test_legacy_import_without_hardlinks(sample, monkeypatch, failure):
     import errno
