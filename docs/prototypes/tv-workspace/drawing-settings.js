@@ -11,7 +11,8 @@ window.AplusDrawingStyles = (() => {
     fibText fibTextHorizontal fibTextVertical fibFontSize
     fibTimeLabels fibTimeBase fibTimeFill`.trim().split(/\s+/);
   const levelFields = ['value', 'enabled', 'color', 'width', 'dash', 'alpha'];
-  const pending = new Map();
+  const levelKeys = ['fibLevels', 'channelLevels'];
+  const pending = new Set();
   let readSequence = 0;
 
   function pick(object) {
@@ -27,7 +28,7 @@ window.AplusDrawingStyles = (() => {
       return [[key, value]];
     }));
     const style = select(object, fields);
-    for (const key of ['fibLevels', 'channelLevels']) {
+    for (const key of levelKeys) {
       if (Array.isArray(object[key])) style[key] = object[key].map(level => select(level, levelFields));
     }
     return style;
@@ -42,45 +43,65 @@ window.AplusDrawingStyles = (() => {
     return structuredClone(chartBoot.drawingStyles?.[tool] || {});
   }
 
+  function levelPatch(key, previous, seed, levels) {
+    if (!seed) {
+      const legacy = structuredClone(previous);
+      if (key === 'fibLevels') ensureFibSettings(legacy);
+      else ensureChannelLevels(legacy);
+      seed = pick(legacy)[key];
+    }
+    // Both editors have fixed rows. The displayed ratio is editable and may repeat.
+    if (!seed || seed.length !== levels.length) return;
+    const rows = Object.fromEntries(levels.flatMap((level, index) => {
+      const fields = Object.fromEntries(Object.entries(level).filter(([key, value]) => seed[index][key] !== value));
+      return Object.keys(fields).length ? [[index, fields]] : [];
+    }));
+    if (Object.keys(rows).length) return {seed, rows};
+  }
+
   function remember(object, previous) {
     const tool = toolOf(object);
-    if (!Object.hasOwn(toolNames, tool) || tool === 'ruler') return;
+    if (!previous || !Object.hasOwn(toolNames, tool) || tool === 'ruler') return;
     const before = pick(previous);
-    const changed = Object.entries(pick(object)).filter(([key, value]) => JSON.stringify(before[key]) !== JSON.stringify(value));
-    if (!changed.length) return;
+    const fields = {};
+    const patches = {};
+    for (const [key, value] of Object.entries(pick(object))) {
+      if (levelKeys.includes(key)) {
+        const patch = levelPatch(key, previous, before[key], value);
+        if (patch) patches[key] = patch;
+      } else if (before[key] !== value) fields[key] = value;
+    }
+    if (!Object.keys(fields).length && !Object.keys(patches).length) return;
     readSequence += 1;
     chartBoot.drawingStyles ||= {};
     const current = chartBoot.drawingStyles[tool] ||= {};
-    if (!pending.has(tool)) pending.set(tool, new Map());
-    for (const [key, value] of changed) {
-      current[key] = structuredClone(value);
-      pending.get(tool).set(key, {value: current[key], saved: false});
+    Object.assign(current, fields);
+    for (const [key, {seed, rows}] of Object.entries(patches)) {
+      const levels = current[key] ?? seed;
+      if (levels.length === seed.length) current[key] = levels.map((level, index) => ({...level, ...rows[index]}));
     }
+    pending.add({tool, fields, patches});
   }
 
   function snapshot() {
-    return Array.from(pending, ([tool, fields]) => [tool, Array.from(fields)]);
+    return [...pending];
   }
 
   function changes(snapshot) {
     const styles = {};
-    for (const [tool, fields] of snapshot) {
-      for (const [key, entry] of fields) {
-        if (!entry.saved) (styles[tool] ||= {})[key] = entry.value;
-      }
+    for (const edit of snapshot) {
+      if (!pending.has(edit)) continue;
+      const current = styles[edit.tool] ||= {};
+      Object.assign(current, edit.fields);
+      for (const [key, patch] of Object.entries(edit.patches)) (current[key] ||= []).push(patch);
     }
     return styles;
   }
 
   function acknowledge(snapshot) {
-    for (const [tool, fields] of snapshot) {
-      const current = pending.get(tool);
-      for (const [key, entry] of fields) {
-        entry.saved = true;
-        if (current?.get(key) === entry) current.delete(key);
-      }
-      if (current && !current.size) pending.delete(tool);
-    }
+    let saved = false;
+    for (const edit of snapshot) if (pending.delete(edit)) saved = true;
+    if (saved) refresh();
   }
 
   function refresh() {

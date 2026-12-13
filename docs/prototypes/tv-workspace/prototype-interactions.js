@@ -4274,7 +4274,6 @@ document.querySelectorAll('[data-template-action]').forEach(button => button.add
   if (button.dataset.templateAction === 'save') {
     const template = Object.fromEntries(Object.entries(object).filter(([key])=>!excluded.has(key)));
     drawingTemplates[templateKey] = structuredClone(template);
-    window.AplusDrawingStyles.remember(object);
     savePrototypeState();showToast('绘图模板已保存到本机');
   } else if(drawingTemplates[templateKey]) {
     rememberObjects();

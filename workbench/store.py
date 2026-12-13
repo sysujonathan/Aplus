@@ -441,7 +441,19 @@ class Store:
                 row = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
                 preferences = json.loads(row['value']) if row else {'revision': 0, 'data': {}}
                 for tool, fields in drawing_styles.items():
-                    preferences['data'].setdefault(tool, {}).update(fields)
+                    current = preferences['data'].setdefault(tool, {})
+                    for field, updates in fields.items():
+                        if field not in ('fibLevels', 'channelLevels'):
+                            current[field] = updates
+                            continue
+                        for patch in updates:
+                            seed = patch['seed']
+                            levels = current.get(field, seed)
+                            # An old chart with a different row count must not
+                            # replace or edit the remembered layout by position.
+                            if len(levels) == len(seed):
+                                current[field] = [{**level, **patch['rows'].get(str(index), {})}
+                                                  for index, level in enumerate(levels)]
                 preferences['revision'] += 1
                 db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                            (key, dumps(preferences)))

@@ -42,6 +42,22 @@ _STYLE_CHOICES = dict(dash=('solid', 'dashed', 'dotted'), horizontal=('left', 'c
                       vertical=('top', 'middle', 'bottom'), tip=('none', 'arrow'), format=('value', 'percent'))
 
 
+def _valid_level_fields(fields):
+    return isinstance(fields, dict) and bool(fields) and all(
+        _valid_style_value(_LEVEL_KINDS.get(field), item) for field, item in fields.items())
+
+
+def _valid_level_patch(patch):
+    if not isinstance(patch, dict) or set(patch) != {'seed', 'rows'}:
+        return False
+    seed, rows = patch['seed'], patch['rows']
+    return (isinstance(seed, list) and 1 <= len(seed) <= 24
+            and all(_valid_level_fields(level) and 'value' in level for level in seed)
+            and isinstance(rows, dict) and bool(rows)
+            and rows.keys() <= {str(index) for index in range(len(seed))}
+            and all(_valid_level_fields(fields) for fields in rows.values()))
+
+
 def _valid_style_value(kind, value):
     if kind == 'color':
         return isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', value) is not None
@@ -50,10 +66,7 @@ def _valid_style_value(kind, value):
     if kind in _STYLE_CHOICES:
         return isinstance(value, str) and value in _STYLE_CHOICES[kind]
     if kind == 'levels':
-        return isinstance(value, list) and 1 <= len(value) <= 24 and all(
-            isinstance(level, dict) and 'value' in level and all(
-                _valid_style_value(_LEVEL_KINDS.get(field), item) for field, item in level.items())
-            for level in value)
+        return isinstance(value, list) and bool(value) and all(_valid_level_patch(patch) for patch in value)
     if kind == 'width':
         return type(value) is int and 1 <= value <= 8
     if kind == 'font':
