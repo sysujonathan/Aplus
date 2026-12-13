@@ -245,7 +245,7 @@ def test_watch_selection_switches_chart_paging_to_watchlist():
     window._chart_mode = "candidates"
     AplusMainWindow.on_watch_selected(window, "sz.003006", "legacy-observation")
     window.chart.set_items.assert_called_once_with(
-        chart_items(window.watch.rows.return_value, "watch"), selected_index=0
+        chart_items(window.watch.rows.return_value, "watch"), selected_index=0, sidebar=True
     )
     assert window._chart_mode == "watch"
     window.toolbar.set_chart_source.assert_called_once_with("关注")
@@ -264,10 +264,131 @@ def test_candidate_selection_exits_watch_paging():
     window.candidates.rows.return_value = rows
     AplusMainWindow.on_stock_selected(window, "sh.600026", "selected")
     window.chart.set_items.assert_called_once_with(
-        chart_items(rows, "candidate"), selected_index=1
+        chart_items(rows, "candidate"), selected_index=1, sidebar=True
     )
     assert window._chart_mode == "candidates"
     window.toolbar.set_chart_source.assert_called_once_with("策略")
+
+
+def _routing_grid(count):
+    # Keep production callbacks, page state and async guards; only the heavy
+    # per-tile views (including their pending drawing/range state) are doubles.
+    from gui.chart_panel import ChartGrid
+
+    grid = ChartGrid.__new__(ChartGrid)
+    grid.store = object()
+    grid._layout_count, grid._active_slot, grid._page_start = count, 0, 0
+    grid._custom_panes, grid._render_token = False, 0
+    grid.controls = grid._comparison_live = grid._on_active_item = None
+    grid._on_page_state = Mock()
+    grid._slots = [Mock() for _ in range(count)]
+    grid.winfo_exists = lambda: True
+    queued = []
+    grid.after = lambda delay, callback: queued.append(callback)
+    def paint():
+        while queued:
+            queued.pop(0)()
+    return grid, paint
+
+
+@pytest.mark.parametrize('count', [4, 9])
+def test_manual_workspace_survives_sidebar_switches_refresh_and_late_page_paints(count):
+    grid, paint = _routing_grid(count)
+    window = Mock(store=grid.store, chart=grid)
+    window._initial_candidates = False
+    window._chart_mode = 'candidates'
+    window._tf_var.get.return_value = 'daily'
+    window.candidates.consume_refresh.return_value = False
+    rows = [dict(code=f'sz.{2000+i:06d}', observation_id=f'c{i}',
+                 source='test', timeframe='daily') for i in range(3*count+1)]
+    chosen = [dict(code=f'sh.{600290+i:06d}', manual=True, source='test') for i in range(count)]
+    window.candidates.rows.return_value = rows
+    window.watch.rows.return_value = chosen
+    grid.set_items(chart_items(rows, 'candidate'))
+    for i, (slot, row) in enumerate(zip(grid._slots, chosen)):
+        slot.winfo_rootx.return_value = 100*i
+        slot.winfo_rooty.return_value = 0
+        slot.winfo_width.return_value = slot.winfo_height.return_value = 95
+        AplusMainWindow._on_watch_drop(window, row['code'], None, 100*i+10, 10)
+    grid._activate_slot(0)
+    untouched = grid._display_items[1:]
+    dirty = [object() for _ in untouched]
+    for slot, sentinel in zip(grid._slots[1:], dirty):
+        slot._workspace_restore = sentinel
+        slot.reset_mock()
+
+    # Neither a late first-page callback nor a background candidate list reload
+    # (including the empty-list case) may repopulate the hand-built workspace.
+    paint()
+    for reload_rows in (rows, []):
+        assert AplusMainWindow._on_candidate_rows(window, reload_rows) is False
+    AplusMainWindow.on_stock_selected(window, None, None)
+    window.candidates.consume_refresh.return_value = True
+    AplusMainWindow._on_chart_page(window, -1)  # refreshed source, already on first page
+    window.candidates.consume_refresh.return_value = False
+    assert grid.keeps_custom_panes and grid.current_item().code == chosen[0]['code']
+
+    # Ordinary watch/candidate clicks update the page source, not the identity
+    # or position of the active slot. The selected row is on another list page.
+    AplusMainWindow.on_watch_selected(window, chosen[1]['code'])
+    assert grid.current_item().code == chosen[1]['code'] and window._chart_mode == 'watch'
+    for i in (count+1, count+2):
+        AplusMainWindow.on_stock_selected(window, rows[i]['code'], rows[i]['observation_id'])
+        assert grid.current_item().observation_id == rows[i]['observation_id']
+        assert grid._active_slot == 0 and grid._page_start == count
+    grid._slots[0].reset_mock()
+    AplusMainWindow.on_stock_selected(window, rows[i]['code'], rows[i]['observation_id'])
+    grid._slots[0].show_observation.assert_not_called()
+    for j, slot in enumerate(grid._slots[1:]):
+        assert grid._display_items[j+1] is untouched[j] and slot._workspace_restore is dirty[j]
+        slot.show_observation.assert_not_called()
+        slot.show_manual.assert_not_called()
+        slot.show_placeholder.assert_not_called()
+
+    # Paging is an explicit request to replace the page and resumes automatic
+    # browsing. The active slot remains aligned to the first symbol of the new page.
+    AplusMainWindow._on_chart_page(window, 1)
+    paint()
+    assert not grid.keeps_custom_panes and grid._active_slot == 0
+    assert grid._display_items == chart_items(rows[2*count:3*count], 'candidate')
+    assert grid.focus_observation(rows[1]['observation_id']) and grid._active_slot == 1
+
+
+def test_restored_panes_keep_the_active_index_and_explicit_symbol_link_opt_in():
+    from dataclasses import asdict
+    from gui.workspace_controls import WorkspaceControls
+
+    grid, paint = _routing_grid(4)
+    old = [ChartItem('sh.600100', 'A', 'a', 'test', 'candidate'),
+           ChartItem('sh.600101', 'B', 'b', 'test', 'candidate')]
+    panes = [{'item': asdict(it)} for it in old] + [
+        {'item': None}, {'item': None, 'pendingBinding': {'code': 'external'}}]
+    layout = dict(id='saved', rows=2, columns=2, active=1, sync={'symbol': True}, panes=panes)
+    controls = Mock(grid=grid, current=layout, layouts=[layout])
+    controls._saving_layout.return_value = False
+    controls.sync = {'symbol': Mock()}
+    controls.sync['symbol'].get.return_value = True
+    controls.panes_linked.side_effect = lambda active, other: active == 1 and other == 2
+    grid.controls = controls
+    grid.set_grid = Mock()  # Already four physical tiles.
+    WorkspaceControls.open_layout(controls, 'saved', save_previous=False)
+    paint()
+    assert grid.keeps_custom_panes and grid._active_slot == 1
+    target = ChartItem('sh.600123', 'C', 'c', 'test', 'candidate')
+    for slot in grid._slots:
+        slot.reset_mock()
+    grid.set_items([target], sidebar=True)
+    assert grid._display_items == [old[0], target, target, None]
+    assert grid._slots[3]._workspace_restore is panes[3]
+    for i in (0, 3):
+        grid._slots[i].show_observation.assert_not_called()
+        grid._slots[i].show_placeholder.assert_not_called()
+    for i in (1, 2):
+        grid._slots[i].show_observation.assert_called_once()
+    grid.page(1)  # already on the last page; deliberately chosen tiles stay intact
+    assert grid._display_items == [old[0], target, target, None]
+    grid.set_items([], sidebar=True)
+    assert grid.current_item() is target and grid._active_slot == 1
 
 
 def test_toolbar_starts_from_latest_local_signal_date():

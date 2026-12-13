@@ -797,6 +797,7 @@ class ChartGrid(ttk.Frame):
         self.on_trade = on_trade
         self._items = []
         self._display_items = []
+        self._custom_panes = False
         self._page_start = 0
         self._active_slot = 0
         self._render_token = 0
@@ -890,18 +891,38 @@ class ChartGrid(ttk.Frame):
     def layout_count(self):
         return self._layout_count
 
-    def set_items(self, rows, selected_index=0):
+    @property
+    def keeps_custom_panes(self):
+        return self._layout_count > 1 and self._custom_panes
+
+    def _select_custom_item(self, index):
+        # The sidebar's page cursor follows the selected row independently of
+        # its physical tile. An explicit Page command still browses whole pages.
+        self._page_start = page_start_for(index, self._layout_count)
+        item = self._items[index]
+        if self.current_item() != item:
+            self.replace_active(item)
+        self._notify_page_state()
+
+    def set_page_source(self, rows, selected_index=0):
+        """Update the list cursor without repainting or moving the active tile."""
         values = list(rows or [])
         if any(not isinstance(item, ChartItem) for item in values):
             raise TypeError("ChartGrid 只接受 ChartItem，调用方必须明确数据来源和模式")
         self._items = values
-        if self._items:
-            selected_index = max(0, min(int(selected_index), len(self._items) - 1))
-            self._page_start = page_start_for(selected_index, self._layout_count)
-            self._active_slot = selected_index - self._page_start
-        else:
-            self._page_start = 0
-            self._active_slot = 0
+        selected_index = max(0, min(int(selected_index), len(values) - 1)) if values else 0
+        self._page_start = page_start_for(selected_index, self._layout_count)
+        return selected_index
+
+    def set_items(self, rows, selected_index=0, *, sidebar=False):
+        index = self.set_page_source(rows, selected_index)
+        if sidebar and self.keeps_custom_panes:
+            if self._items:
+                self._select_custom_item(index)
+            else:
+                self._notify_page_state()
+            return
+        self._active_slot = index - self._page_start
         self._render_page()
 
     def set_layout(self, count):
@@ -931,8 +952,11 @@ class ChartGrid(ttk.Frame):
         if not self._items:
             return
         last_start = page_start_for(len(self._items) - 1, self._layout_count)
-        new_start = self._page_start + int(delta) * self._layout_count
-        self._page_start = max(0, min(new_start, last_start))
+        new_start = max(0, min(self._page_start + int(delta) * self._layout_count, last_start))
+        if self.keeps_custom_panes and new_start == self._page_start:
+            self._notify_page_state()
+            return
+        self._page_start = new_start
         self._active_slot = 0
         self._render_page()
         item = self.current_item()
@@ -944,6 +968,9 @@ class ChartGrid(ttk.Frame):
             return False
         for index, item in enumerate(self._items):
             if item.observation_id == observation_id:
+                if self.keeps_custom_panes:
+                    self._select_custom_item(index)
+                    return True
                 start = page_start_for(index, self._layout_count)
                 if start != self._page_start:
                     self._page_start = start
@@ -967,8 +994,9 @@ class ChartGrid(ttk.Frame):
     def replace_slot(self, slot_index, item, *, notify_active=False):
         if not isinstance(item, ChartItem):
             raise TypeError("替换图格需要 ChartItem")
-        if not (item.observation_id or item.manual) or not 0 <= int(slot_index) < len(self._slots):
+        if not (item.observation_id or item.manual or item.shape) or not 0 <= int(slot_index) < len(self._slots):
             return False
+        self._custom_panes = True
         slot_index = int(slot_index)
         if self.controls:
             self.controls.stop_linked_replay()
@@ -1088,6 +1116,7 @@ class ChartGrid(ttk.Frame):
         return [slot._embedded for slot in self._slot_pool if slot._embedded is not None]
 
     def _render_page(self):
+        self._custom_panes = False
         if self.controls:
             self.controls.stop_linked_replay()
         self._render_token += 1
