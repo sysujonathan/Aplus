@@ -35,16 +35,36 @@ def unchanged_repairs(store, source, asof, records):
     # when its snapshot equals the latest earlier receipt for that stock.
     # Read-only, bounded to recent jobs; absence of proof leaves it retryable.
     registered={row['key'].split(':',2)[2] for row in rows}
-    jobs=store.rows("SELECT created,spec,result FROM jobs WHERE kind='sync' AND status IN ('completed','partial') "
-                   "AND json_extract(spec,'$.source')=? ORDER BY created DESC LIMIT 12",(source,))
+    # Keep ordinary syncs in the window as possible earlier snapshots. Only
+    # consult results if the window contains a legacy repair request.
+    jobs=store.rows("""
+        WITH recent AS (
+            SELECT id, created, json_extract(spec, '$.repair_codes') AS repair_codes
+            FROM jobs
+            WHERE kind='sync' AND status IN ('completed','partial')
+                AND json_extract(spec,'$.source')=?
+            ORDER BY created DESC LIMIT 12
+        )
+        SELECT repair_codes,
+            CASE WHEN EXISTS (
+                SELECT 1 FROM recent WHERE repair_codes IS NOT NULL AND repair_codes<>'[]'
+            ) THEN (
+                SELECT json_extract(NULLIF(result, ''), '$.end_requested', '$.datasets')
+                FROM jobs WHERE id=recent.id
+            ) END AS evidence
+        FROM recent ORDER BY created DESC
+        """,(source,))
+    evidence=[json.loads(job['evidence']) if job['evidence'] else (None,None) for job in jobs]
     for index,job in enumerate(jobs):
-        spec=json.loads(job['spec']); report=json.loads(job['result'] or '{}')
-        wanted=set(spec.get('repair_codes') or [])-registered
-        if not wanted or report.get('end_requested')!=asof:
+        if not job['repair_codes'] or job['repair_codes']=='[]':
+            continue
+        wanted=set(json.loads(job['repair_codes']))-registered
+        end_requested,datasets=evidence[index]
+        if not wanted or end_requested!=asof:
             continue
         earlier={}
-        for previous in jobs[index+1:]:
-            ids=list(dict.fromkeys(json.loads(previous['result'] or '{}').get('datasets',[])))
+        for _,previous_datasets in evidence[index+1:]:
+            ids=list(dict.fromkeys(previous_datasets or []))
             for offset in range(0,len(ids),500):
                 chunk=ids[offset:offset+500]
                 snapshots=store.rows("SELECT id,code FROM datasets WHERE source=? AND timeframe='daily' AND id IN ("+
@@ -53,7 +73,7 @@ def unchanged_repairs(store, source, asof, records):
                     if snapshot['code'] in wanted:
                         earlier.setdefault(snapshot['code'],snapshot['id'])
             if wanted.issubset(earlier):break
-        received=set(report.get('datasets',[]))
+        received=set(datasets or [])
         for code in wanted:
             if code in records and records[code]['id'] in received and earlier.get(code)==records[code]['id']:
                 result.append(code)
