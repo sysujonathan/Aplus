@@ -108,21 +108,19 @@ class MatchList(CandidateTabs):
             if self._list_poll is None:self._list_poll=self.after(30,self._poll_list)
             return
         from .data import load_candidates, code_names, data_inputs, snapshot_inputs
+        from .startup_reads import scan_receipt_token
         from workbench.scan_cache import engine_inputs, file_state
         from workbench.sources import market_source
         self._timeframe, self._source = timeframe,source
-        # Store publication includes selected quant/shape receipts, no-signal
-        # checkpoints, template edits and name updates. This conservative token
-        # also handles old imports without receipts and repaired/deleted evidence.
-        receipts = store.rows("SELECT id,status,result FROM jobs WHERE kind='scan' "
-                              "ORDER BY created DESC,rowid DESC LIMIT 32")
+        with store.connect() as db:
+            receipts = scan_receipt_token(db)
         shape_receipts = [r for r in store.shape_runs(market_source(store))
                           if r['status'] in ('completed', 'partial') and
                           (not asof_filter or all(not part or str(part) == r['asof'].split('-')[i]
                                                 for i, part in enumerate(asof_filter)))] if timeframe == 'daily' else []
         artifacts = file_state(store.root / r['path'] for r in shape_receipts)
         key = (str(store.root), tuple(asof_filter or ()), source, timeframe,
-               repr(receipts), repr(shape_receipts), artifacts, data_inputs(store), engine_inputs(), tuple(self._labels.items()),
+               receipts, repr(shape_receipts), artifacts, data_inputs(store), engine_inputs(), tuple(self._labels.items()),
                snapshot_inputs())
         cached = getattr(self, '_pipeline_cache', None)
         if cached is not None and cached[0] == key:

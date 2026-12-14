@@ -1,5 +1,6 @@
 """Worker-only list preparation, reusing the admitted candidate/cache pipeline."""
 from copy import deepcopy
+from hashlib import sha256
 import sqlite3
 
 from .background_status import ReadView
@@ -95,6 +96,23 @@ def watch_rows(root, check=lambda: None):
         return result
 
 
+def scan_receipt_token(db):
+    """Fingerprint the existing scan window without returning receipt bodies."""
+    def receipt_digest(body):
+        return None if body is None else sha256(body).digest()
+
+    # Only the selected rows reach the digest callback. Sort the window by metadata.
+    db.create_function('candidate_receipt_digest', 1, receipt_digest)
+    return tuple(tuple(row) for row in db.execute(
+        "SELECT jobs.id,jobs.status,typeof(jobs.result),"
+        "candidate_receipt_digest(CAST(jobs.result AS BLOB)) "
+        "FROM (SELECT rowid,created FROM jobs WHERE kind='scan' "
+        "ORDER BY created DESC,rowid DESC LIMIT 32) AS recent "
+        "JOIN jobs ON jobs.rowid=recent.rowid "
+        "ORDER BY recent.created DESC,recent.rowid DESC"
+    ))
+
+
 def match_rows(root, context, check=lambda: None):
     from .data import (load_candidates,code_names,data_inputs,snapshot_inputs,candidate_source_for_date)
     from workbench.scan_cache import engine_inputs,file_state
@@ -104,12 +122,12 @@ def match_rows(root, context, check=lambda: None):
         if not source:
             source = (market_source(view) if not asof or not any(asof)
                       else candidate_source_for_date(view,timeframe,asof))
-        receipts = view.rows("SELECT id,status,result FROM jobs WHERE kind='scan' "
-                             "ORDER BY created DESC,rowid DESC LIMIT 32")
+        check()
+        receipts = scan_receipt_token(view.db)
         shape_receipts = [r for r in view.shape_runs(market_source(view))
             if r['status'] in ('completed','partial') and (not asof or all(
                 not part or str(part)==r['asof'].split('-')[i] for i,part in enumerate(asof)))] if timeframe=='daily' else []
-        key = (str(view.root),tuple(asof or ()),source,timeframe,repr(receipts),repr(shape_receipts),
+        key = (str(view.root),tuple(asof or ()),source,timeframe,receipts,repr(shape_receipts),
             file_state(view.root/r['path'] for r in shape_receipts),data_inputs(view),engine_inputs(),
             tuple(labels),snapshot_inputs())
         if cached is not None and cached[0] == key:
