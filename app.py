@@ -48,7 +48,8 @@ div.stButton>button[kind="primary"] {background:#176b64;border-color:#176b64}
 
 STATUS = {'completed':'已完成','partial':'部分完成','failed':'失败','cancelled':'已停止',
           'interrupted':'上次中断','running':'运行中','queued':'排队中'}
-KIND = {'sync':'行情同步','scan':'策略匹配','backtest':'回测研究','validate':'策略验证','universe':'股票名单'}
+KIND = {'sync':'行情同步','scan':'策略匹配','backtest':'回测研究','validate':'策略验证','universe':'股票名单',
+        'premarket':'盘前任务','verify_status':'核验交易状态'}
 TF = {'daily':'日线','weekly':'周线','monthly':'月线'}
 SOURCE = {**{key: '真实行情 · ' + label for key, label in SOURCES.items()},
           'csv':'自行导入 · CSV','demo':'演示行情 · 非真实市场'}
@@ -390,14 +391,16 @@ def operations_page():
     st.title('运行与文件')
     st.write('知道系统做了什么，也知道它没有完成什么。这里记录工具自身的操作，不监控其他程序。')
     current_job()
-    jobs = store.rows('SELECT * FROM jobs ORDER BY created DESC,rowid DESC LIMIT 300')
+    jobs = store.rows('SELECT id,kind,status,created,finished,message FROM jobs '
+                      'ORDER BY created DESC,rowid DESC LIMIT 300')
     if jobs:
         st.dataframe(pd.DataFrame(jobs)[['id','kind','status','created','finished','message']],hide_index=True,width='stretch')
         byid = {j['id']:j for j in jobs}
         jid = st.selectbox('查看完整回执',list(byid))
         j = byid[jid]
-        st.json({'任务':KIND[j['kind']],'状态':STATUS[j['status']],'请求':json.loads(j['spec']),
-                 '结果':json.loads(j['result']),'说明':j['message']})
+        receipt = store.rows('SELECT spec,result FROM jobs WHERE id=?', (jid,))[0]
+        st.json({'任务':KIND[j['kind']],'状态':STATUS[j['status']],'请求':json.loads(receipt['spec']),
+                 '结果':json.loads(receipt['result']),'说明':j['message']})
         events = store.rows('SELECT time,action,path,detail FROM events WHERE job_id=? ORDER BY seq',(jid,))
         st.dataframe(events,hide_index=True,width='stretch')
         st.download_button('导出操作记录',pd.DataFrame(events).to_csv(index=False).encode('utf-8-sig'),jid+'-operations.csv')
