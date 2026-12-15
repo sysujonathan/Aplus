@@ -310,7 +310,8 @@ def test_repeat_old_local_pointer_does_not_claim_latest(delivery, monkeypatch):
         assert result['status'] == status
         assert '已是最新' not in result['message']
         assert f'本地同步源停在 {ASOF}' in result['message']
-        assert 'Drive' in result['message'] and '更新桌面程序' in result['message']
+        assert 'Drive' in result['message'] and '再点「同步」' in result['message']
+        assert '更新桌面程序' not in result['message']
 
 
 @pytest.mark.parametrize('identity', ['scan_engine_version', 'frozen_sha256'])

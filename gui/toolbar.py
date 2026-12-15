@@ -555,6 +555,11 @@ class ToolBar(ttk.Frame):
         for label, value, tip in zip((self.status_label, self.timing_label),
                                      (self._header_data_var, self._timing_var), self._status_tips):
             raw = value.get()
+            if label is self.status_label and '\n' in raw:
+                # Keep the Drive action and coverage visible even in a narrow panel.
+                label.configure(text=raw, wraplength=max(1, budget - 8))
+                tip.text = raw
+                continue
             text = raw.replace('\n', ' · ')
             measure = lambda s: int(self.tk.call('font', 'measure', label.cget('font'), '-displayof', self._w, s))
             # Share the available right-hand space; keep the source and final
@@ -963,11 +968,13 @@ class ToolBar(ttk.Frame):
         current_source = self._display_source()
         notice = getattr(self, '_desktop_sync_notice', None)
         if not getattr(self, '_desktop_sync_running', False):
-            if (not sync_coverage and notice and current_source == 'tickflow'
+            header = SOURCES[current_source]+' · '+format_header_data_status(market, signal, boards, audit, sync_coverage)
+            if (notice and current_source == 'tickflow'
                     and self._tf_var.get() == 'daily' and market == notice[0] == self._integrity_asof()):
-                header = notice[1]
-            else:
-                header = SOURCES[current_source]+' · '+format_header_data_status(market, signal, boards, audit, sync_coverage)
+                if not sync_coverage:
+                    header = notice[1]
+                elif notice[2]:
+                    header = notice[2] + '\n' + header
             self._header_data_var.set(header)
         return text
 
@@ -1251,7 +1258,7 @@ class ToolBar(ttk.Frame):
             from .data import invalidate
             self._desktop_sync_running = False
             if result.get('version') and result.get('asof'):
-                self._desktop_sync_notice = (result['asof'], result['message'])
+                self._desktop_sync_notice = (result['asof'], result['message'], result.get('lag_notice'))
             self.btn_desktop_sync.state(['!disabled'])
             if timed_out and result['status'] in ('missing', 'rejected'):
                 self._header_data_var.set('同步失败，已保留原有数据。请稍后重试。')

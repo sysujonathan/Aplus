@@ -221,12 +221,18 @@ def _validate_manifest_compatibility(manifest):
         raise ValueError('unsupported source/timeframe')
 
 
-def _sync_message(asof, applied):
+def _source_lagging(asof):
     # Yesterday's close is normal before today's publication.
-    if sync_age_days(asof) >= 2:
+    return sync_age_days(asof) >= 2
+
+
+def _sync_message(asof, applied, *, lagging=None):
+    if lagging is None:
+        lagging = _source_lagging(asof)
+    if lagging:
         prefix = '已同步，' if applied else ''
         return (f'{prefix}本地同步源停在 {asof}，Drive 可能还没下载完。'
-                '请等下载完成再点「同步」，仍未更新请更新桌面程序')
+                '请等下载完成再点「同步」')
     return f'已同步到 {asof} 数据' if applied else f'已是最新（{asof}）'
 
 
@@ -453,7 +459,9 @@ def apply_sync_source(store, source_dir, *, progress=None, cancelled=None):
                 or directory_file(store, 'tickflow') != directory
                 or effective_last_day != asof or not directory.is_file()):
             raise ValueError('同步源激活后目录或交易日历与已应用版本不一致')
-        message = _sync_message(asof, inventory is not None)
+        lagging = _source_lagging(asof)
+        message = _sync_message(asof, inventory is not None, lagging=lagging)
+        lag_notice = message if lagging else None
         coverage = manifest['coverage']
         if manifest.get('complete') is not True:
             reasons = coverage.get('error_categories') or {}
@@ -466,7 +474,7 @@ def apply_sync_source(store, source_dir, *, progress=None, cancelled=None):
                 message += f'（{detail}）'
         message += f' · {time.monotonic() - started:.1f} 秒'
         return dict(status='applied' if inventory is not None else 'up-to-date', message=message, asof=asof,
-                    version=version, datasets_added=counts[0], observations_added=counts[1], observations_removed=removed)
+                    version=version, lag_notice=lag_notice, datasets_added=counts[0], observations_added=counts[1], observations_removed=removed)
     except FileNotFoundError as exc:
         logger.warning('Versioned synchronization package unavailable: %s', exc)
         return dict(status='rejected', message=rejection_message(
