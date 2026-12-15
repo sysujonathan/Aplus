@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 import sys
@@ -554,6 +555,11 @@ class ToolBar(ttk.Frame):
         for label, value, tip in zip((self.status_label, self.timing_label),
                                      (self._header_data_var, self._timing_var), self._status_tips):
             raw = value.get()
+            if label is self.status_label and '\n' in raw:
+                # Keep the Drive action and coverage visible even in a narrow panel.
+                label.configure(text=raw, wraplength=max(1, budget - 8))
+                tip.text = raw
+                continue
             text = raw.replace('\n', ' · ')
             measure = lambda s: int(self.tk.call('font', 'measure', label.cget('font'), '-displayof', self._w, s))
             # Share the available right-hand space; keep the source and final
@@ -962,11 +968,13 @@ class ToolBar(ttk.Frame):
         current_source = self._display_source()
         notice = getattr(self, '_desktop_sync_notice', None)
         if not getattr(self, '_desktop_sync_running', False):
-            if (not sync_coverage and notice and current_source == 'tickflow'
+            header = SOURCES[current_source]+' · '+format_header_data_status(market, signal, boards, audit, sync_coverage)
+            if (notice and current_source == 'tickflow'
                     and self._tf_var.get() == 'daily' and market == notice[0] == self._integrity_asof()):
-                header = notice[1]
-            else:
-                header = SOURCES[current_source]+' · '+format_header_data_status(market, signal, boards, audit, sync_coverage)
+                if not sync_coverage:
+                    header = notice[1]
+                elif notice[2]:
+                    header = notice[2] + '\n' + header
             self._header_data_var.set(header)
         return text
 
@@ -1232,7 +1240,9 @@ class ToolBar(ttk.Frame):
         self._desktop_sync_running = True
         self._desktop_sync_notice = None
         self.btn_desktop_sync.state(['disabled'])
-        self._header_data_var.set('正在同步行情和匹配结果…')
+        stage = '查找同步源'
+        displayed = (stage, 0)
+        self._header_data_var.set(f'{stage} · 0 秒')
         started = time.monotonic()
         last_progress = started
         activity_lock = threading.Lock()
@@ -1248,7 +1258,7 @@ class ToolBar(ttk.Frame):
             from .data import invalidate
             self._desktop_sync_running = False
             if result.get('version') and result.get('asof'):
-                self._desktop_sync_notice = (result['asof'], result['message'])
+                self._desktop_sync_notice = (result['asof'], result['message'], result.get('lag_notice'))
             self.btn_desktop_sync.state(['!disabled'])
             if timed_out and result['status'] in ('missing', 'rejected'):
                 self._header_data_var.set('同步失败，已保留原有数据。请稍后重试。')
@@ -1318,7 +1328,7 @@ class ToolBar(ttk.Frame):
                         self._on_desktop_sync(selected_folder=folder)
 
         def poll():
-            nonlocal timed_out
+            nonlocal timed_out, displayed
             try:
                 result = replies.get_nowait()
                 finished(result)
@@ -1329,6 +1339,7 @@ class ToolBar(ttk.Frame):
                     with activity_lock:
                         now = time.monotonic()
                         elapsed, idle = now - started, now - last_progress
+                        current = (stage, int(elapsed))
                         timed_out = (idle >= _DESKTOP_SYNC_IDLE_SECONDS or
                                      elapsed >= _DESKTOP_SYNC_MAX_SECONDS)
                         if timed_out:
@@ -1338,12 +1349,16 @@ class ToolBar(ttk.Frame):
                         reason = '总时限' if elapsed >= _DESKTOP_SYNC_MAX_SECONDS else '无进展'
                         log.warning('%s %s；总计 %.1f 秒，距最近进展 %.1f 秒', message, reason, elapsed, idle)
                         self._header_data_var.set(message)
+                    elif current != displayed:
+                        displayed = current
+                        self._header_data_var.set(f'{current[0]} · {current[1]} 秒')
                 self.after(50 if not timed_out else 500, poll)
 
         def progress(message):
-            nonlocal last_progress
+            nonlocal last_progress, stage
             with activity_lock:
                 last_progress = time.monotonic()
+                stage = re.sub(r" · [0-9.]+ 秒$", "", message)
             log.info('%s', message)
 
         def run():
@@ -1368,14 +1383,14 @@ class ToolBar(ttk.Frame):
                 log.info('查找同步源 · %.1f 秒', time.monotonic() - started)
                 self.service.reserve_idle('正在同步桌面成果，请等待同步结束后再开始任务')
                 reserved = True
-                source = find_sync_source(selected_folder) if selected_folder else locate_sync_source(self.store)
+                source = find_sync_source(selected_folder) if selected_folder else locate_sync_source(self.store, remember=False)
                 allow_setup = not selected_folder and 'APLUS_SYNC_DIR' not in os.environ
                 if not cancelled.is_set() and source is None and allow_setup and start_google_drive():
                     progress('已启动 Google Drive，等待同步文件夹出现')
                     for _ in range(8):
                         if cancelled.wait(1):
                             return
-                        source = locate_sync_source(self.store)
+                        source = locate_sync_source(self.store, remember=False)
                         if source is not None:
                             break
                 if cancelled.is_set():
@@ -1394,7 +1409,7 @@ class ToolBar(ttk.Frame):
                     progress(f'读取本地版本 · {time.monotonic() - started:.1f} 秒')
                     result = apply_sync_source(self.store, source, progress=progress,
                                                cancelled=cancelled.is_set)
-                    if selected_folder and result['status'] in ('applied', 'up-to-date'):
+                    if (selected_folder or allow_setup) and result['status'] in ('applied', 'up-to-date'):
                         try:
                             remember_sync_source(self.store, source)
                         except (OSError, sqlite3.Error):

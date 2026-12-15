@@ -159,3 +159,52 @@ def test_v3_upgrade_preserves_existing_records(store,frame):
     assert reopened.rows("SELECT value FROM meta WHERE key='schema_version'")[0]['value']=='9'
     assert reopened.rows('SELECT id FROM observations')[0]['id']==oid
     reopened.watch(oid)
+
+
+@pytest.mark.parametrize('progress', [False, True])
+def test_dashboard_can_show_reused_observations_without_matching_spec_source(tmp_path, monkeypatch, frame, progress):
+    from streamlit.testing.v1 import AppTest
+    from workbench.scan_receipt import begin_receipt, progress_receipt
+
+    root = tmp_path / 'reused-desk'
+    monkeypatch.setenv('A_WORKBENCH_HOME', str(root))
+    store = Store(root)
+    oid, _ = observation(store, frame)
+    spec = dumps({'source': 'tencent', 'strategies': ['MTR_MASTER']})
+    store.execute('INSERT INTO jobs(id,kind,status,created,spec,result) VALUES(?,?,?,?,?,?)',
+                  ('reused', 'scan', 'completed', now(), spec,
+                   dumps({'signals': 1, 'observation_ids': [oid]})))
+    if progress:
+        begin_receipt(store, 'reused', {'observation_ids': []}, 'daily')
+        store.event('reused', '记录策略命中', observation=oid)
+        store.execute('UPDATE jobs SET result=? WHERE id=?',
+                      (dumps(progress_receipt({'success': 2, 'signals': 1}, 'daily')), 'reused'))
+    store.execute('INSERT INTO jobs(id,kind,status,created,spec,result) VALUES(?,?,?,?,?,?)',
+                  ('irrelevant', 'scan', 'completed', now(), spec, '{}'))
+    app = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=30).run()
+    assert not app.error and not app.exception
+    assert next(box for box in app.selectbox if box.label == '扫描批次').value == 'reused'
+    assert any('命中 1 条' in caption.value for caption in app.caption)
+    assert any(button.label == '＋ 加入关注' for button in app.button)
+
+
+def test_operations_page_reads_selected_receipt(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    root = tmp_path / 'operations'
+    monkeypatch.setenv('A_WORKBENCH_HOME', str(root))
+    store = Store(root)
+    kinds = ['scan', 'universe', 'premarket', 'verify_status']
+    for kind in kinds:
+        job = 'job-' + kind
+        store.execute('INSERT INTO jobs(id,kind,status,created,spec,result) VALUES(?,?,?,?,?,?)',
+                      (job, kind, 'completed', now(), dumps({'request': job}), dumps({'result': job})))
+    app = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=30).run()
+    app.sidebar.radio[0].set_value('运行与文件').run()
+    for kind in kinds:
+        job = 'job-' + kind
+        next(box for box in app.selectbox if box.label == '查看完整回执').set_value(job).run()
+        assert not app.error and not app.exception
+        receipt = json.loads(app.json[0].value)
+        assert receipt['请求'] == {'request': job}
+        assert receipt['结果'] == {'result': job}

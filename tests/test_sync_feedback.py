@@ -110,7 +110,7 @@ def test_desktop_sync_reports_timeout_while_drive_io_is_blocked(monkeypatch, sam
         entered.set()
         assert unblock.wait(5)
 
-    def locate(_store):
+    def locate(_store, *, remember):
         if blocked_step == '查找同步源':
             wait_for_io()
         return source
@@ -134,7 +134,12 @@ def test_desktop_sync_reports_timeout_while_drive_io_is_blocked(monkeypatch, sam
         toolbar.ToolBar._on_desktop_sync(view)
         assert entered.wait(2)
     try:
-        view._header_data_var.set.assert_called_once_with('正在同步行情和匹配结果…')
+        for seconds in (1, 2):
+            moment[0] = seconds
+            callbacks.pop(0)()
+            message = view._header_data_var.set.call_args.args[0]
+            assert blocked_step in message and message.endswith(f' · {seconds} 秒')
+            assert message.count(' 秒') == 1
         assert blocked_step in caplog.text
         moment[0] = 301
         callbacks.pop(0)()
@@ -173,7 +178,7 @@ def test_active_desktop_sync_can_outlive_five_minutes(monkeypatch, sample, end):
             acknowledged.put(True)
         return original(*args, progress=progress, cancelled=cancelled)
 
-    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _store: source)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _store, *, remember: source)
     monkeypatch.setattr(sync_client, 'apply_sync_source', controlled_apply)
     monkeypatch.setattr(toolbar, 'time', SimpleNamespace(monotonic=lambda: moment[0]))
     view = SimpleNamespace(
@@ -194,6 +199,7 @@ def test_active_desktop_sync_can_outlive_five_minutes(monkeypatch, sample, end):
 
     try:
         beat(240)
+        view._header_data_var.set.assert_called_with('重建并校验 240/5276 · 240 秒')
         beat(480)
         assert not view._desktop_sync_cancelled.is_set()
         if end == 'stalled':
@@ -300,7 +306,7 @@ def _exit_during_legacy_write(root, source, entry):
         return result
 
     store.write_artifact = pause_after_directory
-    sync_client.locate_sync_source = lambda _store: source
+    sync_client.locate_sync_source = lambda _store, *, remember: source
     sync_client.sync_age_days = lambda _day: 1
     service = SimpleNamespace(reserve_idle=Mock(), release_idle=Mock())
     view = SimpleNamespace(
@@ -363,3 +369,30 @@ def test_exit_during_legacy_write_leaves_reopened_store_consistent(sample, entry
     assert (reopened.root / calendar).read_bytes() == old_calendar
     assert state(reopened) == before
     assert '等待' in probe.stdout and '回滚' in probe.stdout
+
+
+@pytest.mark.parametrize('age', [1, 2, 4, 7, 8])
+def test_source_age_feedback_on_import_and_repeat(sample, monkeypatch, age):
+    from tests.test_desktop_sync import ASOF
+
+    _, desktop, source = sample
+    monkeypatch.setattr(sync_client, 'sync_age_days', lambda _: age)
+    for expected in ('applied', 'up-to-date'):
+        result = sync_client.apply_sync_source(desktop, source)
+        assert result['status'] == ('rejected' if age > 7 else expected)
+        message = result['message']
+        if age >= 2:
+            assert '已是最新' not in message
+            assert f'本地同步源停在 {ASOF}' in message
+            assert 'Drive' in message and '再点「同步」' in message
+        elif expected == 'up-to-date':
+            assert message == f'已是最新（{ASOF}）'
+
+
+@pytest.mark.parametrize('field,value', [('schema', 2), ('source', 'other'), ('timeframe', 'weekly')])
+def test_incompatible_format_preserves_desktop(sample, field, value):
+    _, desktop, source = sample
+    edit(source, lambda manifest: manifest.update({field: value}))
+    before = state(desktop)
+    assert sync_client.apply_sync_source(desktop, source)['status'] == 'rejected'
+    assert state(desktop) == before

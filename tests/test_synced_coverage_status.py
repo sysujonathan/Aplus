@@ -18,7 +18,7 @@ from workbench.sync_packages import write_latest, write_package
 
 
 @pytest.fixture
-def activated(sample, tmp_path):
+def published(sample, tmp_path):
     _, desktop, source = sample
     # Publish-scope counts belong to the manifest, not a client certificate.
     edit(source, lambda m: m.update(coverage=dict(expected=2, ready=1, suspended=0,
@@ -27,6 +27,12 @@ def activated(sample, tmp_path):
     remote.mkdir()
     item = write_package(source, remote)
     write_latest(remote, item)
+    return desktop, remote, item
+
+
+@pytest.fixture
+def activated(published):
+    desktop, remote, item = published
     assert apply_sync_source(desktop, remote)['status'] == 'applied'
     return desktop, item['version']
 
@@ -111,7 +117,7 @@ def test_cloud_receipt_and_previous_signal_still_disclose_current_scan():
 def test_sync_completion_notice_stays_in_same_daily_context(period, market, reuse):
     texts = []
     notice = '本次同步已完成'
-    bar = SimpleNamespace(_desktop_sync_notice=(ASOF, notice), _integrity_asof=lambda: ASOF,
+    bar = SimpleNamespace(_desktop_sync_notice=(ASOF, notice, None), _integrity_asof=lambda: ASOF,
                           _display_source=lambda: 'tickflow', _tf_var=SimpleNamespace(get=lambda: period),
                           _header_data_var=SimpleNamespace(set=texts.append),
                           _mkt_var=SimpleNamespace(set=lambda _: None))
@@ -191,3 +197,51 @@ def test_native_toolbar_after_restart_separates_cloud_and_local_status(activated
         assert not bar._tickflow_audit['scan_allowed']
     finally:
         root.destroy()
+
+
+def test_old_package_notice_survives_async_coverage_on_import_and_repeat(published, monkeypatch):
+    from collections import deque
+
+    desktop, remote, _ = published
+    monkeypatch.setattr('workbench.sync_client.sync_age_days', lambda _: 4)
+    monkeypatch.setattr('workbench.sync_client.locate_sync_source', lambda *a, **kw: remote)
+    callbacks = deque()
+    bar = object.__new__(ToolBar)
+    bar.store, bar.service = desktop, Mock()
+    bar._job_id = bar._status_reader = bar._status_poll = bar._status_context = None
+    bar._desktop_sync_running = bar._source_pending = False
+    bar.btn_desktop_sync, bar.btn_integrity, bar.btn_sync = Mock(), Mock(), Mock()
+    bar._display_source = lambda: 'tickflow'
+    bar._selected_boards = lambda: ['沪深主板']
+    bar._integrity_asof = lambda: ASOF
+    bar._tf_var = SimpleNamespace(get=lambda: 'daily')
+    bar._header_data_var, bar._mkt_var = Mock(), Mock()
+    bar.after = lambda delay, callback: callbacks.append(callback) or 'pending'
+    bar._on_job_finished = Mock(side_effect=lambda *_: bar._load_status_async(force=True))
+    bar.status_label, bar.timing_label = Mock(), Mock()
+    bar._timing_var = SimpleNamespace(get=lambda: '')
+    bar._status_tips = [Mock(), Mock()]
+    bar._w = "."
+    bar.tk = Mock()
+    bar.tk.call.return_value = 0
+    try:
+        for expected in ('applied', 'up-to-date'):
+            bar._on_desktop_sync()
+            deadline = time.monotonic() + 5
+            while callbacks and time.monotonic() < deadline:
+                time.sleep(.01)
+                callbacks.popleft()()
+            assert not callbacks
+            assert bar._on_job_finished.call_args.args[-1]['status'] == expected
+            assert bar._status_snapshot[1]['sync_coverage']['ready'] == 1
+            bar._header_data_var.get.return_value = bar._header_data_var.set.call_args.args[0]
+            bar._fit_status(320)
+            visible = bar.status_label.configure.call_args.kwargs
+            assert 0 < visible['wraplength'] <= 320
+            assert f'本地同步源停在 {ASOF}' in visible['text']
+            assert 'Drive' in visible['text'] and '再点「同步」' in visible['text']
+            assert '云端扫描 1/2（发布范围）' in visible['text']
+            assert '更新桌面程序' not in visible['text']
+    finally:
+        if bar._status_reader:
+            bar._status_reader.close()

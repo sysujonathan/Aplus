@@ -11,7 +11,7 @@ from .scope import selected_boards, save_boards, scan_datasets
 from .strategies import prepare
 from .store import dumps
 from .sources import SOURCES,market_source,set_market_source,FALLBACK_SOURCES,UPDATE_SOURCES,RETIRED_MESSAGE
-from .scan_receipt import receipt_for_read
+from .scan_receipt import PROGRESS_KIND, receipt_for_read
 
 TF = {'daily':'日线', 'weekly':'周线'}
 
@@ -40,6 +40,59 @@ def start(service, kind, spec):
         st.rerun()
     except Exception as exc:
         st.error(str(exc))
+
+
+def _scan_batches(store, source, by_oid):
+    """Find eligible batches within the newest 100 scans, as on the original desk."""
+    batches = store.rows("""
+        WITH recent AS (
+            SELECT rowid FROM jobs WHERE kind='scan' ORDER BY created DESC,rowid DESC LIMIT 100
+        )
+        SELECT j.id,j.created,j.status, CASE
+            WHEN NOT json_valid(j.spec) OR NOT json_valid(COALESCE(NULLIF(j.result,''),'{}')) THEN 'legacy'
+            WHEN json_type(j.spec) != 'object'
+                OR json_type(COALESCE(NULLIF(j.result,''),'{}')) != 'object' THEN 'legacy'
+            WHEN json_extract(j.spec, '$.source') = :source THEN 'match'
+            WHEN j.result IS NULL OR j.result = '' THEN NULL
+            WHEN json_extract(j.result, '$._receipt') = :progress THEN 'progress'
+            WHEN json_type(j.result, '$.observation_ids') != 'array' THEN 'legacy'
+            WHEN EXISTS (
+                SELECT 1 FROM json_each(j.result, '$.observation_ids') AS hit
+                JOIN observations AS o ON o.id = hit.value AND hit.type = 'text'
+                JOIN datasets AS d ON d.id = o.dataset_id
+                WHERE d.source = :source
+            ) THEN 'match'
+        END AS eligibility
+        FROM recent JOIN jobs AS j ON j.rowid = recent.rowid
+        WHERE eligibility IS NOT NULL
+        ORDER BY j.created DESC,j.rowid DESC
+    """, {'source': source, 'progress': PROGRESS_KIND})
+    by_job, loaded = {}, {}
+    for batch in batches:
+        job_id = batch['id']
+        if batch['eligibility'] == 'progress':
+            # A running summary does not contain the IDs needed for source fallback.
+            summary = store.rows('SELECT result FROM jobs WHERE id=?', (job_id,))[0]
+            report = receipt_for_read(store, job_id, summary['result'])
+            if not any(oid in by_oid for oid in report.get('observation_ids', [])):
+                continue
+            loaded[job_id] = report
+        elif batch['eligibility'] == 'legacy':
+            spec, report = _scan_batch_detail(store, job_id)
+            if spec.get('source') != source and not any(oid in by_oid for oid in report.get('observation_ids', [])):
+                continue
+            loaded[job_id] = report
+        by_job[job_id] = batch
+    return by_job, loaded
+
+
+def _scan_batch_detail(store, job_id, report=None):
+    if report is None:
+        job = store.rows('SELECT spec,result FROM jobs WHERE id=?', (job_id,))[0]
+        report = receipt_for_read(store, job_id, job['result'])
+    else:
+        job = store.rows('SELECT spec FROM jobs WHERE id=?', (job_id,))[0]
+    return json.loads(job['spec']), report
 
 
 def render(store, service, entries, candles, tv_link, coverage_panel, current_job):
@@ -94,25 +147,19 @@ def render(store, service, entries, candles, tv_link, coverage_panel, current_jo
 
     code_names = names(store)
     # Only genuine market scans appear on the daily desk; historical demo stays in storage.
-    jobs = store.rows("SELECT * FROM jobs WHERE kind='scan' ORDER BY created DESC,rowid DESC LIMIT 100")
     observations = store.rows("SELECT o.*,d.source,d.adjustment FROM observations o JOIN datasets d ON d.id=o.dataset_id "
                               "WHERE d.source=? ORDER BY o.created DESC",(source,))
     by_oid = {o['id']:o for o in observations}
-    reports = {j['id']: receipt_for_read(store, j['id'], j['result']) for j in jobs}
-    jobs = [j for j in jobs if json.loads(j['spec']).get('source')==source
-            or any(oid in by_oid for oid in reports[j['id']].get('observation_ids',[]))]
+    by_job, loaded = _scan_batches(store, source, by_oid)
     rows, receipt_key, settings = [], 'empty', {}
-    if jobs:
-        by_job = {j['id']:j for j in jobs}
+    if by_job:
         with st.expander('扫描批次与异常',expanded=False):
             receipt_key = st.selectbox('扫描批次',list(by_job),
                          format_func=lambda k:f"{by_job[k]['created']} · {by_job[k]['status']} · {k[:8]}")
-            report = reports[receipt_key]
+            settings, report = _scan_batch_detail(store, receipt_key, loaded.get(receipt_key))
             st.caption(f"完成判断 {report.get('success',0)} 次 · 命中 {report.get('signals',0)} 条 · 异常 {len(report.get('errors',[]))} 项")
             if report.get('errors'):
                 st.dataframe(report['errors'],hide_index=True)
-        report = reports[receipt_key]
-        settings = json.loads(by_job[receipt_key]['spec'])
         rows = [by_oid[oid] for oid in report.get('observation_ids',[]) if oid in by_oid]
     watch = store.rows('SELECT * FROM watchlist WHERE active=1 ORDER BY created DESC')
     watch_codes = {w['code'] for w in watch}

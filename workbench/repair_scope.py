@@ -27,12 +27,27 @@ def cached_baostock_repair_scope(store, asof):
         contents = [(store.root / name).read_bytes() for name in relatives]
         if contents[0] != contents[1]:
             return None
-        for job in store.rows("SELECT id,spec,result FROM jobs WHERE kind='sync' "
-                              "AND status IN ('completed','partial') ORDER BY created DESC,rowid DESC"):
-            spec, report = json.loads(job['spec']), json.loads(job['result'])
-            if (spec.get('source', 'baostock') != 'baostock' or 'boards' not in spec or
-                    report.get('source') != 'baostock' or report.get('end_requested') != day):
-                continue
+        # A damaged receipt still stops the search at its original position.
+        # Project the decision and ID only; the file proof below is unchanged.
+        for job in store.rows("""
+            SELECT id, CASE
+                WHEN NOT json_valid(spec) OR NOT COALESCE(json_valid(result),0) THEN 'legacy'
+                WHEN json_type(spec) != 'object' OR json_type(result) != 'object' THEN 'legacy'
+                WHEN (json_type(spec, '$.source') IS NULL OR json_extract(spec, '$.source') = 'baostock')
+                    AND json_type(spec, '$.boards') IS NOT NULL
+                    AND json_extract(result, '$.source') = 'baostock'
+                    AND json_extract(result, '$.end_requested') = ? THEN 'match'
+            END AS decision
+            FROM jobs
+            WHERE kind='sync' AND status IN ('completed','partial') AND decision IS NOT NULL
+            ORDER BY created DESC,rowid DESC
+        """, (day,)):
+            if job['decision'] == 'legacy':
+                raw = store.rows('SELECT spec,result FROM jobs WHERE id=?', (job['id'],))[0]
+                spec, report = json.loads(raw['spec']), json.loads(raw['result'])
+                if (spec.get('source', 'baostock') != 'baostock' or 'boards' not in spec or
+                        report.get('source') != 'baostock' or report.get('end_requested') != day):
+                    continue
             events = store.rows("SELECT seq,path FROM events WHERE job_id=? "
                                 "AND action IN ('写入文件','复用已有文件') "
                                 "AND path IN (?,?,?)", (job['id'], *paths[:3]))
