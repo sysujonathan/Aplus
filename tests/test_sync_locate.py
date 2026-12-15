@@ -242,7 +242,7 @@ def test_toolbar_explains_missing_source_without_showing_diagnostics(toolbar, mo
     monkeypatch.setattr(sync_client, 'locate_sync_source', locator)
     ToolBar._on_desktop_sync(bar)
     drain(toolbar)
-    locator.assert_called_once_with(bar.store)
+    locator.assert_called_once_with(bar.store, remember=False)
     bar._header_data_var.set.assert_called_with(
         '同步失败，已保留原有数据。没找到同步文件夹。请打开电脑上的 Google Drive 并登录，再点「同步」')
     assert sync_client.missing_sync_message(bar.store) in caplog.text
@@ -272,7 +272,7 @@ def test_toolbar_chooses_folder_and_remembers_only_success(toolbar, tmp_path, mo
     bar, _ = toolbar
     chosen = source(tmp_path / '手动选择')
     bar._on_desktop_sync = lambda **kwargs: ToolBar._on_desktop_sync(bar, **kwargs)
-    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _: None)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _, *, remember: None)
     chooser = Mock(return_value=str(chosen))
     monkeypatch.setattr(sync_client, 'start_google_drive', lambda: False)
     monkeypatch.setattr(Messagebox, 'show_question', lambda *args, **kwargs: '选择文件夹')
@@ -301,7 +301,7 @@ def test_toolbar_opens_requested_drive_page(toolbar, monkeypatch, choice, url, n
 
     bar, _ = toolbar
     browser = Mock(return_value=True)
-    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _: None)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _, *, remember: None)
     monkeypatch.setattr(sync_client, 'start_google_drive', lambda: False)
     monkeypatch.setattr(Messagebox, 'show_question', lambda *args, **kwargs: choice)
     monkeypatch.setattr(webbrowser, 'open', browser)
@@ -324,7 +324,7 @@ def test_toolbar_shows_access_help_when_drive_rejects_read(toolbar, tmp_path, mo
     chosen = source(tmp_path / '权限测试')
     guide = Mock(return_value='打开共享网页')
     browser = Mock(return_value=True)
-    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _: chosen)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _, *, remember: chosen)
     monkeypatch.setattr(sync_client, 'apply_sync_source', lambda *args, **kwargs: dict(
         status='rejected', message='打不开同步数据', source_access_denied=True))
     monkeypatch.setattr(Messagebox, 'show_question', guide)
@@ -490,7 +490,7 @@ def test_sync_reserves_shared_service_until_worker_exits(toolbar, monkeypatch, o
 
     bar, root = toolbar
     entered, release = threading.Event(), threading.Event()
-    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _: bar.store.root)
+    monkeypatch.setattr(sync_client, 'locate_sync_source', lambda _, *, remember: bar.store.root)
 
     def apply(*args, **kwargs):
         entered.set()
