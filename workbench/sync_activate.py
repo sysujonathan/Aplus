@@ -1,4 +1,5 @@
 """Download and reconstruct immutable sync files before committing Store metadata."""
+from contextlib import contextmanager
 from datetime import date
 import hashlib
 import json
@@ -18,13 +19,16 @@ def _local_path(store, relative):
     return path
 
 
+@contextmanager
 def _download(store, remote, sha, report, number, total):
     name = package_name(sha)
     cache = _local_path(store, 'desktop-sync/packages/' + name)
     if cache.is_file():
         with cache.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() == sha:
-                return cache
+            valid = hashlib.file_digest(stream, 'sha256').hexdigest() == sha
+        if valid:
+            yield cache
+            return
     cache.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=cache.parent, prefix='.download-', delete=False) as output:
         temporary = Path(output.name)
@@ -40,6 +44,8 @@ def _download(store, remote, sha, report, number, total):
                     size += len(chunk)
                 if sha256.hexdigest() != sha:
                     raise ValueError('同步源版本包下载不完整或 SHA 校验失败')
+            # Keep incompatible packages out of the local cache.
+            yield temporary
             temporary.replace(cache)
         finally:
             temporary.unlink(missing_ok=True)
@@ -210,8 +216,8 @@ def prepare_activation(store, remote, saved, validate, validate_day, report):
     def apply_chain(items, current):
         for number, item in enumerate(items, 1):
             report(f'读取版本包 {number}/{len(items)}', force=True)
-            archive = _download(store, remote, item['sha256'], report, number, len(items))
-            current = _reconstruct(store, archive, item, current, verified, validate, report)
+            with _download(store, remote, item['sha256'], report, number, len(items)) as archive:
+                current = _reconstruct(store, archive, item, current, verified, validate, report)
         return current
 
     try:

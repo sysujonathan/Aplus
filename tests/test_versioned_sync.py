@@ -299,3 +299,31 @@ def test_runner_handoff_blocks_drive_and_writes_dry_run_receipt(delivery, tmp_pa
     with pytest.raises(ValueError, match='待审批请求与版本包清单不符'):
         runner.main(args)
     assert (rehearsal / 'remote' / 'latest.json').read_bytes() == (staged / 'latest.json').read_bytes()
+
+
+def test_repeat_old_local_pointer_does_not_claim_latest(delivery, monkeypatch):
+    _, desktop, source, remote, _, stage, send = delivery
+    send(stage(source))
+    monkeypatch.setattr('workbench.sync_client.sync_age_days', lambda _: 4)
+    for status in ('applied', 'up-to-date'):
+        result = apply_sync_source(desktop, remote)
+        assert result['status'] == status
+        assert '已是最新' not in result['message']
+        assert f'本地同步源停在 {ASOF}' in result['message']
+        assert 'Drive' in result['message'] and '更新桌面程序' in result['message']
+
+
+@pytest.mark.parametrize('identity', ['scan_engine_version', 'frozen_sha256'])
+def test_incompatible_download_leaves_desktop_bytes_unchanged(delivery, monkeypatch, identity):
+    _, desktop, source, remote, _, stage, send = delivery
+    send(stage(source))
+    monkeypatch.setattr(f'workbench.sync_client.{identity}', lambda: 'incompatible')
+
+    def files():
+        return {p: p.read_bytes() for p in desktop.root.rglob('*') if p.is_file()}
+
+    before = files()
+    result = apply_sync_source(desktop, remote)
+    assert result['status'] == 'rejected'
+    assert '更新桌面程序后再点「同步」' in result['message']
+    assert files() == before

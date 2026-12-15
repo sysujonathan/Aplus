@@ -119,7 +119,7 @@ def remember_sync_source(store, source):
     return source
 
 
-def locate_sync_source(store, search_roots=None) -> Path | None:
+def locate_sync_source(store, search_roots=None, *, remember=True) -> Path | None:
     """Prefer an explicit override, then memory, then known Drive locations."""
     if 'APLUS_SYNC_DIR' in os.environ:
         return find_sync_source(os.environ['APLUS_SYNC_DIR'])
@@ -128,7 +128,7 @@ def locate_sync_source(store, search_roots=None) -> Path | None:
     if saved:
         source = find_sync_source(saved[0]['value'])
         if source is not None:
-            return remember_sync_source(store, source)
+            return remember_sync_source(store, source) if remember else source.resolve()
     roots = _sync_search_roots() if search_roots is None else list(search_roots)
     candidates = list(_sync_candidates(roots))
     candidates.extend(Path(root) / layer / 'Aplus桌面同步源'
@@ -136,14 +136,14 @@ def locate_sync_source(store, search_roots=None) -> Path | None:
     for candidate in candidates:
         try:
             if _has_sync_pointer(candidate):
-                return remember_sync_source(store, candidate)
+                return remember_sync_source(store, candidate) if remember else candidate.resolve()
         except OSError:
             continue
     for candidate in candidates:
         try:
             target = _windows_shortcut_target(candidate.with_suffix('.lnk'))
             if target is not None and _has_sync_pointer(target):
-                return remember_sync_source(store, target)
+                return remember_sync_source(store, target) if remember else target.resolve()
         except OSError:
             continue
     return None
@@ -192,8 +192,8 @@ def _rejection_reason(exc):
         return '无法读取同步源；请检查 Google Drive 连接并等待下载完成后重试'
     detail = str(exc)
     if detail.startswith('version mismatch'):
-        return '同步源与桌面版本不一致；请更新桌面程序，并让服务端用相同版本重新发布'
-    if detail.startswith(('同步源日期在未来', '同步源已过期')):
+        return '同步包与本机的策略或计算引擎版本不一致。请更新桌面程序后再点「同步」，仍失败请联系发布方核对版本'
+    if detail.startswith(('同步源日期在未来', '本地同步源停在')):
         return detail
     if detail == 'stale or invalid asof':
         return '同步源日期无效或早于本地数据；请联系服务端发布最新同步源'
@@ -221,6 +221,15 @@ def _validate_manifest_compatibility(manifest):
         raise ValueError('unsupported source/timeframe')
 
 
+def _sync_message(asof, applied):
+    # Yesterday's close is normal before today's publication.
+    if sync_age_days(asof) >= 2:
+        prefix = '已同步，' if applied else ''
+        return (f'{prefix}本地同步源停在 {asof}，Drive 可能还没下载完。'
+                '请等下载完成再点「同步」，仍未更新请更新桌面程序')
+    return f'已同步到 {asof} 数据' if applied else f'已是最新（{asof}）'
+
+
 def _validate_day(asof, saved):
     if date.fromisoformat(asof).isoformat() != asof or asof < saved.get('sync_asof', ''):
         raise ValueError('stale or invalid asof')
@@ -228,7 +237,7 @@ def _validate_day(asof, saved):
     if age < 0:
         raise ValueError('同步源日期在未来；请核对电脑日期及服务端快照日期')
     if age > 7:
-        raise ValueError(f'同步源已过期 {age} 天；请联系服务端发布最新同步源')
+        raise ValueError(f'本地同步源停在 {asof}，已过期 {age} 天。Drive 可能还没下载完，请等下载完成再点「同步」，仍未更新请联系发布方')
 
 
 def _apply_legacy(store, source_dir, saved, report):
@@ -304,7 +313,7 @@ def _apply_legacy(store, source_dir, saved, report):
             if not target.exists() or target.read_bytes() != content:
                 writes.append((relative, content))
         if unchanged and not writes:
-            return dict(status='up-to-date', message=f'已是最新（{asof}）', asof=asof, datasets_added=0, observations_added=0)
+            return dict(status='up-to-date', message=_sync_message(asof, False), asof=asof, datasets_added=0, observations_added=0)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.warning('Synchronization rejected: %s', exc)
         return _sync_rejected(store, source_dir, exc)
@@ -338,7 +347,7 @@ def _apply_legacy(store, source_dir, saved, report):
         if isinstance(exc, OSError) and exc.errno == ENOSPC:
             return dict(status='rejected', message=rejection_message(store, _rejection_reason(exc)))
         raise
-    return dict(status='applied', message=f'已同步到 {asof} 数据', asof=asof, datasets_added=counts[0], observations_added=counts[1], observations_removed=removed)
+    return dict(status='applied', message=_sync_message(asof, True), asof=asof, datasets_added=counts[0], observations_added=counts[1], observations_removed=removed)
 
 
 def _commit(store, manifest, saved, inventory=None, *, check_cancel=None):
@@ -444,7 +453,7 @@ def apply_sync_source(store, source_dir, *, progress=None, cancelled=None):
                 or directory_file(store, 'tickflow') != directory
                 or effective_last_day != asof or not directory.is_file()):
             raise ValueError('同步源激活后目录或交易日历与已应用版本不一致')
-        message = f'已同步到 {asof} 数据' if inventory is not None else f'已是最新（{asof}）'
+        message = _sync_message(asof, inventory is not None)
         coverage = manifest['coverage']
         if manifest.get('complete') is not True:
             reasons = coverage.get('error_categories') or {}
