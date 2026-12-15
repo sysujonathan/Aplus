@@ -107,3 +107,29 @@ def test_partial_sync_that_failed_before_basics_has_no_reusable_context(store):
     certified_scope(store)
     store.execute("DELETE FROM events WHERE path LIKE '%-basics.csv'")
     assert cached_baostock_repair_scope(store, DAY) is None
+
+
+def test_repair_history_filters_payloads_and_preserves_damaged_receipt_order(store, monkeypatch):
+    certified_scope(store)
+    store.execute("UPDATE jobs SET spec=? WHERE id='original'", (dumps({'boards': None}),))
+    large = 'x' * (1024 * 1024)
+    store.execute('INSERT INTO jobs(id,kind,status,created,spec,result) VALUES(?,?,?,?,?,?)',
+                  ('irrelevant', 'sync', 'completed', DAY + 'T17:00:00',
+                   dumps(dict(source='baostock', boards=[], extra=large)),
+                   dumps(dict(source='baostock', end_requested='2026-10-08', extra=large))))
+    original_rows = store.rows
+
+    def rows(sql, args=()):
+        records = original_rows(sql, args)
+        assert all(large not in (record.get(key) or '') for record in records for key in ('spec', 'result'))
+        return records
+
+    monkeypatch.setattr(store, 'rows', rows)
+    assert cached_baostock_repair_scope(store, DAY)[0] == DAY
+    monkeypatch.setattr(store, 'rows', original_rows)
+    store.execute("UPDATE jobs SET result='{' WHERE id='irrelevant'")
+    assert cached_baostock_repair_scope(store, DAY) is None
+    store.execute("UPDATE jobs SET result='{}' WHERE id='irrelevant'")
+    store.execute("UPDATE jobs SET spec=? WHERE id='original'", (dumps({'source': None, 'boards': []}),))
+    monkeypatch.setattr(store, 'rows', rows)
+    assert cached_baostock_repair_scope(store, DAY) is None
