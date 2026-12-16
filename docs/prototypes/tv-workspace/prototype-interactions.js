@@ -2005,15 +2005,9 @@ function drawUserObject(ctx, view, object, draft = false) {
       ctx.strokeStyle = lineColor; ctx.fillStyle = lineColor;
       ctx.lineWidth = object.fibHorizontalWidth || object.width || 1;
       ctx.setLineDash(dashPattern(object.fibHorizontalDash || object.dash));
-      ctx.beginPath(); ctx.moveTo(startX, level.py); ctx.lineTo(endX, level.py); ctx.stroke();
-      const labelX = object.fibLabelHorizontal === 'right' ? endX - 5 : object.fibLabelHorizontal === 'center' ? (startX + endX) / 2 : startX + 5;
-      const labelAlign = object.fibLabelHorizontal === 'right' ? 'right' : object.fibLabelHorizontal === 'center' ? 'center' : 'left';
-      const labelOffset = object.fibLabelVertical === 'top' ? -5 : object.fibLabelVertical === 'bottom' ? (object.fibFontSize || 12) + 4 : 4;
       const levelLabel = object.fibLevelFormat === 'percent' ? `${(Number(level.value) * 100).toFixed(1).replace('.0', '')}%` : `${level.value}`;
       const text = [object.fibShowLevels !== false ? levelLabel : '', object.fibShowPrices !== false ? `(${chartPrice(level.valueAtLevel)})` : ''].filter(Boolean).join(' ');
-      if (text) {
-        ctx.font = `${object.fibFontSize || 12}px Segoe UI`; ctx.textAlign = labelAlign; ctx.fillText(text, labelX, level.py + labelOffset);
-      }
+      drawFibPriceLine(ctx, view, object, text, startX, endX, level.py);
       registerSegment(object.id, startX, level.py, endX, level.py);
       drawFibLevelText(ctx,object,level,level.levelIndex,startX,endX,selectedObjectNow,draft);
     });

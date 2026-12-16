@@ -405,6 +405,46 @@ function editFibLevelText(object,index,point) {
     if(event.key==='Escape'){event.preventDefault();window.flushChartInlineEditor(false);}};
   input.onblur=()=>window.flushChartInlineEditor();wrap.append(input);input.focus();input.select();
 }
+function drawFibPriceLine(ctx, view, object, text, startX, endX, py) {
+  const left = Math.max(view.left, startX);
+  const right = Math.min(view.width - view.right, endX);
+  const bottom = view.top + (view.plotHeight ?? view.height - view.bottom - view.top);
+  ctx.beginPath();
+  ctx.moveTo(startX, py);
+  if (text && left <= right && py >= view.top && py <= bottom) {
+    const size = object.fibFontSize || 12;
+    const gap = 5 + ctx.lineWidth / 2;
+    const align = object.fibLabelHorizontal || 'left';
+    let vertical = object.fibLabelVertical || 'middle';
+    ctx.save();
+    ctx.font = `${size}px Segoe UI`;
+    const width = ctx.measureText(text).width;
+    const minX = view.left + 2;
+    const maxX = view.width - view.right - width - 2;
+    let x = align === 'right' ? right - width - gap :
+      align === 'center' ? (left + right - width) / 2 : left + gap;
+    if (vertical === 'middle') {
+      // Keep short retracements intact. Only a centered label interrupts the stroke.
+      if (align === 'left' && left - gap - width >= minX) x = left - gap - width;
+      else if (align === 'right' && right + gap <= maxX) x = right + gap;
+      else if (align === 'center' && right - left >= width + 4 * gap) {
+        ctx.lineTo(x - gap, py);
+        ctx.moveTo(x + width + gap, py);
+      } else vertical = 'top';
+    }
+    if (vertical === 'top' && py - size - gap < view.top) vertical = 'bottom';
+    else if (vertical === 'bottom' && py + size + gap > bottom) vertical = 'top';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = vertical === 'top' ? 'bottom' : vertical === 'bottom' ? 'top' : 'middle';
+    const y = vertical === 'top' ? py - gap : vertical === 'bottom' ? py + gap : py;
+    const labelY = vertical === 'middle' ? Math.max(view.top + size / 2, Math.min(y, bottom - size / 2)) : y;
+    ctx.fillText(text, Math.max(minX, Math.min(x, maxX)), labelY);
+    ctx.restore();
+  }
+  ctx.lineTo(endX, py);
+  ctx.stroke();
+}
+
 function drawFibLevelText(ctx,object,level,index,startX,endX,selected,draft) {
   if(object.fibText===false)return;
   const horizontal=object.fibTextHorizontal||'center',vertical=object.fibTextVertical||'middle';

@@ -522,6 +522,33 @@ assert.ok(labels.some(text=>text.includes('0.5')&&text.includes('12.00')),'level
 assert.ok(!labels.includes('支撑区'));
 context.fib.fibText=true;labels=[];vm.runInContext('drawUserObject(ctx,testView,fib)',context);
 assert.ok(labels.includes('支撑区'));
+{
+  const plot = {...view, width: 400, right: 50, plotHeight: 90};
+  function priceLine(horizontal, vertical, start, end, y = 40) {
+    const points = [];
+    let label;
+    const pen = {lineWidth: 4, beginPath() {}, save() {}, restore() {}, stroke() {},
+      moveTo(x) {points.push(x);}, lineTo(x) {points.push(x);},
+      measureText() {return {width: 80};},
+      fillText(text, x, y) {label = {x, y, baseline: this.textBaseline};}};
+    context.drawFibPriceLine(pen, plot, {fibLabelHorizontal: horizontal, fibLabelVertical: vertical,
+      fibFontSize: 16}, '0.5 (31.17)', start, end, y);
+    return {points, label};
+  }
+  const short = priceLine('left', 'middle', 200, 220);
+  assert.ok(short.label.x + 80 < 200);
+  assert.deepEqual(short.points, [200, 220]);
+  assert.ok(priceLine('right', 'middle', 200, 220).label.x > 220);
+  const center = priceLine('center', 'middle', 40, 300);
+  assert.ok(center.points[1] < center.label.x && center.points[2] > center.label.x + 80);
+  for (const side of ['left', 'center', 'right']) {
+    const edge = priceLine(side, 'middle', 0, 350, 5);
+    assert.ok(edge.label.x >= 0 && edge.label.x + 80 <= 350);
+    if (side !== 'center') assert.ok(edge.label.y > 5 && edge.label.baseline === 'top');
+  }
+  assert.ok(priceLine('center', 'top', 20, 220).label.y < 40);
+  assert.ok(priceLine('right', 'bottom', 20, 220).label.y > 40);
+}
 assert.equal(vm.runInContext("objectVisibleAtTimeframe({type:'trend',visibility:{daily:false}})",context),false);
 assert.equal(vm.runInContext("objectVisibleAtTimeframe({type:'fib',fibVisibility:{days:{enabled:true,min:2,max:7}}})",context),false);
 assert.equal(vm.runInContext("objectVisibleAtTimeframe({type:'fib',fibVisibility:{days:{enabled:true,min:1,max:7}}})",context),true);
