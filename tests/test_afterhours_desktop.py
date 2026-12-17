@@ -453,3 +453,27 @@ def test_latest_research_scrolls_to_head_and_long_note_reachable(tmp_path):
         assert 0 <= conclusion_left < canvas.winfo_width()
     finally:
         window.destroy()
+
+
+def test_replay_direct_draw_supersedes_fit_timer():
+    from types import SimpleNamespace
+    from gui.afterhours import AfterhoursPage
+    from gui.replay_navigation import ReplayNavigation
+    from tests.test_closed_chart import check_chart_timers
+
+    loop = tk.Tcl()
+    page = AfterhoursPage.__new__(AfterhoursPage)
+    page.after, page.after_cancel = loop.after, loop.after_cancel
+    page.update_idletasks = loop.update_idletasks
+    page._poll_id = loop.after(60000, lambda: None)
+    page._fit_after = page._preview_after = None
+    page.chart = Mock()
+    page.chart_navigation = ReplayNavigation(page.chart, page._schedule_fit)
+    page._trade = {'events': [{'date': '2026-09-29', 'text': '回放'}]}
+    page._event_index = 0
+    page.event_text, page.posthoc = Mock(), Mock()
+    page._render_image = Mock()
+    with patch('PIL.ImageTk.PhotoImage'):
+        check_chart_timers(loop, page.chart, page.chart_navigation, page._render_image,
+                           page._schedule_fit, page._draw,
+                           lambda: page._destroyed(SimpleNamespace(widget=page)))

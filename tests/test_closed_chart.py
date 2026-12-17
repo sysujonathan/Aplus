@@ -301,3 +301,66 @@ def check_native_closed_viewer(tmp_path, _embedded_available):
         page._open_closed_dialog.assert_not_called()
     finally:
         root.destroy()
+
+
+def check_chart_timers(loop, chart, navigation, render, schedule, draw, destroy):
+    from types import SimpleNamespace
+
+    def advance():
+        loop.after(160, lambda: loop.setvar('elapsed', 1))
+        loop.eval('vwait elapsed')
+
+    def image(volume):
+        bar = dict(date='2026-09-29', open=10, high=11, low=9, close=10, volume=volume)
+        view = dict(candle_x=[50], candles=[bar], price_x=(0, 100), plot_y=(0, 100))
+        return SimpleNamespace(info={'replay_view': view})
+
+    chart.winfo_width.return_value = 800
+    chart.winfo_height.return_value = 500
+    render.return_value = image(123)
+    readouts = []
+    navigation.hover = readouts.append
+    pointer = SimpleNamespace(x=50, y=50)
+    schedule()
+    draw()
+    navigation.motion(pointer)
+    assert '成交量 123' in readouts[-1]
+    advance()
+    assert render.call_count == 1
+    assert '成交量 123' in readouts[-1]
+
+    chart.winfo_width.return_value = 900
+    render.return_value = image(456)
+    schedule()
+    schedule()
+    advance()
+    assert render.call_count == 2
+    assert readouts[-1] == ''
+    navigation.motion(pointer)
+    assert '成交量 456' in readouts[-1]
+
+    schedule()
+    destroy()
+    advance()
+    assert render.call_count == 2
+    assert not loop.tk.call('after', 'info')
+
+
+def test_closed_chart_direct_draw_supersedes_resize_timer():
+    import tkinter as tk
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from gui.closed_trade_chart import ClosedTradeChartDialog
+    from gui.replay_navigation import ReplayNavigation
+
+    dialog = ClosedTradeChartDialog.__new__(ClosedTradeChartDialog)
+    dialog.top = tk.Tcl()
+    dialog.chart = Mock()
+    dialog.navigation = ReplayNavigation(dialog.chart, dialog.schedule)
+    dialog._after = None
+    dialog._interactive = False
+    dialog.data = {}
+    with patch('gui.closed_trade_chart.render_closed_chart') as render, patch('PIL.ImageTk.PhotoImage'):
+        check_chart_timers(dialog.top, dialog.chart, dialog.navigation, render,
+                           dialog.schedule, dialog.draw,
+                           lambda: dialog._destroyed(SimpleNamespace(widget=dialog.top)))
