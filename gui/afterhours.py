@@ -987,16 +987,22 @@ class AfterhoursPage(ttk.Frame):
             self.chart_navigation.reset(False)
             self.chart.configure(image='', text=f'K 线读取失败：{exc}')
 
-    def _schedule_fit(self, _event=None):
+    def _cancel_fit(self):
         if self._fit_after:
             self.after_cancel(self._fit_after)
+            self._fit_after = None
+
+    def _schedule_fit(self, _event=None):
+        self._cancel_fit()
         self._fit_after = self.after(100, self._fit)
 
     def _fit(self):
-        self._fit_after = None
+        if self._trade is not None:
+            # Layout can queue another Configure for the size we are about to draw.
+            self.update_idletasks()
+        self._cancel_fit()
         if self._trade is None:
             return
-        self.update_idletasks()
         size = (max(self.chart.winfo_width(), 100), max(self.chart.winfo_height(), 100))
         try:
             self._image = self._render_image(self._trade, self._event_index, self.posthoc.get(), size, self.chart_navigation.viewport)
@@ -1108,7 +1114,6 @@ class AfterhoursPage(ttk.Frame):
     def _destroyed(self, event):
         if event.widget is self:
             self.after_cancel(self._poll_id)
-            if self._fit_after:
-                self.after_cancel(self._fit_after)
+            self._cancel_fit()
             if self._preview_after:
                 self.after_cancel(self._preview_after)
