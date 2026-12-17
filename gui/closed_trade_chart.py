@@ -179,13 +179,17 @@ class ClosedTradeChartDialog:
         self.navigation.offset = min(max(0, len(frame)-bars), len(frame)-end)
         self.schedule()
 
-    def schedule(self, _event=None):
+    def _cancel_draw(self):
         if self._after:
             self.top.after_cancel(self._after)
+            self._after = None
+
+    def schedule(self, _event=None):
+        self._cancel_draw()
         self._after = self.top.after(120, self.draw)
 
     def draw(self):
-        self._after = None
+        self._cancel_draw()
         size = (self.chart.winfo_width(), self.chart.winfo_height())
         if min(size) < 100:
             return
@@ -231,9 +235,8 @@ class ClosedTradeChartDialog:
         self.chart.configure(image='', text='交互图表加载失败；关闭后重开可重试。\n' + error)
 
     def _destroyed(self, event):
-        if event.widget is self.top and self._after:
-            self.top.after_cancel(self._after)
-            self._after = None
+        if event.widget is self.top:
+            self._cancel_draw()
 
     def open_workspace(self):
         from .chart_workspace import open_chart_workspace
