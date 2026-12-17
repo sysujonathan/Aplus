@@ -260,7 +260,13 @@ function drawAxisPriceTags(ctx, view, countdown = '', levelTags = []) {
       tag(object.a.value,object.color);tag(object.b.value,object.targetColor||'#089981');tag(object.stop,object.stopColor||'#f23645');
     }
   });
-  for (const level of levelTags) tag(level.value, level.color, level.label);
+  for (const level of levelTags) {
+    const edge = Math.max(view.low, Math.min(view.high,level.value));
+    if (!Number.isFinite(level.value)) continue;
+    const direction = level.value > view.high ? '↑ ' : level.value < view.low ? '↓ ' : '';
+    tags.push({value:level.value,color:level.color,py:view.y(edge),
+      subtitle:direction + (level.label || ''),extra:14});
+  }
   const axisBottom=view.technicalPanes?.[0]?.top ?? view.comparisonPane?.top ?? view.volumePane?.top ?? view.height-view.bottom;
   layoutAxisPriceTags(tags,view.top,axisBottom).forEach(item => {
     if (Math.abs(item.labelY-item.py)>1) {

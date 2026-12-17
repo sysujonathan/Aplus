@@ -194,12 +194,19 @@ window.aplusFlushAndClose=()=>window.pywebview.api.finish_close();</script>''', 
     (target / "prototype.js").write_text(chart_script, encoding="utf-8")
     shutil.copyfile(ASSETS / 'chart-profile-periods.js', target / 'chart-profile-periods.js')
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
-    encoded = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
+    # JSON loses Python aliases. Recreate a separate mutable display array
+    # before prototype.js runs, keeping series intact across period changes.
+    wire = dict(boot)
+    if wire.get('bars') == wire.get('series', {}).get(wire.get('timeframe')) and wire.get('bars'):
+        del wire['bars']
+    encoded = json.dumps(wire, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     for name in ("chart-regression-channel.js", "regression-channel.css"):
         shutil.copyfile(ASSETS / name, target / name)
     html = html.replace(
         "<script>window.tvPrototypeV2 = true;</script>",
-        f"<script>window.tvPrototypeV2 = true;window.APLUS_CHART_BOOT={encoded};</script>",
+        f"<script>window.tvPrototypeV2 = true;window.APLUS_CHART_BOOT={encoded};"
+        "if(!window.APLUS_CHART_BOOT.bars && window.APLUS_CHART_BOOT.series)"
+        "window.APLUS_CHART_BOOT.bars=window.APLUS_CHART_BOOT.series[window.APLUS_CHART_BOOT.timeframe]?.slice();</script>",
     )
     html = html.replace("A+ 图表工作台高保真原型", "A++ 图表工作区")
     html = html.replace('</body>', '<script src="workspace-controls.js"></script></body>')

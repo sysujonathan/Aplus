@@ -764,7 +764,7 @@ class ChartPanel(native_ttk.Frame):
                 spec, bars, payload, observation['code'],
                 observation.get('setup_date') or observation['asof'], request['mode'],
             )
-        context=dict(frame=calculated,record={**(record or {}),'timeframe':observation['timeframe']},
+        context=dict(frame=calculated, display_frame=bars,record={**(record or {}),'timeframe':observation['timeframe']},
             code=observation['code'],name=code_names(self.store).get(observation['code'],''),
             timeframe=observation['timeframe'],payload=payload,metadata=instance.get_metadata(),
             strategy=instance,strategy_type=observation['strategy'],

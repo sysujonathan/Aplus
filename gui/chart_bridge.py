@@ -17,6 +17,8 @@ from workbench.chart_technical_studies import mainland_symbol
 from workbench.workspace_layouts import DEFAULT_PERIOD_FAVORITES, load_period_favorites, save_period_favorite
 
 
+PRELOAD_BARS = 500
+
 _DRAWING_STYLE_TOOLS = frozenset('''fib fibExtension fibTimeZone fibTrendTime long short ray horizontal
     vertical trend rectangle up down arrow path xabcd abcd headShoulders channel text anchoredVwap
     fixedVolumeProfile anchoredVolumeProfile dateRange datePriceRange pitchfork schiffPitchfork
@@ -179,6 +181,8 @@ HISTORY_PERIOD_RULES = {"weekly": "W-FRI", "monthly": "ME"}
 
 
 def calendar_close_dates(rows, unit):
+    if unit == 'daily':
+        return {row['date']: row['date'] for row in rows}
     from workbench.chart_workspace import bar_close_time
     return {row['date']: str(bar_close_time(row['date'], unit).date()) for row in rows}
 
@@ -369,7 +373,14 @@ def _restore_strategy_visibility(store, boot):
 
 
 def workspace_boot(store, context):
-    frame = context["frame"].reset_index(drop=True)
+    # Evidence keeps the detector's original frame. Only the price series
+    # uses the longer, already cutoff-filtered snapshot.
+    frame = context["frame"]
+    if context.get("display_frame") is not None:
+        frame = context["display_frame"]
+        if context.get("embedded") and context.get("context_kind") == "candidate":
+            frame = frame.tail(PRELOAD_BARS)
+    frame = frame.reset_index(drop=True)
     rows = _bars(frame)
     record = context.get("record") or {}
     source = str(record.get("source") or "unknown")
@@ -438,9 +449,9 @@ def workspace_boot(store, context):
         series.update(chart_minute_series(minute_frame, context.get("hour_series")))
     minute_history = {}
     for unit, data in series.items():
-        if context.get("embedded") and unit.startswith("m") and unit != "monthly" and len(data) > 300:
+        if context.get("embedded") and unit.startswith("m") and unit != "monthly" and len(data) > PRELOAD_BARS:
             minute_history[unit] = data
-            series[unit] = data[-300:]
+            series[unit] = data[-PRELOAD_BARS:]
     from .chart_evidence import strategy_evidence
     vectors = strategy_evidence(context)
     intraday = ("m1", "m5", "m15", "m30", "m60")

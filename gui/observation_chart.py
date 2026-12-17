@@ -86,7 +86,7 @@ def load_observation_chart(store, request, options, *, check=lambda: None):
                       else f" · {STATE_LABELS[payload['pending_state']]}")
         else:
             title += f' · 行情 {current_day} · 信号 {signal_day} · 计划线来自信号日'
-    context = dict(frame=calculated, record={**(record or {}), 'timeframe': timeframe},
+    context = dict(frame=calculated, display_frame=bars, record={**(record or {}), 'timeframe': timeframe},
                    code=code, name=name, timeframe=timeframe, payload=payload,
                    metadata=instance.get_metadata(), strategy=instance,
                    strategy_type=observation['strategy'], instrument_type=bars.attrs.get('instrument_type'),
