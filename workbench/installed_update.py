@@ -1,5 +1,5 @@
 """Installed release checks and out-of-process installer updates; no local Git."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ctypes
 import hashlib
 import json
@@ -10,7 +10,8 @@ import subprocess
 import shutil
 import time
 from urllib.request import Request, urlopen
-import uuid
+from http.client import HTTPException
+from itertools import chain
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 
@@ -161,26 +162,100 @@ def verify_candidate(target,path,current):
 
 def download(target, destination, *, opener=urlopen, progress=None):
     target=validate_manifest(target)
-    package=target['package'];destination=Path(destination)
-    if shutil.disk_usage(destination.parent).free < package['bytes']+64*1024*1024:
-        raise ValueError('下载更新的磁盘空间不足，当前版本未改动。')
-    temp=destination.with_name(destination.name+'.'+uuid.uuid4().hex+'.part');digest=hashlib.sha256();size=0
+    destination=Path(destination)
+    # GUI transactions are siblings. Serialize cache cleanup and publication
+    # independently of the installer worker's mutex on installed Windows.
+    folder=destination.parent
+    root=folder.parent if folder.parent.name=='updates' else folder
+    cache=root/'download-cache'
+    package=target['package']
+    key=f"{target['version']}-{package['sha256']}-{package['bytes']}"
+    with update_mutex(r'Local\AplusInstalledDownload') if os.name=='nt' else nullcontext():
+        cache.mkdir(exist_ok=True)
+        temp=cache/(key+'.part')
+        for old in cache.glob('*.part'):
+            if old!=temp:old.unlink(missing_ok=True)
+        return _download_package(package,temp,destination,opener,progress)
+
+
+def _download_chunks(response):
+    # Only transport failures are retryable. Local write errors must propagate.
     try:
-        if progress:progress(0,package['bytes'])
-        with opener(Request(package['url'],headers={'User-Agent':'Aplus-installed-update'}),timeout=30) as response:
-            with temp.open('xb') as output:
-                while True:
-                    chunk=response.read(128*1024)
-                    if not chunk:break
+        while chunk:=response.read(128*1024):
+            yield chunk
+    except (OSError,HTTPException):
+        return
+
+
+def _download_package(package,temp,destination,opener,progress):
+    total=package['bytes']
+    size=temp.stat().st_size if temp.exists() else 0
+    if size>total:
+        temp.unlink()
+        size=0
+    digest=hashlib.sha256()
+    if size:
+        with temp.open('rb') as source:
+            for chunk in iter(lambda:source.read(1024*1024),b''):
+                digest.update(chunk)
+    if progress:progress(size,total)
+    for delay in (0,1,2,4):
+        if size==total:break
+        if delay:time.sleep(delay)
+        if shutil.disk_usage(destination.parent).free < total-size+64*1024*1024:
+            raise ValueError('下载更新的磁盘空间不足，当前版本未改动。')
+        headers={'User-Agent':'Aplus-installed-update'}
+        if size:headers['Range']=f'bytes={size}-'
+        # Always resolve a fresh signed redirect. Socket timeout bounds idle reads.
+        try:
+            response=opener(Request(package['url'],headers=headers),timeout=30)
+        except HTTPError as exc:
+            exc.close()
+            if exc.code==416 and size:
+                temp.unlink()
+                size=0
+                digest=hashlib.sha256()
+            continue
+        except (OSError,HTTPException):
+            continue
+        with response:
+            status=getattr(response,'status',200)
+            if status==206:
+                if response.headers.get('Content-Range')!=f'bytes {size}-{total-1}/{total}':
+                    temp.unlink(missing_ok=True)
+                    size=0
+                    digest=hashlib.sha256()
+                    continue
+            elif status!=200:
+                continue
+            # A proxy can ignore Range and then send an empty body. Keep the
+            # checkpoint until a replacement stream actually delivers data.
+            chunks=_download_chunks(response)
+            first=next(chunks,None)
+            if first is None:continue
+            if status==200 and size:
+                temp.unlink()
+                size=0
+                digest=hashlib.sha256()
+                if progress:progress(0,total)
+                if shutil.disk_usage(destination.parent).free < total+64*1024*1024:
+                    raise ValueError('下载更新的磁盘空间不足，当前版本未改动。')
+            with temp.open('ab') as output:
+                for chunk in chain((first,),chunks):
+                    if size+len(chunk)>total:
+                        size=total+1
+                        break
+                    output.write(chunk)
+                    digest.update(chunk)
                     size+=len(chunk)
-                    if size>package['bytes']:raise ValueError('更新包大小不符，已停止。')
-                    digest.update(chunk);output.write(chunk)
-                    if progress:progress(size,package['bytes'])
-        if size!=package['bytes'] or digest.hexdigest()!=package['sha256']:
-            raise ValueError('更新包校验未通过，当前版本未改动。')
-        os.replace(temp,destination)
-    finally:
+                    if progress:progress(size,total)
+        if size>total:break
+    if size<total:
+        raise ValueError('更新包下载多次中断，请检查网络后重试，当前版本未改动。')
+    if size!=total or digest.hexdigest()!=package['sha256']:
         temp.unlink(missing_ok=True)
+        raise ValueError('更新包校验未通过，当前版本未改动。')
+    os.replace(temp,destination)
     return destination
 
 
