@@ -139,6 +139,36 @@ def load_job(root, job, check):
     return rows[0] if rows else None
 
 
+def local_receipt_hint(view, audit, timeframe):
+    """Read only receipt context. Opening and repair still validate the full report."""
+    from workbench.sources import FALLBACK_SOURCES
+    source = audit.get('source')
+    if source not in FALLBACK_SOURCES or not audit.get('scope_valid'):
+        return ''
+    if not any(g.get('category') == 'quality_pending' for g in audit['gaps']):
+        return ''
+    try:
+        rows = view.rows("""
+            SELECT json_extract(value, '$.boards') AS boards,
+                   json_extract(value, '$.asof') AS asof,
+                   json_extract(value, '$.timeframe') AS timeframe,
+                   json_type(value, ?) AS period
+            FROM meta WHERE key=?
+        """, ('$.periods.' + timeframe, source + '_integrity'))
+        if not rows:
+            return '缺少本地回执'
+        row = rows[0]
+        if set(json.loads(row['boards'] or '[]')) != set(audit['boards']):
+            return '本地回执对应其他板块'
+        if row['asof'] != audit['expected_day']:
+            return '本地回执日期已过期'
+        if not row['period'] and row['timeframe'] != timeframe:
+            return '本地回执未核验当前周期'
+    except (sqlite3.Error, ValueError, TypeError):
+        return '本地回执暂无法读取'
+    return ''
+
+
 def load_status(root, context, check):
     from .data import latest_market_date, latest_scan_date
     from workbench.readiness import audit_scope
@@ -154,4 +184,5 @@ def load_status(root, context, check):
     from .sync_status import activated_sync_coverage
     receipt = activated_sync_coverage(view, source, day, timeframe, market)
     check()
-    return dict(market=market, signal=signal, audit=audit, pending=count, sync_coverage=receipt)
+    return dict(market=market, signal=signal, audit=audit, pending=count, sync_coverage=receipt,
+                receipt_hint=local_receipt_hint(view, audit, timeframe))

@@ -368,6 +368,7 @@ class ToolBar(ttk.Frame):
         self.btn_sync.pack(side=tk.LEFT, padx=5)
         self.btn_integrity = ttk.Button(actions, text='完整性 / 补拉', width=12, command=self._show_tickflow_integrity,
                                         bootstyle='warning-outline', cursor='hand2')
+        self._integrity_tip = ToolTip(self.btn_integrity, text='查看本地缺口分类与补拉范围', wraplength=360)
         # Shared integrity entry; only UI preferences vary by source.
         ttk.Separator(actions, orient=tk.VERTICAL).pack(
             side=tk.LEFT, fill=tk.Y, padx=(8, 8), pady=3
@@ -533,7 +534,7 @@ class ToolBar(ttk.Frame):
         for value, trace in self._layout_traces:
             value.trace_remove("write", trace)
         self._layout_traces = []
-        for tip in self._status_tips:
+        for tip in [*self._status_tips, self._integrity_tip]:
             tip.leave()
         for reader in (self._source_reader, self._status_reader, self._job_reader):
             if reader:
@@ -942,11 +943,13 @@ class ToolBar(ttk.Frame):
         except Exception:
             audit = {}
         from .sync_status import activated_sync_coverage
-        from .background_status import display_store
-        receipt = activated_sync_coverage(display_store(self.store), self._display_source(), self._integrity_asof(), self._tf_var.get(), market)
-        return self._render_market_status(market, signal, boards, audit, sync_coverage=receipt)
+        from .background_status import display_store, local_receipt_hint
+        view = display_store(self.store)
+        receipt = activated_sync_coverage(view, self._display_source(), self._integrity_asof(), self._tf_var.get(), market)
+        return self._render_market_status(market, signal, boards, audit, sync_coverage=receipt,
+                                          receipt_hint=local_receipt_hint(view, audit, self._tf_var.get()))
 
-    def _render_market_status(self, market, signal, boards, audit, pending=None, sync_coverage=None):
+    def _render_market_status(self, market, signal, boards, audit, pending=None, sync_coverage=None, receipt_hint=""):
         readiness = format_scope_readiness(boards, audit)
         text = format_data_chain_status(market, signal, readiness)
         unverified = sum(g.get('category') == 'quality_pending' for g in audit.get('gaps', []))
@@ -958,8 +961,19 @@ class ToolBar(ttk.Frame):
                 from workbench.gap_review import pending_count
                 count=(pending if pending is not None else pending_count(self.store,audit,self._tf_var.get())) if audit.get('scope_valid') else 0
                 label=(f'缺口处理 {count}' if count else '缺口分类') if audit.get('scope_valid') else '范围待核验'
+                tip = '查看本地缺口分类与补拉范围'
                 if audit.get('scope_valid') and unverified:
                     label = f'本地待核验 {unverified}'
+                    tip = f'本地扫描资格待核验 {unverified} 只。'
+                    if self._display_source() == 'tickflow':
+                        tip = '「同步」的“已是最新”指云端成果。' + tip
+                    if receipt_hint:
+                        tip += f'{receipt_hint}，请先更新行情，再查看缺口分类。'
+                        text += f' · {receipt_hint}，请先更新行情'
+                    else:
+                        tip += '点击查看缺口分类。'
+                if hasattr(self, '_integrity_tip'):
+                    self._integrity_tip.text = tip
                 self.btn_integrity.configure(text=label)
                 self.btn_integrity.pack(side=tk.LEFT,padx=3,after=self.btn_sync)
             else:
@@ -993,7 +1007,7 @@ class ToolBar(ttk.Frame):
             self._status_snapshot = None
         if self._status_snapshot and self._status_snapshot[0] == context:
             item = self._status_snapshot[1]
-            return self._render_market_status(item['market'], item['signal'], context[1], item['audit'], item['pending'], item.get('sync_coverage'))
+            return self._render_market_status(item['market'], item['signal'], context[1], item['audit'], item['pending'], item.get('sync_coverage'), item.get('receipt_hint', ''))
         if self._status_reader is None:
             root = self.store.root
             self._status_reader = LatestRefresh(lambda value, check: load_status(root, value, check))
@@ -1004,6 +1018,8 @@ class ToolBar(ttk.Frame):
         text = SOURCES[context[0]]+' · 正在后台核对完整性；可继续查看已保存结果'
         self._mkt_var.set(text)
         self._header_data_var.set(text)
+        if hasattr(self, '_integrity_tip'):
+            self._integrity_tip.text = '正在核对本地完整性'
         self.btn_integrity.configure(text='完整性刷新中')
         if self._status_poll is None:
             self._status_poll = self.after(50, self._poll_status)
@@ -1021,7 +1037,7 @@ class ToolBar(ttk.Frame):
                     self.btn_integrity.configure(text='完整性待刷新')
                 else:
                     self._status_snapshot = (context, item)
-                    self._render_market_status(item['market'], item['signal'], context[1], item['audit'], item['pending'], item.get('sync_coverage'))
+                    self._render_market_status(item['market'], item['signal'], context[1], item['audit'], item['pending'], item.get('sync_coverage'), item.get('receipt_hint', ''))
             return
         self._status_poll = self.after(50, self._poll_status)
 
