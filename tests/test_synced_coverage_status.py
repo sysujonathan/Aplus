@@ -245,3 +245,49 @@ def test_old_package_notice_survives_async_coverage_on_import_and_repeat(publish
     finally:
         if bar._status_reader:
             bar._status_reader.close()
+
+
+@pytest.mark.parametrize('case, reason', [
+    ('expired', '日期已过期'), ('missing', '缺少'), ('boards', '其他板块'),
+    ('latest', '日期已过期'), ('fresh', ''),
+])
+def test_local_pending_before_click(activated, published, monkeypatch, case, reason):
+    desktop, _ = activated
+    boards = ['沪深主板']
+    context = ('tickflow', tuple(boards), ASOF, 'daily')
+    if case != 'missing':
+        report = dict(asof='2000-01-01' if case in ('expired', 'latest') else ASOF,
+                      boards=['创业板'] if case == 'boards' else boards,
+                      periods={'daily': load_status(desktop.root, context, lambda: None)['audit']},
+                      unchanged_repair_codes=[], repair_codes=[], unknown_history=[])
+        desktop.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',
+                        ('tickflow_integrity', json.dumps(report)))
+    before = desktop.rows("SELECT value FROM meta WHERE key='tickflow_integrity'")
+    if case == 'latest':
+        assert apply_sync_source(desktop, published[1])['status'] == 'up-to-date'
+    item = load_status(desktop.root, context, lambda: None)
+    assert not item['audit']['scan_allowed']
+    bar = Mock(store=desktop, _source_pending=False, _desktop_sync_running=False,
+               _desktop_sync_notice=(ASOF, '已是最新', None) if case == 'latest' else None,
+               _status_snapshot=(context, item), _integrity_tip=SimpleNamespace(text=''))
+    bar._status_key.return_value = context
+    bar._display_source.return_value = 'tickflow'
+    bar._tf_var.get.return_value = 'daily'
+    bar._integrity_asof.return_value = ASOF
+    bar._selected_boards.return_value = boards
+    bar._render_market_status.side_effect = lambda *args: ToolBar._render_market_status(bar, *args)
+    status = ToolBar._load_status_async(bar, False)
+    assert bar.btn_integrity.configure.call_args.kwargs['text'] == '本地待核验 1'
+    assert '本地扫描资格待核验 1' in status
+    assert '云端成果' in bar._integrity_tip.text
+    assert ('先更新行情' in bar._integrity_tip.text) == bool(reason)
+    assert reason in bar._integrity_tip.text
+    show = Mock()
+    monkeypatch.setattr('gui.tickflow_integrity.show_integrity', show)
+    ToolBar._show_tickflow_integrity(bar)
+    if reason:
+        show.assert_not_called()
+        assert '更新' in bar.set_status.call_args.args[0]
+    else:
+        show.assert_called_once()
+    assert desktop.rows("SELECT value FROM meta WHERE key='tickflow_integrity'") == before
