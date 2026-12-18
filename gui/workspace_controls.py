@@ -16,7 +16,7 @@ from .workspace_icons import control_icon, icon
 PERIOD_LABELS = {'m1':'1分钟', 'm5':'5分钟', 'm15':'15分钟', 'm30':'30分钟',
                  'm60':'1小时', 'm240':'4小时', 'daily':'日线', 'weekly':'周线', 'monthly':'月线'}
 QUICK_PERIODS = dict(zip(PERIOD_LABELS, ('1分','5分','15分','30分','1小时','4小时','天','周','月')))
-RANGE_PRESETS=('1天','5天','1个月','3个月','6个月','YTD','1年','5年','全部')
+RANGE_PRESETS=('1天','5天','1个月','3个月','6个月','YTD','1年','2年','默认','5年','全部')
 MAX_FAVORITE_LAYOUTS = 4
 
 
@@ -537,6 +537,9 @@ class WorkspaceControls:
                 'active':index==self.grid._active_slot,'multi':self.grid.layout_count>1}
 
     def command(self, kind, value=None):
+        if kind == 'rangePreset' and value in ('2年', '5年', '全部') and self.grid.layout_count == 9:
+            self.caption.set('九格请先放大图格再看长周期')
+            return False
         index = self.grid._active_slot
         if not 0 <= index < len(self.grid._slots):
             return False

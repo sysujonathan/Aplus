@@ -140,7 +140,7 @@ function saveViewState() {
   const view = replayActive && typeof preReplayView !== 'undefined' && preReplayView ? preReplayView :
     {count:viewCount,offset:viewOffset,priceZoom,priceCenterOffset,...window.aplusComparisonPriceView?.()};
   try { localStorage.setItem(tvStateKey+'-view', JSON.stringify({
-    revision:bridgeRevision, view:{count:view.count,offset:view.offset,
+    revision:bridgeRevision, view:{historyVersion:1,count:view.count,offset:view.offset,
       priceZoom:view.priceZoom,priceCenterOffset:view.priceCenterOffset}})); } catch (_) {}
 }
 
@@ -195,6 +195,10 @@ function loadPrototypeState() {
       const preference = JSON.parse(localStorage.getItem(tvStateKey+'-view') || 'null');
       if (preference && preference.revision === Number(chartBoot.revision || 0)) state.view = preference.view;
     } catch (_) {}
+    if (state.view?.historyVersion !== 1 && ['candidate','watch','holding'].includes(chartBoot.contextKind)) {
+      state.view = {historyVersion:1, count:DEFAULT_VISIBLE_BARS, offset:0, priceZoom:1, priceCenterOffset:0};
+      try { localStorage.setItem(tvStateKey+'-view',JSON.stringify({revision:Number(chartBoot.revision||0),view:state.view})); } catch (_) {}
+    }
     return state;
   }
   try { return JSON.parse(localStorage.getItem(tvStateKey) || '{}'); } catch (_) { return {}; }
@@ -224,7 +228,7 @@ function savePrototypeState(flushOnly = false) {
       objects: structuredClone(userObjects),
       templates: structuredClone(drawingTemplates),
       toolbar: { left: toolbar.style.left, top: toolbar.style.top, userMoved: typeof favoriteToolbarMoved==='undefined'?false:favoriteToolbarMoved },
-      view: {count:persistentView.count,offset:persistentView.offset,priceZoom:persistentView.priceZoom,priceCenterOffset:persistentView.priceCenterOffset},
+      view: {historyVersion:1,count:persistentView.count,offset:persistentView.offset,priceZoom:persistentView.priceZoom,priceCenterOffset:persistentView.priceCenterOffset},
       timeframe: persistentView.timeframe,
       replayMarks: window.aplusNamedReplayMarks?.() || [],
       replayDate: typeof replayBookmarkDate !== 'undefined' ? replayBookmarkDate : null
@@ -475,6 +479,10 @@ function saveFibTemplate(object) {
 }
 
 function objectVisibleAtTimeframe(object) {
+  // A nearest-bar fallback must never pin an unloaded trend endpoint to bar zero.
+  if (object.type === 'trend' && [object.a,object.b].some(point =>
+      point?.date && point.index === 0 && point.date < bars[0].date &&
+      chartCoordinates.indexForDate(bars,point.date,activeTimeframeUnit) < 0)) return false;
   if (object.type === 'pitchfork' && !globalThis.AplusPitchfork?.available(object)) return false;
   if (object.visibility?.[activeTimeframeUnit] === false) return false;
   if(object.type==='regressionTrend')return globalThis.window?.AplusRegression?.status(object).state==='ready';
@@ -1292,6 +1300,11 @@ function renderWorkspace(mode = 'all') {
   const levelTags = [];
   if (indicatorSettings.strategy_visible !== false && activeTimeframeUnit === evidenceUnit
       && (chartBoot.production || !replayActive || replayIndex >= focusIndex(57))) drawStrategyEvidence(ctx, canvas._view, levelTags);
+  if (levelTags.length && chartBoot.adjustment === '前复权') {
+    ctx.save(); ctx.fillStyle='#eab963'; ctx.font='12px sans-serif';
+    ctx.fillText('计划价沿用信号日口径，跨除权除息请核对',canvas._view.left+8,canvas._view.top+18);
+    ctx.restore();
+  }
   drawHoldingLevels(ctx, canvas._view, levelTags);
   if (typeof drawAutoVwap === 'function') drawAutoVwap(ctx, canvas._view);
   ctx.restore();
@@ -1434,10 +1447,10 @@ function drawStrategyEvidence(ctx, view, levelTags) {
     if (boIndex >= 0 && setupIndex >= 0 && (!replayActive || replayIndex >= setupIndex)
         && Number.isFinite(floor) && Number.isFinite(top) && top > floor) {
       const gapLeft = Math.max(left, xGlobal(boIndex) - candleWidth * .55);
-      const gapRight = Math.min(plotRight, xGlobal(Math.max(boIndex, setupIndex)) + candleWidth * .55);
+      const gapRight = Math.max(left, Math.min(plotRight, xGlobal(Math.max(boIndex, setupIndex)) + candleWidth * .55));
       ctx.save();
       ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.2; ctx.globalAlpha = .6;
-      ctx.setLineDash([6, 4]); ctx.strokeRect(gapLeft, y(top), gapRight - gapLeft, y(floor) - y(top));
+      ctx.setLineDash([6, 4]); if (gapRight > gapLeft) ctx.strokeRect(gapLeft, y(top), gapRight - gapLeft, y(floor) - y(top));
       ctx.setLineDash([]); ctx.globalAlpha = .6;
       ctx.beginPath(); ctx.moveTo(gapLeft, y(floor)); ctx.lineTo(plotRight, y(floor)); ctx.stroke();
       ctx.restore();
@@ -1456,9 +1469,11 @@ function drawStrategyEvidence(ctx, view, levelTags) {
       const floorIndex = evidence.gap_floor_date ? at(evidence.gap_floor_date) : boIndex;
       if (floorIndex >= 0) callout(ctx, 'Gap Floor', xGlobal(floorIndex), y(floor),
         Math.max(left + 5, xGlobal(floorIndex) - 32), y(floor) + 28);
-      callout(ctx, 'Gap', (gapLeft + gapRight) / 2, y((floor + top) / 2),
-        (gapLeft + gapRight) / 2 + 28, y(top) - 18);
-      registerRect('strategy-evidence', gapLeft, y(top), gapRight, y(floor));
+      if (gapRight > gapLeft) {
+        callout(ctx, 'Gap', (gapLeft + gapRight) / 2, y((floor + top) / 2),
+          (gapLeft + gapRight) / 2 + 28, y(top) - 18);
+        registerRect('strategy-evidence', gapLeft, y(top), gapRight, y(floor));
+      }
     }
     (evidence.prior_open_gaps || []).forEach(gap => {
       const index = at(gap.date);if(index < 0 || (replayActive && replayIndex < setupIndex))return;
@@ -3186,6 +3201,48 @@ document.querySelector('#navZoomOut').addEventListener('click', () => zoomAround
 document.querySelector('#navZoomIn').addEventListener('click', () => zoomAround(.8, .5));
 document.querySelector('#navMoveLeft').addEventListener('click', () => panChart(Math.max(1, Math.round(viewCount * .12))));
 document.querySelector('#navMoveRight').addEventListener('click', () => panChart(-Math.max(1, Math.round(viewCount * .12))));
+let historyRangeRequest = 0;
+async function applyHistoryRange(label) {
+  const request = ++historyRangeRequest;
+  stopPanInertia();
+  const token = chartBoot.sessionToken, unit = activeTimeframeUnit;
+  const end = bars[replayIndex].date.slice(0,10);
+  const start = new Date(end + 'T00:00:00Z');
+  if (label === '默认') return resetChartView();
+  if (label === 'YTD') start.setUTCMonth(0,1);
+  else if (label.endsWith('天')) start.setUTCDate(start.getUTCDate()-parseInt(label)+1);
+  else if (label !== '全部') {
+    const day = start.getUTCDate();
+    start.setUTCDate(1);
+    start.setUTCMonth(start.getUTCMonth()-parseInt(label)*(label.endsWith('年')?12:1));
+    const last = new Date(Date.UTC(start.getUTCFullYear(),start.getUTCMonth()+1,0));
+    start.setUTCDate(Math.min(day,last.getUTCDate()));
+  }
+  const cutoff = label === '全部' ? '' : start.toISOString().slice(0,10);
+  const plot = canvas._view;
+  const capacity = Math.max(18,Math.floor((plot.width-plot.left-plot.right)/1.25)-DEFAULT_RIGHT_MARGIN_BARS);
+  while (!replayActive && bars[0].date.slice(0,10)>cutoff && bars.length<capacity) {
+    const before = bars[0].date;
+    await loadOlderHistoryNearEdge(cutoff || '0001-01-01');
+    if (request !== historyRangeRequest || token !== chartBoot.sessionToken ||
+        activeTimeframeUnit !== unit || replayActive || closingWorkspace) return;
+    if (before === bars[0].date) break;
+  }
+  const first = bars.findIndex(row=>row.date.slice(0,10)>=cutoff);
+  const requested = replayIndex+1-Math.max(0,first);
+  RIGHT_MARGIN_BARS = DEFAULT_RIGHT_MARGIN_BARS;
+  viewCount = Math.min(replayIndex+1,capacity,Math.max(1,requested));
+  viewOffset = priceCenterOffset = 0;
+  priceZoom = 1;
+  renderWorkspace(); saveViewState();
+  const limited = requested>capacity ? ' · 格宽受限，请放大图格' :
+    cutoff && bars[0].date.slice(0,10)>cutoff ? ' · 仅显示可用历史' : '';
+  showToast(`${label} · ${bars[replayIndex+1-viewCount].date} 至 ${end}${limited}`);
+}
+
+document.querySelectorAll('.rangebar nav button').forEach(button =>
+  button.addEventListener('click',()=>applyHistoryRange(button.textContent)));
+
 document.querySelector('#navReset').addEventListener('click', resetChartView);
 
 canvas.addEventListener('dblclick', event => {
@@ -4065,9 +4122,9 @@ window.aplusApplyLiveBars = payload => {
       const prefix = overlaps ? previous.filter(row => row.date < rows[0].date) : [];
       const retained = prefix.concat(rows).slice(-8000);
       const current = chartBoot.series[unit];
-      const firstShown = overlaps && current?.length > 300 ? current[0].date : null;
+      const firstShown = overlaps && current?.length > 500 ? current[0].date : null;
       const keepFrom = firstShown ? retained.findIndex(row => row.date >= firstShown) : -1;
-      const recentFrom = Math.max(0, retained.length - 300);
+      const recentFrom = Math.max(0, retained.length - 500);
       displayed = retained.slice(keepFrom < 0 ? recentFrom : Math.min(keepFrom, recentFrom));
       chartBoot.minuteHistory[unit] = retained;
     }
