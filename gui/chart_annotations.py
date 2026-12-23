@@ -92,6 +92,10 @@ def gap_annotation_frame(frame, payload, strategy_type):
     if not len(matches):
         return None
     position = int(matches[0])
+    entry = _number(payload.get('entry'))
+    if entry is not None:
+        column = 'entry_struct_gap' if prefix == 'struct_gap' else 'entry_' + prefix
+        data.loc[position, column] = entry
     exact_columns = [prefix + suffix for suffix in ('_floor_exact', '_prior_low', '_top_exact')]
     stop, target = _number(payload.get('stop')), _number(payload.get('target'))
     if all(column in data and pd.notna(data.loc[position, column]) for column in exact_columns):
@@ -124,10 +128,6 @@ def gap_annotation_frame(frame, payload, strategy_type):
         return None
     for column, value in zip(exact_columns, (floor, prior, top)):
         data.loc[position, column] = value
-    entry = _number(payload.get('entry'))
-    if entry is not None:
-        column = 'entry_struct_gap' if prefix == 'struct_gap' else 'entry_' + prefix
-        data.loc[position, column] = entry
     # 仅标注副本定位原突破，不能被原形态之后的突破抢走丈量窗口。
     data.loc[bo+1:position, bo_column] = False
     return data
@@ -191,12 +191,13 @@ def info_panel_lines(payload, info, frame, open_gap_count=0):
     stop = _number(payload.get("stop") if payload.get("stop") is not None else info.get("sl"))
     target = _number(payload.get("target") if payload.get("target") is not None else info.get("tp1"))
     prices = []
+    places = 3 if payload.get('price_tick') == .001 else 2
     if entry is not None:
-        prices.append(f"Entry {entry:.2f}")
+        prices.append(f"Entry {entry:.{places}f}")
     if stop is not None:
-        prices.append(f"SL {stop:.2f}")
+        prices.append(f"SL {stop:.{places}f}")
     if target is not None:
-        prices.append(f"TP1 {target:.2f}")
+        prices.append(f"TP1 {target:.{places}f}")
     if entry is not None and stop is not None and target is not None and entry > stop:
         prices.append(f"({(target - entry) / (entry - stop):.2f}R)")
 

@@ -119,7 +119,7 @@ def old_scan(tmp_path,source,with_signal):
 
 @pytest.mark.parametrize('source',['baostock','tickflow','tencent'])
 @pytest.mark.parametrize('with_signal',[False,True])
-def test_v363_actual_cache_recalculates_mtr_only_and_preserves_history(tmp_path,monkeypatch,source,with_signal):
+def test_v363_cache_reprices_live_plans_once_and_preserves_history(tmp_path,monkeypatch,source,with_signal):
     store,baseline = old_scan(tmp_path,source,with_signal)
     spec = baseline['spec']; did = spec['datasets'][0]; day = spec['asof']
     before = store.rows('SELECT * FROM observations')
@@ -132,7 +132,9 @@ def test_v363_actual_cache_recalculates_mtr_only_and_preserves_history(tmp_path,
     assert all(versions[k] == baseline['versions'][k] for k in IDS[1:])
     assert scan_engine_version(include_frozen=False) != baseline['engine']  # PR45 output guard remains bound.
     compatible = compatible_engines([entries[k] for k in IDS])
-    assert compatible == {k:baseline['engine'] for k in IDS[1:]}
+    # The MTR-only bridge cannot import pre-trigger entries for any strategy.
+    assert set(compatible) == set(IDS[1:])
+    assert baseline['engine'] not in compatible.values()
     # No new complete judgment yet: archived MTR history is NOT called no-signal.
     assert load_candidates(store,'daily',source,tuple(day.split('-')))['MTR_MASTER'][0]['observation_id']==old_mtr['id']
     set_pattern(monkeypatch,with_signal)
@@ -149,8 +151,8 @@ def test_v363_actual_cache_recalculates_mtr_only_and_preserves_history(tmp_path,
         row = wait_for(store,service.submit('scan',spec))
         report = json.loads(row['result'])
         assert row['status']=='completed',row['result']
-        assert calls == ['MTR_MASTER']
-        assert report['calculated']==1 and report['reused']==2
+        assert sorted(calls) == sorted(IDS)
+        assert report['calculated']==3 and report['reused']==0
         assert not report.get('stage_reused')
         grouped = load_candidates(store,'daily',source,tuple(day.split('-')))
         if with_signal:

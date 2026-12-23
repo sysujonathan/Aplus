@@ -10,8 +10,9 @@ from decimal import Decimal
 
 import numpy as np
 
-from .prices import (grid_offset_tick, offset_tick, reaches_entry_tick,
-                     reaches_grid_entry, tick_size)
+from .prices import (grid_offset_tick, instrument_type_of, offset_tick, plan_risk,
+                     reaches_entry_tick, reaches_grid_entry, tick_size,
+                     two_r_target as _two_r_target)
 from .store import ROOT, digest
 
 
@@ -39,16 +40,6 @@ def _number(value):
         return value if math.isfinite(value) else None
     except (TypeError, ValueError):
         return None
-
-
-def _two_r_target(entry, stop, tick):
-    """Return exactly two planned risks from already grid-aligned prices."""
-    unit = Decimal(str(tick))
-    entry_value, stop_value = Decimal(str(entry)), Decimal(str(stop))
-    target = entry_value + 2 * (entry_value - stop_value)
-    if target / unit != (target / unit).to_integral_value():
-        raise ValueError('网格化 Entry／SL 未能生成精确 2R 价位')
-    return float(target)
 
 
 def _positions(frame, column):
@@ -138,7 +129,7 @@ def project_plan(frame, structure, code=None, *, lookback=60, wait_bars=TIMEOUT)
         return plan
     ref_high = float(frame.iloc[signal_pos].high)
     code = code or frame.attrs.get('code')
-    instrument_type = frame.attrs.get('instrument_type')
+    instrument_type = frame.attrs.get('instrument_type') or (instrument_type_of(code) if code else None)
     tick = tick_size(code, ref_high, instrument_type=instrument_type)
     plan.update(price_tick=tick, price_decimals=max(0, -Decimal(str(tick)).as_tuple().exponent))
     state, reason, end_pos = 'PENDING', '', len(frame) - 1
@@ -177,12 +168,13 @@ def project_plan(frame, structure, code=None, *, lookback=60, wait_bars=TIMEOUT)
     sl1 = grid_offset_tick(code, ref_low, -1, instrument_type=instrument_type)
     risk = entry - stop
     formal_target = _two_r_target(entry, stop, tick)
-    plan.update(entry_reference_high=ref_high, entry_reference_date=dates[-1],
+    # The current tracking high can move down after the original H2 bar.
+    plan.update(plan_risk(entry, stop, tick))
+    plan.update(reference_high=ref_high, entry_reference_high=ref_high, entry_reference_date=dates[-1],
                 sl1_reference_low=ref_low, sl1_reference_date=dates[low_pos],
                 entry_plan_price=entry, sl_plan_price=stop, sl1_plan_price=sl1,
-                tp_plan_price=formal_target,
+                tp_plan_price=formal_target, two_r_target=formal_target,
                 entry=entry, stop=stop, target=formal_target,
-                initial_risk_pct=risk / entry * 100 if 0 < stop < entry else None,
                 tp_r_multiple=(formal_target - entry) / risk if 0 < stop < entry < formal_target else None,
                 mm_r_multiple=(target - entry) / risk if 0 < stop < entry < target else None)
     return plan
