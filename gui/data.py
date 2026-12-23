@@ -231,11 +231,11 @@ def candidate_source_status(store):
 
 
 def _snapshot_candidates(store, timeframe, source, asof_filter):
-    from workbench.snapshot import load_snapshot
+    from workbench.snapshot import PRE_TRIGGER_ENGINE, load_snapshot
     directory = os.environ.get("APLUS_SNAPSHOT_DIR")
     url = os.environ.get("APLUS_SNAPSHOT_URL")
     if directory:
-        snapshot = load_snapshot(Path(directory).expanduser() / "snapshot.json")
+        snapshot = load_snapshot(Path(directory).expanduser() / "snapshot.json", for_display=True)
     else:
         if urlparse(url).scheme not in ("http", "https"):
             raise ValueError("快照地址须使用 HTTP/HTTPS")
@@ -247,7 +247,7 @@ def _snapshot_candidates(store, timeframe, source, asof_filter):
         with tempfile.TemporaryDirectory(prefix="aplus-snapshot-") as temporary:
             path = Path(temporary) / "snapshot.json"
             path.write_bytes(content)
-            snapshot = load_snapshot(path)
+            snapshot = load_snapshot(path, for_display=True)
     if snapshot["timeframe"] != timeframe or (source and source != snapshot["source"]):
         raise ValueError("快照来源或周期与当前候选页不符")
     if asof_filter:
@@ -268,6 +268,8 @@ def _snapshot_candidates(store, timeframe, source, asof_filter):
     _candidate_sources[str(store.root)] = (
         f"服务端快照 · {snapshot['asof']} · {snapshot['generated_at']}"
     )
+    if snapshot['engine_version'] == PRE_TRIGGER_ENGINE:
+        _candidate_sources[str(store.root)] += ' · 旧版入场口径（仅 GAP H2 已含一跳）'
     return grouped
 
 

@@ -584,3 +584,20 @@ def test_missing_receipt_engine_uses_same_snapshot_anchor(store, tmp_path):
     out = write_snapshot(store, ASOF, tmp_path / "fallback-anchor")
     assert load_snapshot(out / "snapshot.json")["engine_version"] == scan_engine_version(
         include_frozen=False)
+
+
+def test_pre_trigger_snapshot_is_display_only(store, tmp_path, monkeypatch):
+    from gui.data import load_candidates, candidate_source_status
+    from workbench.snapshot import PRE_TRIGGER_ENGINE, snapshot_digest
+    path = _client_package(store, tmp_path, monkeypatch) / 'snapshot.json'
+    data = json.loads(path.read_text(encoding='utf-8'))
+    data['engine_version'] = PRE_TRIGGER_ENGINE
+    data['sha256'] = snapshot_digest(data)
+    path.write_text(json.dumps(data), encoding='utf-8')
+    with pytest.raises(ValueError, match='版本锚'):
+        load_snapshot(path)
+    groups = load_candidates(store, source='tickflow', asof_filter=tuple(ASOF.split('-')))
+    rows = [row['payload'] for group in groups.values() for row in group]
+    assert sorted(row['entry'] for row in rows) == [3.85, 17.63]
+    assert all('reference_high' not in row for row in rows)
+    assert '旧版入场口径' in candidate_source_status(store)

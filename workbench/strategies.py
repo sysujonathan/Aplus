@@ -189,8 +189,9 @@ def _number(value):
         return None
 
 
-def _setup_date(instance, df, meta):
-    last = df.iloc[-1]
+def _setup_date(instance, df, meta, last=None):
+    if last is None:
+        last = df.iloc[-1]
     idx = _number(last.get('mtr_signal_bar_idx'))
     if idx is not None and 0 <= idx < len(df):
         return str(df.iloc[int(idx)].date)
@@ -238,6 +239,11 @@ def signal_at_end(spec, frame, with_rating=True, *, plan_prices=True, prepared=N
     entry, stop = price('entry'), price('sl')
     targets = meta.get('active_tp_columns') or meta.get('tp_columns', [])
     target = _number(row.get(targets[0])) if targets else None
+    plan = {}
+    if plan_prices:
+        from .prices import signal_plan
+        plan = signal_plan(spec.id, frame.attrs, entry, stop, target)
+        entry, target = plan.get('entry', entry), plan.get('target', target)
     warning = ''
     if entry is None or stop is None or target is None or not 0 < stop < entry < target:
         warning = '策略未给出有效的做多入场/止损/目标组合；保留信号供人工分析，不自动补造交易价格'
@@ -249,9 +255,10 @@ def signal_at_end(spec, frame, with_rating=True, *, plan_prices=True, prepared=N
             rating = obj.to_dict() if obj is not None else None
         except Exception as exc:
             warning += f' 评级失败：{exc}'
-    payload = {'asof':str(row.date), 'setup_date':_setup_date(instance,df,meta),
+    payload = {'asof':str(row.date), 'setup_date':_setup_date(instance,df,meta,row),
                'entry':entry,'stop':stop,'target':target,'score':score,'rating':rating,
                'close':float(row.close), 'warning':warning}
+    payload.update(plan)
     close_position_column = meta.get('signal_close_position_column')
     close_position_minimum = _number(meta.get('signal_close_position_min'))
     close_position = _number(row.get(close_position_column, '')) if close_position_column else None

@@ -76,6 +76,11 @@ EXTRA_PLAN_KEYS = (
     "initial_risk_pct",
     "tp_r_multiple",
     "price_tick",
+    "price_decimals",
+    "reference_high",
+    "mm_r_multiple",
+    "two_r_target",
+    "abandon_price",
 )
 
 
@@ -338,17 +343,19 @@ def render_html(snapshot):
     for hit in hits:
         plan = hit.get("plan") or {}
         risk = plan.get("initial_risk_pct")
+        places = 3 if plan.get("price_tick") == .001 else 2
         rows.append(
             "<tr><td>{code}</td><td>{name}</td><td>{strategy}</td>"
-            "<td>{setup}</td><td>{entry}</td><td>{stop}</td><td>{target}</td>"
+            "<td>{setup}</td><td>{reference}</td><td>{entry}</td><td>{stop}</td><td>{target}</td>"
             "<td>{risk}</td></tr>".format(
                 code=_esc(hit["code"]),
                 name=_esc(hit.get("name") or "—"),
                 strategy=_esc(hit["strategy"]),
                 setup=_esc(hit["setup_date"]),
-                entry=_fmt(hit.get("entry")),
-                stop=_fmt(hit.get("stop")),
-                target=_fmt(hit.get("target")),
+                reference=_fmt(plan.get("reference_high"), places),
+                entry=_fmt(hit.get("entry"), places),
+                stop=_fmt(hit.get("stop"), places),
+                target=_fmt(hit.get("target"), places),
                 risk=_fmt(risk, 2) + "%" if risk is not None else "—",
             )
         )
@@ -379,7 +386,7 @@ th{{background:#f0f0f0}}h1{{font-size:20px}}h2{{font-size:16px;margin-top:24px}}
 <ul>{notes}</ul>
 <h2>命中（{hits}）</h2>
 <table><tr><th>代码</th><th>名称</th><th>策略</th><th>建仓日</th>
-<th>入场</th><th>止损</th><th>目标</th><th>初始风险</th></tr>
+<th>参考高</th><th>入场</th><th>止损</th><th>目标</th><th>初始风险</th></tr>
 {rows}</table>
 <h2>排除清单（共 {excluded_count} 只，列出前 {shown} 只）</h2>
 <details><summary>展开查看</summary><ul>{excluded_rows}</ul></details>
@@ -471,7 +478,11 @@ def _package_charts(store, snapshot, out):
     return charts, errors
 
 
-def load_snapshot(path, *, today=None):
+# Only the candidate viewer may display pre-trigger snapshots from 5014c2f.
+PRE_TRIGGER_ENGINE = '8d50337869f7c8ca6944e1f59d70a678020a2716538b250a79b36542a7f2d859'
+
+
+def load_snapshot(path, *, today=None, for_display=False):
     """Validate SHA, local anchors, receipt set and freshness (seven calendar days)."""
     data = _read_json(Path(path).read_text(encoding="utf-8"), f"快照 {path}")
     if not isinstance(data, dict) or data.get("kind") != SNAPSHOT_KIND:
@@ -488,8 +499,10 @@ def load_snapshot(path, *, today=None):
     if data.get("sha256") != snapshot_digest(data):
         raise ValueError("快照 SHA 校验失败")
     # Service scan receipts exclude frozen files; verify their digest separately.
-    if (data["engine_version"] != scan_engine_version(include_frozen=False)
-            or data["frozen_digest"] != verify_frozen()):
+    engines = {scan_engine_version(include_frozen=False)}
+    if for_display:
+        engines.add(PRE_TRIGGER_ENGINE)
+    if data["engine_version"] not in engines or data["frozen_digest"] != verify_frozen():
         raise ValueError("快照版本锚不符")
     ids = data["observation_ids"]
     if not all(isinstance(oid, str) and oid for oid in ids) or len(set(ids)) != len(ids):

@@ -92,3 +92,49 @@ def reaches_grid_entry(code, reference_high, current_high, *, instrument_type=No
     entry = Decimal(str(grid_offset_tick(
         code, reference_high, 1, instrument_type=instrument_type)))
     return high >= entry
+
+
+def two_r_target(entry, stop, tick=None):
+    """Require an exact grid target only for plans with grid-aligned stops."""
+    buy, anchor = Decimal(str(entry)), Decimal(str(stop))
+    target = buy + 2 * (buy - anchor)
+    if tick is not None and target % Decimal(str(tick)):
+        raise ValueError('网格化 Entry／SL 未能生成精确 2R 价位')
+    return float(target)
+
+
+def plan_risk(entry, stop, tick):
+    """Keep the structural stop intact, including adjusted off-grid lows."""
+    if stop is None or not 0 < stop < entry:
+        return {}
+    buy, anchor, unit = (Decimal(str(value)) for value in (entry, stop, tick))
+    risk = buy - anchor
+    limit = ((buy + risk / 2) / unit).to_integral_value(rounding=ROUND_FLOOR) * unit
+    return dict(initial_risk_pct=float(100 * risk / buy), abandon_price=float(limit))
+
+
+def signal_plan(strategy, attrs, reference, stop, target):
+    """Project frozen signal prices into a live buy stop, never into research."""
+    two_r = strategy in ('STRATEGY_AWIL', 'MTR_MASTER')
+    if not two_r and strategy not in ('STRATEGY_3K', 'STRATEGY_STRUCTURAL_GAP',
+                                      'STRATEGY_GAP_PINBAR', 'STRATEGY_MONTHLY_RANGE_BREAK'):
+        return {}
+    if reference is None or reference <= 0:
+        return {}
+    code = attrs.get('code')
+    kind = attrs.get('instrument_type') or (instrument_type_of(code) if code else None)
+    tick = tick_size(code, reference, instrument_type=kind)
+    entry = grid_offset_tick(code, reference, 1, instrument_type=kind)
+    plan = plan_risk(entry, stop, tick)
+    plan.update(reference_high=reference, entry=entry, price_tick=tick,
+                price_decimals=-Decimal(str(tick)).as_tuple().exponent,
+                plan_version='signal-high-trigger-v1')
+    if 'initial_risk_pct' in plan:
+        plan['two_r_target'] = two_r_target(entry, stop)
+    if target is not None and 'two_r_target' in plan:
+        if two_r:
+            plan.update(target=plan['two_r_target'], tp_r_multiple=2.)
+        else:
+            multiple = (target - entry) / (entry - stop)
+            plan.update(target=target, mm_target=target, mm_r_multiple=multiple, tp_r_multiple=multiple)
+    return plan
