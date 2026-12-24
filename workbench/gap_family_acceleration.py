@@ -7,6 +7,7 @@ import platform
 import sys
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -87,6 +88,12 @@ def _store_contract_sha(source=None):
     """Hash only cache, event and fuse persistence behavior."""
     if source is None:
         source = (ROOT / 'workbench/store.py').read_text(encoding='utf-8')
+    return _contract_digest(source)
+
+
+@lru_cache(maxsize=1)
+def _contract_digest(source):
+    # Binding and controller checks read fresh source but can share its AST work.
     tree = ast.parse(source)
     functions = {node.name: node for node in tree.body
                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
