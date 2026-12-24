@@ -7,7 +7,8 @@ from zipfile import ZipFile
 import pytest
 
 from gui.data import load_candidates, load_observation_candles
-from tests.test_desktop_sync import ASOF, NEXT, edit, sample
+from tests.test_desktop_sync import ASOF, NEXT, PREVIOUS, edit, sample
+from tools.prepare_sync_delivery import prepare
 from tools.publish_sync_delivery import LocalRehearsal, publish
 from workbench.sources import calendar_file, directory_date, directory_file
 from workbench.store import Store, digest, dumps
@@ -45,6 +46,75 @@ def _copy_revision(src, tmp_path, number, *, day=ASOF):
     shutil.copytree(src, out)
     edit(out, lambda manifest: manifest.update(generated_at=f'{day}T12:00:0{number}+00:00'))
     return out
+
+
+def _prior_source(source, tmp_path, **changes):
+    prior = _copy_revision(source, tmp_path, 1, day=PREVIOUS)
+    calendar = 'sources/tickflow/trading_calendar.json'
+    body = dumps(dict(start=PREVIOUS, end=PREVIOUS, trading_days=[PREVIOUS])).encode()
+    (prior / calendar).write_bytes(body)
+    fields = dict(asof=PREVIOUS, universe_date=PREVIOUS, datasets=[], observations=[],
+                  calendar=dict(path=calendar, sha256=digest(body)))
+    fields.update(changes)
+    edit(prior, lambda m: m.update(fields))
+    return prior
+
+
+def test_engine_upgrade_requires_new_approved_baseline(delivery, tmp_path, monkeypatch):
+    from tools.runner.publish_approved_sync import load_request
+
+    server, desktop, source, remote, receipts, stage, send = delivery
+    old = _prior_source(source, tmp_path, engine='a' * 64)
+    send(stage(old))
+    with monkeypatch.context() as patch:
+        patch.setattr('workbench.sync_client.scan_engine_version', lambda: 'a' * 64)
+        assert apply_sync_source(desktop, remote)['status'] == 'applied'
+    before = desktop.path.read_bytes()
+    rejected = apply_sync_source(desktop, remote)
+    assert rejected['status'] == 'rejected'
+    assert '等待发布方' in rejected['message'] and '更新桌面程序' not in rejected['message']
+    assert desktop.path.read_bytes() == before
+
+    previous = remote / 'latest.json'
+    original = previous.read_bytes()
+    pending = tmp_path / 'pending'
+    prepare(server.root, ASOF, pending, versioned=True, parent_source=old,
+            previous=previous, recovery=True)
+    request = load_request(pending)
+    assert '计算引擎变更' in request['baseline_reason']
+    assert request['package']['parent'] is None and request['fallback'] is None
+    assert json.loads((pending / 'latest.json').read_bytes())['chain'] == [request['package']]
+    assert previous.read_bytes() == original
+    publish(pending, LocalRehearsal(remote), receipts, lambda sha: sha == request['pointer_sha256'])
+    for client in (desktop, Store(tmp_path / 'fresh')):
+        assert apply_sync_source(client, remote)['status'] == 'applied'
+        assert {r['observation_id'] for rows in load_candidates(client, 'daily').values()
+                for r in rows} == {'obs-0', 'obs-1'}
+
+
+@pytest.mark.parametrize('case', ['normal', 'wrong-tip', 'same-day', 'frozen'])
+def test_engine_rollover_keeps_incremental_guards(delivery, tmp_path, case):
+    server, _, source, _, _, stage, _ = delivery
+    old = _prior_source(source, tmp_path)
+    if case != 'normal':
+        edit(old, lambda m: m.update(engine='a' * 64))
+    if case == 'same-day':
+        edit(old, lambda m: m.update(asof=ASOF))
+    if case == 'frozen':
+        edit(old, lambda m: m.update(frozen_sha256='b' * 64))
+    entry = stage(old)
+    if case == 'wrong-tip':
+        edit(old, lambda m: m.update(engine='c' * 64))
+    out = tmp_path / 'pending'
+    options = dict(versioned=True, parent_source=old, previous=entry[0] / 'latest.json', recovery=True)
+    if case == 'normal':
+        request = prepare(server.root, ASOF, out, **options)
+        assert request['package']['parent'] == entry[1]['version']
+        assert request['fallback']['parent'] is None and 'baseline_reason' not in request
+    else:
+        with pytest.raises(ValueError, match='父版本完整源与已发布|引擎切换要求'):
+            prepare(server.root, ASOF, out, **options)
+        assert not out.exists()
 
 
 def test_approved_upload_verifies_and_activates_last(delivery):

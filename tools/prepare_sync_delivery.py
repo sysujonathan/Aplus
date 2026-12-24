@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from workbench.market import completed_date
 from workbench.snapshot import ReadOnlyStore, load_snapshot, snapshot_digest
 from workbench.store import digest, dumps
-from workbench.sync_packages import write_latest, write_package
+from workbench.sync_packages import is_sha, load_latest, manifest_files, write_latest, write_package
 from workbench.sync_source import write_sync_source
 
 TARGET_FOLDER_ID = '1CpQsi8WdmouMv6T5EaK-JMG4OiZofuJo'
@@ -44,6 +44,28 @@ def delivery_files(source):
     # Manifest always goes last, after every declared artifact is verified remotely.
     return manifest, [files[k] for k in sorted(files)] + [
         dict(path='manifest.json', bytes=path.stat().st_size, sha256=digest(path.read_bytes()))]
+
+
+def _delivery_parent(manifest, parent_source, previous):
+    """Start a fresh baseline only for a verified, later-day engine transition."""
+    if (parent_source is None) != (previous is None):
+        raise ValueError('增量备包必须同时提供已发布 latest 与父版本完整源')
+    if parent_source is None:
+        return None, None
+    raw = Path(previous).read_bytes()
+    tip = load_latest(raw)['chain'][-1]
+    parent = json.loads((Path(parent_source) / 'manifest.json').read_bytes())
+    manifest_files(parent)
+    if (parent['sha256'], parent['asof']) != (tip['version'], tip['asof']):
+        raise ValueError('父版本完整源与已发布 latest 不一致')
+    if parent['engine'] == manifest['engine']:
+        return parent_source, raw
+    if (not is_sha(parent['engine']) or not is_sha(manifest['engine'])
+            or parent['asof'] >= manifest['asof']
+            or any(parent[k] != manifest[k] for k in ('source', 'timeframe', 'frozen_sha256'))):
+        raise ValueError('引擎切换要求更晚交易日、相同行情来源、周期与冻结策略')
+    # A fresh desktop must never need the old engine to reconstruct this package.
+    return None, None
 
 
 def prepare(runtime, asof, out, *, versioned=False, parent_source=None, previous=None, recovery=False):
@@ -80,12 +102,10 @@ def prepare(runtime, asof, out, *, versioned=False, parent_source=None, previous
             for record in files:
                 bundle.write(source / record['path'], record['path'])
         if versioned:
-            if (parent_source is None) != (previous is None):
-                raise ValueError('增量备包必须同时提供已发布 latest 与父版本完整源')
-            package = write_package(source, temporary, parent_source)
-            fallback = write_package(source, temporary) if recovery and parent_source else None
-            pointer_sha = write_latest(temporary, package, Path(previous).read_bytes() if previous else None,
-                                       fallback)
+            base, prior = _delivery_parent(manifest, parent_source, previous)
+            package = write_package(source, temporary, base)
+            fallback = write_package(source, temporary) if recovery and base is not None else None
+            pointer_sha = write_latest(temporary, package, prior, fallback)
         request = dict(status='awaiting-human-upload-approval', asof=asof,
                        target_folder_id=TARGET_FOLDER_ID, expected_parent_id=TARGET_PARENT_ID,
                        source=str(out / 'source'), manifest_digest=manifest['sha256'],
@@ -96,6 +116,8 @@ def prepare(runtime, asof, out, *, versioned=False, parent_source=None, previous
                        instructions='监督方先发起真实上传审批卡；批准后按 upload-files.csv 上传 source 内容到目标根目录，'
                                     '逐文件校验后最后替换 manifest.json；ZIP 仅供运输，须解包。此文件不是审批凭据。')
         if versioned:
+            if parent_source is not None and base is None:
+                request['baseline_reason'] = '计算引擎变更，本交易日使用独立完整基线'
             request.update(pointer_sha256=pointer_sha, package=package, fallback=fallback,
                            instructions='监督方发起真实上传审批并绑定 latest SHA；按版本包发布流程上传、'
                                         '远端核验后最后切换 latest.json。此文件不是审批凭据。')

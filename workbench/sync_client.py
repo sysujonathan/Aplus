@@ -181,7 +181,13 @@ def sync_age_days(asof):
     return (datetime.now(timezone(timedelta(hours=8))).date() - date.fromisoformat(asof)).days
 
 
+class _AppliedEngineMismatch(ValueError):
+    """The selected source still points at the version activated before upgrade."""
+
+
 def _rejection_reason(exc):
+    if isinstance(exc, _AppliedEngineMismatch):
+        return '同步源仍是已保存的旧引擎版本。请等待发布方提供匹配当前引擎的新数据包后再同步。'
     if isinstance(exc, OSError) and exc.errno == ENOSPC:
         return '本地磁盘空间不足；释放空间后重试'
     if isinstance(exc, FileNotFoundError):
@@ -214,9 +220,11 @@ def _validate_manifest(manifest):
     _validate_manifest_compatibility(manifest)
 
 
-def _validate_manifest_compatibility(manifest):
-    if manifest['engine'] != scan_engine_version() or manifest['frozen_sha256'] != frozen_sha256():
-        raise ValueError(f"version mismatch: source={manifest['engine']}/{manifest['frozen_sha256']}, local={scan_engine_version()}/{frozen_sha256()}")
+def _validate_manifest_compatibility(manifest, *, already_applied=False):
+    engine, frozen = scan_engine_version(), frozen_sha256()
+    if manifest['engine'] != engine or manifest['frozen_sha256'] != frozen:
+        error = _AppliedEngineMismatch if already_applied and manifest['frozen_sha256'] == frozen else ValueError
+        raise error(f"version mismatch: source={manifest['engine']}/{manifest['frozen_sha256']}, local={engine}/{frozen}")
     if manifest['source'] != 'tickflow' or manifest['timeframe'] != 'daily':
         raise ValueError('unsupported source/timeframe')
 

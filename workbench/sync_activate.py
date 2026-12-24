@@ -194,7 +194,7 @@ def prepare_activation(store, remote, saved, validate, validate_day, report):
     if active == target['version'] and active_manifest:
         if active_manifest['asof'] != target['asof']:
             raise ValueError('同步源本地版本与版本链日期不一致')
-        validate(active_manifest)
+        validate(active_manifest, already_applied=True)
         report('校验已应用版本', force=True)
         for number, (name, row) in enumerate(active_files.items(), 1):
             report(f'校验已应用版本 {number}/{len(active_files)}')
