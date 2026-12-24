@@ -23,6 +23,9 @@ from workbench.store import digest, dumps
 from workbench.strategies import catalog, prepare_indicators, scan_engine_version, signal_at_end
 
 
+pytestmark = pytest.mark.usefixtures('verified_acceleration_runtime')
+
+
 def generated_bars(seed=7, rows=180):
     rng = np.random.default_rng(seed)
     close = 20 + np.cumsum(rng.normal(0, 0.18, rows))

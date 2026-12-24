@@ -1,4 +1,4 @@
-"""Explicit per-user authorization for normal accelerated startup; no database writes."""
+"""Local preferences and persistent fuse checks for normal accelerated startup; no database writes."""
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import platform
+import re
 import sqlite3
 import sys
 import uuid
@@ -37,7 +38,7 @@ def profile_path():
 
 
 def startup_binding():
-    # A startup-policy change cannot silently reuse an older approval.
+    # Retained for schema-1 snapshots and diagnostics only.
     paths = ('workbench/acceleration_profile.py', 'launch_dashboard.py', 'app.py')
     return digest(dumps({name: digest((ROOT / name).read_bytes()) for name in paths}).encode())
 
@@ -58,7 +59,9 @@ class ReadOnlyState:
         if sql == 'SELECT * FROM registry ORDER BY created':
             return []  # Do not execute research plugins to inspect five builtin modes.
         path = self.root / 'workbench.sqlite3'
-        if not path.exists():
+        try:
+            path.stat()
+        except FileNotFoundError:
             return []
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=.25)) as db:
             db.row_factory = sqlite3.Row
@@ -136,6 +139,8 @@ def effective_status(root=None, profile=None):
             fast = _controller(name, state, specs[strategy_id])
             events = state.events[before:]
             reason = events[-1].get('reason', '') if events else ''
+            if not reason and (profile or {}).get('reasons', {}).get(name):
+                reason = profile['reasons'][name]
             if not fast.active and not reason:
                 reason = ('OFF 开关生效，执行原版' if (profile or {}).get('loaded')
                           else (profile or {}).get('reason') or 'OFF 开关生效，执行原版')
@@ -145,14 +150,55 @@ def effective_status(root=None, profile=None):
     except Exception as exc:
         # A locked/unreadable state or frozen-check failure is never reported as accelerated.
         reason = f'{type(exc).__name__}: {exc}'
+        if profile is not None:
+            for _, prefix in STRATEGIES.values():
+                os.environ[prefix + '_MODE'] = 'OFF'
         for name in STRATEGIES:
-            result['strategies'][name] = dict(effective='OFF', reason=reason)
+            result['strategies'][name] = dict(effective='OFF', original_audit_rate=0.0, reason=reason)
     return result
 
 
-def approve(*, confirmed=False, path=None, root=None):
+def _preferences(path):
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return None
+    value = _read(path)
+    if value.get('original_audit_rate') != .05:
+        raise ValueError('稳定快速版要求保留 5% 原版抽查')
+    if not isinstance(value.get('strategies'), dict):
+        raise ValueError('缺少逐策略授权')
+    if not isinstance(value.get('released_fuses', {}), dict):
+        raise ValueError('熔断确认记录损坏')
+    return value
+
+
+def _fuse_snapshots(root):
+    """Read both independent evidence channels once at startup, across bindings."""
+    state = ReadOnlyState(root)
+    evidence = {name: [] for name in STRATEGIES}
+    prefixes = {prefix.removeprefix('APLUS_').lower() + ':fuse:': name
+                for name, (_, prefix) in STRATEGIES.items()}
+    for row in state.rows("SELECT key,value FROM meta WHERE key GLOB '*:fuse:*' ORDER BY key"):
+        for prefix, name in prefixes.items():
+            if row['key'].startswith(prefix):
+                evidence[name].append(row)
+    actions = {name + '快速拒绝熔断': name for name in STRATEGIES}
+    for row in state.rows("SELECT seq,action,detail FROM events WHERE action IN (?,?,?,?,?) ORDER BY seq",
+                          tuple(actions)):
+        evidence[actions[row['action']]].append(row)
+    return {name: digest(dumps([str(state.root), rows]).encode())
+            for name, rows in evidence.items() if rows}
+
+
+def approve(*, confirmed=False, path=None, root=None, release_fuses=False):
     if not confirmed:
         raise ValueError('需要明确人工授权；使用 approve --confirm')
+    path = Path(path) if path else profile_path()
+    value = _preferences(path) or {}
+    snapshots = _fuse_snapshots(root)
+    if not release_fuses and snapshots != value.get('released_fuses', {}):
+        raise ValueError('未写入授权，历史熔断须排查后明确解除')
     entries = {name: dict(mode='ACCELERATED', binding=value) for name, value in bindings().items()}
     with _probe_environment(entries):
         status = effective_status(root)
@@ -160,59 +206,60 @@ def approve(*, confirmed=False, path=None, root=None):
               if item['effective'] != 'ACCELERATED'}
     if failed:
         raise ValueError('未写入授权，以下策略无法启用：' + dumps(failed))
-    value = dict(schema=1, target='ACCELERATED', original_audit_rate=.05,
+    value.update(schema=1, released_fuses=snapshots, target='ACCELERATED', original_audit_rate=.05,
                  startup_binding=startup_binding(), runtime=runtime_identity(),
                  approved_at=datetime.now(timezone.utc).isoformat(), strategies=entries)
-    _write(Path(path) if path else profile_path(), value)
+    _write(path, value)
     return value
 
 
-def apply_profile(path=None):
-    """Read existing authorization only. Never generate bindings or renew approval here."""
-    path = Path(path) if path else profile_path()
-    report = dict(path=str(path), loaded=False, reason='未找到本机授权配置，执行原版')
+def apply_profile(path=None, root=None):
+    """Refresh in-memory bindings only. Startup never rewrites local preferences."""
+    report = dict(loaded=False, reasons={})
     try:
-        if not path.exists():
-            return report
-        value = _read(path)
-        if value.get('startup_binding') != startup_binding():
-            raise ValueError('启动代码版本变化，原授权失效；需重新明确授权')
-        if value.get('runtime') != runtime_identity():
-            raise ValueError('目标 Windows/Python/依赖环境变化，原授权失效')
-        if value.get('original_audit_rate') != .05:
-            raise ValueError('稳定快速版要求保留 5% 原版抽查')
-        entries = value.get('strategies')
-        if not isinstance(entries, dict):
-            raise ValueError('缺少逐策略授权')
-        for name, (_strategy_id, prefix) in STRATEGIES.items():
-            entry = entries.get(name, {})
-            if not isinstance(entry, dict):
-                entry = {}
-            mode = entry.get('mode', 'OFF')
-            binding = entry.get('binding', '')
-            if (not isinstance(mode, str) or mode not in {'OFF', 'ACCELERATED'}
-                    or not isinstance(binding, str) or len(binding) != 64):
-                mode, binding = 'OFF', ''
-            # Either explicit OFF wins. A local emergency stop must not be
-            # defeated by an older ACCELERATED variable inherited at startup.
-            if mode == 'OFF':
-                os.environ[prefix + '_MODE'] = 'OFF'
-            else:
-                os.environ.setdefault(prefix + '_MODE', mode)
-            os.environ.setdefault(prefix + '_APPROVED_BINDING', binding)
-            if os.environ[prefix + '_MODE'] == 'ACCELERATED':
+        path = Path(path) if path else profile_path()
+        report['path'] = str(path)
+        value = _preferences(path)
+        entries = value['strategies'] if value is not None else None
+        released = (value or {}).get('released_fuses', {})
+        snapshots = _fuse_snapshots(root)
+        current = bindings()
+        for name, (_, prefix) in STRATEGIES.items():
+            mode = os.environ.get(prefix + '_MODE', 'ACCELERATED').strip().upper()
+            entry = entries.get(name) if entries is not None else None
+            if name in snapshots and released.get(name) != snapshots[name]:
+                mode, reason = 'OFF', '历史熔断，执行原版，须人工解除'
+            elif isinstance(entry, dict) and entry.get('mode') == 'OFF':
+                mode, reason = 'OFF', '本机人工关闭 OFF，执行原版'
+            elif entries is not None and (
+                    not isinstance(entry, dict) or entry.get('mode') != 'ACCELERATED'
+                    or not isinstance(entry.get('binding'), str)
+                    or not re.fullmatch(r'[0-9a-fA-F]{64}', entry['binding'])):
+                mode, reason = 'OFF', '逐策略配置损坏，执行原版'
+            elif mode == 'OFF':
+                reason = '环境变量人工关闭 OFF，执行原版'
+            elif mode == 'ACCELERATED':
+                reason = '默认启用加速'
+                os.environ[prefix + '_APPROVED_BINDING'] = current[name]
                 os.environ[prefix + '_CANARY_RATE'] = '0.05'
             else:
-                os.environ.setdefault(prefix + '_CANARY_RATE', '0.05')
-        report.update(loaded=True, reason='本机明确授权已加载；实际模式仍由原控制器核验')
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
-        report['reason'] = f'授权配置未生效：{exc}'
+                reason = '显式维护模式'
+            os.environ[prefix + '_MODE'] = mode
+            report['reasons'][name] = reason
+        report.update(loaded=value is not None, reason='按当前绑定核验，以逐策略实际模式为准')
+    except Exception as exc:
+        report.update(reason=f'授权配置未生效：{exc}', reasons={})
+        for _, prefix in STRATEGIES.values():
+            os.environ[prefix + '_MODE'] = 'OFF'
     return report
 
 
 def set_off(name='all', path=None):
     path = Path(path) if path else profile_path()
-    value = _read(path)  # Do not manufacture a new approval or erase fuse evidence.
+    value = _preferences(path)
+    if value is None:
+        value = dict(schema=1, original_audit_rate=.05, strategies={
+            key: dict(mode='ACCELERATED', binding=binding) for key, binding in bindings().items()})
     names = tuple(STRATEGIES) if name == 'all' else (name,)
     for selected in names:
         if selected not in STRATEGIES:
@@ -224,7 +271,7 @@ def set_off(name='all', path=None):
 def configure_service(store):
     """Shared desktop/web startup entry; scanning and controllers remain unchanged."""
     from .service import Service
-    profile = apply_profile()
+    profile = apply_profile(root=store.root)
     service = Service(store)
     service.acceleration_status = effective_status(store.root, profile)
     logging.getLogger(__name__).warning('稳定快速版实际模式：%s', dumps(service.acceleration_status))

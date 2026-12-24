@@ -1,4 +1,4 @@
-"""One explicit local approval, repeatable startup, and read-only mode inspection."""
+"""Default acceleration, repeatable startup, and read-only mode inspection."""
 import argparse
 import json
 from pathlib import Path
@@ -17,15 +17,17 @@ def main(argv=None):
             stream.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='A++ 稳定快速版本机授权与实际模式')
     sub = parser.add_subparsers(dest='command', required=True)
-    approval = sub.add_parser('approve', help='明确授权当前精确版本及环境')
+    approval = sub.add_parser('approve', help='恢复全部策略，保留熔断')
     approval.add_argument('--confirm', action='store_true')
+    approval.add_argument('--release-fuses', action='store_true',
+                          help='排查修复后明确解除全部历史熔断，当前绑定熔断仍不可解除')
     sub.add_parser('status', help='只读核对实际模式及回退原因')
     off = sub.add_parser('off', help='关闭指定策略；重启生效')
     off.add_argument('--strategy', choices=['all', *STRATEGIES], default='all')
     args = parser.parse_args(argv)
     try:
         if args.command == 'approve':
-            approve(confirmed=args.confirm)
+            approve(confirmed=args.confirm, release_fuses=args.release_fuses)
         elif args.command == 'off':
             set_off(args.strategy)
         report = effective_status(profile=apply_profile())
