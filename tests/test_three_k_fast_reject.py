@@ -22,6 +22,9 @@ from workbench.three_k_acceleration import (
 )
 
 
+pytestmark = pytest.mark.usefixtures('verified_acceleration_runtime')
+
+
 def generated_bars(seed=7, rows=180):
     rng = np.random.default_rng(seed)
     close = 20 + np.cumsum(rng.normal(0, 0.18, rows))
