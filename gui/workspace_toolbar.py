@@ -56,6 +56,10 @@ GROUPS['trend'] = [_PITCHFORK_TOOLS.get(row[0], row) if len(row) == 2 and row[1]
                    for row in GROUPS['trend']]
 FAVORITE_CHOICES += tuple((tool, label) for label, tool in _PITCHFORK_TOOLS.values())
 FAVORITE_CHOICES += (('priceNote','价格注释'),)
+_GANN_TOOLS = {'江恩箱': ('江恩箱', 'gannBox'), '江恩扇': ('江恩扇', 'gannFan')}
+GROUPS['fib'] = [_GANN_TOOLS.get(row[0], row) if len(row) == 2 and row[1] is None else row
+                 for row in GROUPS['fib']]
+FAVORITE_CHOICES += tuple((tool, label) for label, tool in _GANN_TOOLS.values())
 
 
 class WorkspaceQuickSearch(simpledialog.Dialog):

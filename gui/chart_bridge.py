@@ -22,7 +22,7 @@ PRELOAD_BARS = 500
 _DRAWING_STYLE_TOOLS = frozenset('''fib fibExtension fibTimeZone fibTrendTime long short ray horizontal
     vertical trend rectangle up down arrow path xabcd abcd headShoulders channel text anchoredVwap
     fixedVolumeProfile anchoredVolumeProfile dateRange datePriceRange pitchfork schiffPitchfork
-    modifiedSchiffPitchfork regressionTrend'''.split())
+    modifiedSchiffPitchfork regressionTrend gannFan gannBox'''.split())
 _STYLE_FIELDS = {
     'color': 'color textColor backgroundColor middleColor targetColor stopColor fibSingleColor',
     'alpha': '''alpha strokeAlpha textAlpha middleAlpha backgroundAlpha targetAlpha stopAlpha regionAlpha

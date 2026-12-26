@@ -33,7 +33,7 @@ from .theme import ACCENT, APP_BG, BORDER, CHART_BG, CONTROL_BG, MUTED, PANEL_BG
 
 
 DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围', 'anchoredVwap': '锚定 VWAP',
-                  'pitchfork': '干草叉',
+                  'pitchfork': '干草叉', 'gannFan': '江恩扇', 'gannBox': '江恩箱',
                   'fixedVolumeProfile': '固定范围成交量分布图', 'anchoredVolumeProfile': '锚定成交量分布图',
                   'dateRange': '日期范围', 'datePriceRange': '日期和价格范围'}
 MINUTE_UNITS = {'1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'm60'}
@@ -1360,6 +1360,19 @@ class ChartWorkspaceDialog:
                         for offset in (-.45,.45):
                             wing=(tip[0]-12*math.cos(angle+offset),tip[1]-12*math.sin(angle+offset))
                             draw.line((tuple(tip),wing),fill=color,width=width)
+            elif kind=='gannFan':
+                (x1,y1),(x2,y2)=pts
+                if x1!=x2:
+                    from workbench.gann import FAN_RATIOS
+                    slope=(y2-y1)/(x2-x1); end_x=right if x2>x1 else self._info.get('price_x',(0,right))[0]
+                    for ratio,_label in FAN_RATIOS:
+                        draw.line((x1,y1,end_x,y1+ratio*slope*(end_x-x1)),fill=color,width=width if ratio==1 else 1)
+            elif kind=='gannBox':
+                from workbench.gann import BOX_RATIOS
+                (x1,y1),(x2,y2)=pts; xa,xb=sorted((x1,x2)); ya,yb=sorted((y1,y2))
+                for ratio in BOX_RATIOS:
+                    draw.line((xa,ya+ratio*(yb-ya),xb,ya+ratio*(yb-ya)),fill=color,width=width)
+                    draw.line((xa+ratio*(xb-xa),ya,xa+ratio*(xb-xa),yb),fill=color,width=width)
             elif kind=='channel':
                 a,b,c=pts; dx,dy=c[0]-a[0],c[1]-a[1]
                 draw.line((a,b),fill=color,width=width); draw.line((c,(b[0]+dx,b[1]+dy)),fill=color,width=width)
