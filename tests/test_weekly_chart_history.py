@@ -214,3 +214,161 @@ def test_cooldown_or_transport_failure_is_chart_only(tmp_path):
     assert ProviderGuard(store,SOURCE).state()['until'] > 0
     again = backfill(svc, 'job', spec, ordinary, factory=lambda: pytest.fail('cooldown ignored'))
     assert not again['complete'] and again.get('deferred')
+
+
+def test_cold_market_has_hard_round_cap_and_failed_anchors_do_not_starve_later_stocks(tmp_path):
+    from workbench.weekly_chart_history import MAX_STOCKS_PER_RUN
+
+    store, full, normal, _ = fixture(tmp_path)
+    codes = [f'sh.{600000+i}' for i in range(MAX_STOCKS_PER_RUN + 2)]
+    for code in codes[1:]:
+        save_dataset(store, code, normal, SOURCE, '前复权')
+    svc = fake_service(store)
+    calls = []
+    wrong = full.copy()
+    wrong.loc[:, ['open', 'high', 'low', 'close']] *= 2
+    spec = dict(source=SOURCE, codes=codes, chart_history_start=CHART_START)
+    first = backfill(svc, 'job', spec, {}, factory=lambda: FakeProvider(wrong, calls))
+    assert first['attempted'] == MAX_STOCKS_PER_RUN == len(calls)
+    assert first['remaining'] == len(codes) and first['saved'] == 0
+    assert first['deferred'] and not first['complete']
+    attempted = {row[0] for row in calls}
+    # Even if every old attempt failed, rotate to never-attempted stocks.
+    second = backfill(svc, 'job', spec, {}, factory=lambda: FakeProvider(full, calls))
+    later = {row[0] for row in calls[MAX_STOCKS_PER_RUN:]}
+    assert len(later) == MAX_STOCKS_PER_RUN and set(codes)-attempted <= later
+    assert second['saved'] == MAX_STOCKS_PER_RUN and second['remaining'] == 2
+    third = backfill(svc, 'job', spec, {}, factory=lambda: FakeProvider(full, calls))
+    assert third['complete'] and third['saved'] == 2 and third['reused'] == MAX_STOCKS_PER_RUN
+    assert third['remaining'] == 0
+    final = backfill(svc, 'job', spec, {}, factory=lambda: pytest.fail('routine re-fetch'))
+    assert final['complete'] and final['reused'] == len(codes) and final['attempted'] == 0
+
+
+def test_one_click_premarket_scans_all_sources_before_optional_fill_and_receipts_stay_separate(tmp_path, monkeypatch):
+    import json
+    from tests.test_workbench import wait_for
+    from workbench import market, tickflow, premarket_resume, status_maintenance
+    from workbench.service import Service
+
+    store, full, normal, record = fixture(tmp_path)
+    save_dataset(store, CODE, normal, 'tickflow', '前复权')
+    events = []
+    # Isolate actual public network and expensive strategy computation; run the
+    # real job queue/orchestrator and actual immutable prefix save/read paths.
+    def sync(service, job, spec):
+        events.append(('sync', spec['source'], spec['end']))
+        return dict(source=spec['source'], success=1)
+    def scan(service, job, spec):
+        events.append(('scan', spec['source'], spec['asof']))
+        return dict(source=spec['source'], asof=spec['asof'], success=1, signals=1)
+    monkeypatch.setattr(premarket_resume, 'continue_sync', sync)
+    monkeypatch.setattr(status_maintenance, 'maintain_daily_status', lambda svc, job, spec, result: result)
+    monkeypatch.setattr(Service, '_scan', scan)
+    class ChartProvider(FakeProvider):
+        def __init__(self, source):
+            super().__init__(full, [])
+            self.source = source
+        def preload(self, *_):
+            pass
+        def fetch(self, code, start, end):
+            # Every scan child must have been emitted and committed before
+            # any long-history provider request. Parent report is inspectable.
+            assert {e[1] for e in events if e[0] == 'scan'} == {'baostock', 'tickflow'}
+            rows = store.rows("SELECT status FROM jobs WHERE kind='scan'")
+            assert len(rows) == 2 and all(r['status'] == 'completed' for r in rows)
+            parent = store.rows("SELECT status,result FROM jobs WHERE kind='premarket'")[0]
+            assert parent['status'] == 'running'
+            pending = json.loads(parent['result'])['sources']
+            assert pending[self.source]['phase'] == '完成'
+            assert pending[self.source]['chart_history_pending']
+            events.append(('chart', self.source, code))
+            return super().fetch(code, start, end)
+    monkeypatch.setattr(market, 'BaoStock', lambda: ChartProvider('baostock'))
+    monkeypatch.setattr(tickflow, 'TickFlow', lambda: ChartProvider('tickflow'))
+    service = Service(store)
+    try:
+        spec = dict(sources=['baostock','tickflow'], boards=['沪深主板'],
+                    strategies=['STRATEGY_3K'], timeframe='daily', start='2024-12-25',
+                    chart_history_start=CHART_START)
+        row = wait_for(store, service.submit('premarket', spec))
+        assert row['status'] == 'completed', row['result']
+        result = json.loads(row['result'])
+        assert result['complete'] and sorted(e[0] for e in events) == ['chart','chart','scan','scan','sync','sync']
+        for source, receipt in result['sources'].items():
+            assert receipt['scan_status'] == 'completed'
+            assert receipt['sync_status'] == 'completed'
+            assert receipt['sync_result']['chart_history']['saved'] == 1
+            assert receipt['sync_result']['chart_history']['error_count'] == 0
+            assert not receipt['chart_history_pending']
+        assert len(store.rows("SELECT * FROM datasets")) == 2
+        assert len(store.rows("SELECT * FROM jobs WHERE kind='sync'")) == 2
+    finally:
+        service.pool.shutdown()
+
+
+def test_one_click_target_day_advance_does_not_backfill_twice(tmp_path, monkeypatch):
+    import json
+    from tests.test_workbench import wait_for
+    from workbench import market, premarket_resume, status_maintenance
+    from workbench.service import Service
+
+    store, full, _, record = fixture(tmp_path)
+    clock = {'day': '2026-12-24'}
+    monkeypatch.setattr('workbench.premarket.completed_date', lambda: clock['day'])
+    calls = []
+    def sync(service, job, spec):
+        calls.append(('sync', spec['end']))
+        clock['day'] = '2026-12-25'
+        return dict(source=SOURCE, success=1)
+    def scan(service, job, spec):
+        calls.append(('scan', spec['asof']))
+        return dict(asof=spec['asof'], success=1, signals=0)
+    def chart(service, job, spec, result):
+        calls.append(('chart', spec['end']))
+        return dict(saved=1, requested=1, complete=True, errors=[])
+    monkeypatch.setattr(premarket_resume, 'continue_sync', sync)
+    monkeypatch.setattr(status_maintenance, 'maintain_daily_status', lambda svc, job, spec, result: result)
+    monkeypatch.setattr(Service, '_scan', scan)
+    monkeypatch.setattr(Service, '_chart_history', chart)
+    service = Service(store)
+    try:
+        spec = dict(sources=[SOURCE], boards=['沪深主板'], strategies=['STRATEGY_3K'],
+                    timeframe='daily', start='2024-12-25', chart_history_start=CHART_START)
+        row = wait_for(store, service.submit('premarket', spec))
+        assert row['status'] == 'completed', row['result']
+        assert calls == [('sync','2026-12-24'), ('sync','2026-12-25'),
+                         ('scan','2026-12-25'), ('chart','2026-12-25')]
+        assert json.loads(row['result'])['sources'][SOURCE]['sync_result']['chart_history']['saved'] == 1
+    finally:
+        service.pool.shutdown()
+
+
+def test_optional_chart_error_does_not_change_already_completed_candidate_receipts(tmp_path, monkeypatch):
+    import json
+    from tests.test_workbench import wait_for
+    from workbench import premarket_resume, status_maintenance
+    from workbench.service import Service
+
+    store, _, _, record = fixture(tmp_path)
+    monkeypatch.setattr(premarket_resume, 'continue_sync', lambda svc, job, spec: dict(success=1))
+    monkeypatch.setattr(status_maintenance, 'maintain_daily_status', lambda svc, job, spec, result: result)
+    monkeypatch.setattr(Service, '_scan', lambda svc, job, spec: dict(asof=spec['asof'], signals=1))
+    def fail_chart(*args):
+        raise OSError('synthetic optional chart error')
+    monkeypatch.setattr(Service, '_chart_history', fail_chart)
+    service = Service(store)
+    try:
+        spec = dict(sources=[SOURCE], boards=['沪深主板'], strategies=['STRATEGY_3K'],
+                    timeframe='daily', start='2024-12-25', chart_history_start=CHART_START)
+        row = wait_for(store, service.submit('premarket', spec))
+        assert row['status'] == 'completed', row['result']
+        result = json.loads(row['result'])
+        receipt = result['sources'][SOURCE]
+        assert result['complete'] and not result['errors']
+        assert receipt['scan_status'] == 'completed' and receipt['scan_result']['signals'] == 1
+        assert receipt['sync_status'] == 'completed'
+        chart = receipt['sync_result']['chart_history']
+        assert not chart['complete'] and chart['error_count'] == 1
+    finally:
+        service.pool.shutdown()

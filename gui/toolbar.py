@@ -1651,6 +1651,18 @@ class ToolBar(ttk.Frame):
             phase = progress.get(source, {}).get('phase')
             if phase in ('完成','部分完成','未完成','失败','已停止') and phase != previous.get(source, {}).get('phase'):
                 self._load_market_status(force=True)
+            # Optional chart history may still be filling after scan receipt
+            # publication. Refresh the candidate list immediately without
+            # enabling controls or pretending that the whole job has ended.
+            item = progress.get(source, {})
+            if (j.get('status') == 'running' and item.get('chart_history_pending')
+                    and not previous.get(source, {}).get('chart_history_pending')
+                    and item.get('scan_status') in ('completed', 'partial')
+                    and getattr(self, '_on_job_finished', None)):
+                try:
+                    self._on_job_finished('一键盘前', item['scan_status'], result)
+                except Exception:
+                    pass  # The regular terminal callback will retry.
             self._premarket_progress = progress
         status = j["status"]
         if status in ("queued", "running"):

@@ -21,6 +21,8 @@ from .store import digest, dumps
 CHART_START = '2016-01-01'
 KEY_PREFIX = 'weekly_chart_prefix:'
 BATCH_SIZE = 20
+MAX_STOCKS_PER_RUN = 20  # Bound each optional fill even for a cold full market.
+CURSOR_PREFIX = 'weekly_chart_cursor:'
 
 
 def _key(source, code):
@@ -128,7 +130,8 @@ def backfill(service, job, spec, result, *, factory=None):
     Failures are reported separately from scan qualifications.
     """
     store, source = service.store, spec['source']
-    report = dict(requested=0, reused=0, saved=0, limited=0, errors=[], complete=True)
+    report = dict(requested=0, reused=0, saved=0, limited=0, attempted=0, remaining=0,
+                  max_stocks=MAX_STOCKS_PER_RUN, errors=[], complete=True)
     if source not in UPDATE_SOURCES or spec.get('chart_history_start') != CHART_START:
         return report
     if result.get('cooldown') or result.get('remaining', 0) or result.get('network_failures'):
@@ -164,6 +167,15 @@ def backfill(service, job, spec, result, *, factory=None):
     if not pending:
         report['complete'] = not report['limited']
         return report
+    # At most MAX_STOCKS_PER_RUN provisional symbols per invocation.
+    # A source-local rotating cursor prevents persistent bad anchors at the
+    # head of the queue starving later symbols. Valid immutable pointers
+    # remain the authority for completion; the cursor is only scheduling.
+    cursor_rows = store.rows('SELECT value FROM meta WHERE key=?', (CURSOR_PREFIX + source,))
+    cursor = cursor_rows[0]['value'] if cursor_rows else ''
+    pending.sort(key=lambda r: (r['code'] <= cursor, r['code']))
+    selected = pending[:MAX_STOCKS_PER_RUN]
+    report['remaining'] = len(pending)
     listings = _listings(store, source)
     guard = ProviderGuard(store, source)
     if factory is None:
@@ -176,21 +188,24 @@ def backfill(service, job, spec, result, *, factory=None):
     except ValueError as exc:
         report.update(complete=False, deferred=str(exc))
         return report
+    last_attempted = None
     try:
         provider = factory()
         provider.cancel_event = service.cancel_flags[job]
         with provider:
-            for offset in range(0, len(pending), BATCH_SIZE):
+            for offset in range(0, len(selected), BATCH_SIZE):
                 service.check_stop(job)
                 groups = defaultdict(list)
-                for base_record in pending[offset:offset+BATCH_SIZE]:
+                for base_record in selected[offset:offset+BATCH_SIZE]:
                     service.check_stop(job)
                     try:
                         base, _ = load_dataset(store, base_record['id'], job, record=base_record)
                         anchor_end = base.date.iloc[min(4, len(base)-1)]
                         groups[anchor_end].append((base_record, base))
                     except (OSError, ValueError) as exc:
-                        report['errors'].append(dict(code=base_record['code'], error=str(exc)))
+                        last_attempted = base_record['code']
+                        report['attempted'] += 1
+                        report['errors'].append(dict(code=last_attempted, error=str(exc)))
                 for anchor_end, group in groups.items():
                     service.check_stop(job)
                     if source == 'tickflow':
@@ -198,6 +213,8 @@ def backfill(service, job, spec, result, *, factory=None):
                     for base_record, base in group:
                         service.check_stop(job)
                         code = base_record['code']
+                        last_attempted = code
+                        report['attempted'] += 1
                         service.progress(job, report['reused']+report['saved']+len(report['errors']), len(records),
                                          f'补齐周/月线看图历史（不参与扫描） · {code}')
                         try:
@@ -221,8 +238,18 @@ def backfill(service, job, spec, result, *, factory=None):
         report['errors'].append(error_detail(exc, source))
     except ValueError as exc:
         report['errors'].append(dict(error=str(exc)))
+    finally:
+        if last_attempted is not None:
+            # Grouping by anchor date can change request order; if the batch
+            # was fully visited advance past the actual chosen slice.
+            cursor = selected[-1]['code'] if report['attempted'] == len(selected) else last_attempted
+            store.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                          (CURSOR_PREFIX + source, cursor))
+    report['remaining'] = len(pending) - report['saved']
+    if len(pending) > len(selected):
+        report.setdefault('deferred', f'单轮最多补齐 {MAX_STOCKS_PER_RUN} 只，未补齐的下轮续做')
     report['complete'] = (not report['errors'] and not report['limited']
-                          and report['reused']+report['saved'] == len(records))
+                          and report['remaining'] == 0)
     return report
 
 
