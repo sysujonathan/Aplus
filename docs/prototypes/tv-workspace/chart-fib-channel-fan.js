@@ -60,10 +60,12 @@
         }
       }
     } else if (object.type === 'fibFan') {
+      // Extend along A->B: reversed anchors (B left of A) fan to the left.
+      const end = object.b.index > object.a.index ? xEnd : xLeft;
       for (const ray of fanRays(object.a, object.b)) {
         const slope = (ray.value - object.a.value) / (ray.index - object.a.index);
-        segment(object.a.index, object.a.value, xEnd,
-                object.a.value + slope * (xEnd - object.a.index), ray.ratio);
+        segment(object.a.index, object.a.value, end,
+                object.a.value + slope * (end - object.a.index), ray.ratio);
       }
     }
     ctx.restore();

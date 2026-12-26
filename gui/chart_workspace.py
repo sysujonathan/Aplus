@@ -672,13 +672,15 @@ class ChartWorkspaceDialog:
                                         fill=color, anchor=tk.SW, tags=tag)
         elif kind == 'fibFan':
             a, b = points
-            for ratio in (.382, .5, .618):
-                y2 = a[1] + ratio*(b[1]-a[1])
-                self.canvas.create_line(a[0], a[1], x_right,
-                                        a[1] + (y2-a[1])*(x_right-a[0])/max(1, b[0]-a[0]),
-                                        fill=color, width=width, tags=tag)
-                self.canvas.create_text(b[0]+4, y2-2, text=f'{ratio:g}',
-                                        fill=color, anchor=tk.SW, tags=tag)
+            if b[0] != a[0]:  # extend along A->B; reversed anchors fan left
+                x_end = x_right if b[0] > a[0] else self._info.get('price_x', (0, x_right))[0]
+                for ratio in (.382, .5, .618):
+                    y2 = a[1] + ratio*(b[1]-a[1])
+                    self.canvas.create_line(a[0], a[1], x_end,
+                                            a[1] + (y2-a[1])*(x_end-a[0])/(b[0]-a[0]),
+                                            fill=color, width=width, tags=tag)
+                    self.canvas.create_text(b[0]+4, y2-2, text=f'{ratio:g}',
+                                            fill=color, anchor=tk.SW, tags=tag)
         elif kind in ('long', 'short'):
             entry, stop, target, edge = points; x1, x2 = entry[0], edge[0]
             green, red = '#1f9d7a', '#e34b56'
@@ -1389,10 +1391,12 @@ class ChartWorkspaceDialog:
                               fill=color,width=width)
             elif kind=='fibFan':
                 a,b=pts
-                for ratio in (.382,.5,.618):
-                    y2=a[1]+ratio*(b[1]-a[1])
-                    draw.line((a,(right,a[1]+(y2-a[1])*(right-a[0])/max(1,b[0]-a[0]))),
-                              fill=color,width=width)
+                if b[0]!=a[0]:  # extend along A->B; reversed anchors fan left
+                    end=right if b[0]>a[0] else self._info.get('price_x',(0,right))[0]
+                    for ratio in (.382,.5,.618):
+                        y2=a[1]+ratio*(b[1]-a[1])
+                        draw.line((a,(end,a[1]+(y2-a[1])*(end-a[0])/(b[0]-a[0]))),
+                                  fill=color,width=width)
             elif kind in ('long','short'):
                 entry,stop,target,edge=pts; x1,x2=entry[0],edge[0]
                 draw.rectangle((x1,target[1],x2,entry[1]),fill='#1f9d7a66',outline='#1f9d7a')

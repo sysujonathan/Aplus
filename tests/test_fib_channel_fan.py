@@ -49,6 +49,30 @@ def test_fan_rays_hand_checked():
         assert ray['through'][1] == pytest.approx(expected[ray['ratio']])
 
 
+def test_fan_rays_reversed_anchors_fan_left():
+    # a=(10,10), b=(0,20): B left of A. Ratio r ray passes through
+    # (0, 10+10r); slope (through.y-a.y)/(through.x-a.x) is negative, so
+    # extending along A->B to x=-10 lands left of A at y=10+20r.
+    rays = fib_fan_rays((10, 10), (0, 20))
+    expected = {0.382: (13.82, 17.64), 0.5: (15.0, 20.0), 0.618: (16.18, 22.36)}
+    for ray in rays:
+        through_y, end_y = expected[ray['ratio']]
+        assert ray['origin'] == (10.0, 10.0)
+        assert ray['through'][0] == pytest.approx(0.0)
+        assert ray['through'][1] == pytest.approx(through_y)
+        slope = (ray['through'][1] - 10.0) / (ray['through'][0] - 10.0)
+        assert slope < 0
+        assert 10.0 + slope * (-10 - 10) == pytest.approx(end_y)
+
+
+def test_fan_js_paint_reversed_anchors():
+    import subprocess
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    subprocess.run(['node', str(root / 'tests/chart_fib_channel_fan.cjs')],
+                   cwd=root, check=True)
+
+
 def test_fan_degenerate_anchors_draw_nothing():
     assert fib_fan_rays((5, 10), (5, 20)) == []     # same bar
     assert fib_fan_rays((5, 10), (5, 10)) == []     # coincident

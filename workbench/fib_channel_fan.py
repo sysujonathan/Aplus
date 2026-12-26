@@ -47,7 +47,9 @@ def fib_fan_rays(a, b, levels=FAN_LEVELS):
     """Rays from a through (b.x, a.y + r*(b.y - a.y)) per ratio r.
 
     The a->b trendline itself is not part of the fan (TV draws only the
-    speed lines). Empty when a and b share a bar (no time span to fan over)
+    speed lines). Rays extend along a->b, so reversed anchors (b left of
+    a) fan to the left; callers must not clamp the signed dx. Empty when
+    a and b share a bar (no time span to fan over)
     or coincide; a flat b.y == a.y still yields the single horizontal ray
     repeated per ratio, which callers may draw as one line.
     """
