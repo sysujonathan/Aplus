@@ -40,6 +40,7 @@ const toolNames = {
   dateRange: '日期范围', datePriceRange: '日期和价格范围'
 };
 toolNames.regressionTrend='回归趋势通道';
+Object.assign(toolNames,globalThis.AplusFibChannelFan?.labels);
 // Crossline labels and appearance are per drawing or explicit template;
 // do not enroll this tool in shared automatic style preferences.
 const crossLineLabel = '交叉线';
@@ -1351,7 +1352,7 @@ function renderWorkspace(mode = 'all') {
     const selectedDrawing=visibleObjects.find(item=>item.id===selectedId);
     visibleObjects.filter(item=>item!==selectedDrawing).forEach(item=>drawUserObject(overlay,canvas._view,item));
     if(selectedDrawing)drawUserObject(overlay,canvas._view,selectedDrawing);
-    const threePointDraft = draftAnchor && ['channel','fibExtension'].includes(activeDrawingTool);
+    const threePointDraft = draftAnchor && ['channel','fibExtension','fibChannel'].includes(activeDrawingTool);
     if(draftAnchor && isManualPattern(activeDrawingTool) && draftPoints.length){
       const pattern=window.AplusXabcd, cutoff=replayActive ? replayCutoffDate || bars[replayIndex]?.date : null;
       if(pattern.known(draftPoints,bars,replayIndex,cutoff)){
@@ -1865,6 +1866,7 @@ function drawUserObject(ctx, view, object, draft = false) {
   const plotRight = width - right;
   if (draft && globalThis.AplusPitchfork?.isTool(activeDrawingTool)) { globalThis.AplusPitchfork.preview(ctx,view); return; }
   if (object.type === 'pitchfork') { globalThis.AplusPitchfork?.paint(ctx,view,object,draft); return; }
+  if (globalThis.AplusFibChannelFan?.isTool(object.type)) { globalThis.AplusFibChannelFan.paint(ctx,view,object,draft); return; }
   const ax = xGlobal(object.a.index);
   const ay = y(object.a.value);
   const b = object.b || object.a;
@@ -2122,7 +2124,7 @@ function drawSelectionHandles(ctx, object, ax, ay, bx, by) {
     {x:ax,y:(ay+by)/2,handle:'rect-a-x'}, {x:bx,y:(ay+by)/2,handle:'rect-b-x'},
     {x:(ax+bx)/2,y:ay,handle:'rect-a-y'}, {x:(ax+bx)/2,y:by,handle:'rect-b-y'}
   );
-  if (object.type === 'fib' && object.fibExtension && object.c) {
+  if ((object.type === 'fib' && object.fibExtension || object.type === 'fibChannel') && object.c) {
     points.push({x:canvas._view.xGlobal(object.c.index),y:canvas._view.y(object.c.value),handle:'c'});
   }
   if (object.type === 'channel') {
@@ -2313,12 +2315,12 @@ function placeDrawing(point, snapPrice = true) {
     draftCursor = snapped; renderWorkspace('overlay'); return;
   }
   const extension = activeDrawingTool === 'fibExtension';
-  const threePoints = extension || activeDrawingTool === 'channel';
+  const threePoints = extension || ['channel','fibChannel'].includes(activeDrawingTool);
   if (threePoints && draftPoints.length < 2) {
     if(snapped.index===draftAnchor.index){showToast('起点和终点需要位于不同 K 线');return;}
     draftPoints = [structuredClone(draftAnchor), snapped];
     draftCursor = snapped; renderWorkspace('overlay');
-    showToast(extension ? '点击第三点确定回调终点' : '点击第三点设置平行通道宽度');
+    showToast(extension ? '点击第三点确定回调终点' : activeDrawingTool === 'fibChannel' ? '点击第三点设置 Fib 通道宽度' : '点击第三点设置平行通道宽度');
     return;
   }
   const finish = threePoints ? draftPoints[1] : snapped;
@@ -2341,7 +2343,7 @@ function placeDrawing(point, snapPrice = true) {
   }
   if (object.type === 'long') object.stop = object.a.value - Math.abs(object.b.value - object.a.value) * .55;
   if (object.type === 'short') object.stop = object.a.value + Math.abs(object.b.value - object.a.value) * .55;
-  if (object.type === 'channel') object.c = snapped;
+  if (object.type === 'channel' || object.type === 'fibChannel') object.c = snapped;
   if (object.type==='anchoredVwap')object.color='#45c8ae';
   if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) object.color='#eeae64';
   if (object.type==='up')object.color='#089981';
@@ -3551,6 +3553,7 @@ function renderToolSpecificSettings(object) {
   if(['long','short'].includes(object.type)){renderPositionStyle(object);return;}
   if(object.type==='trend'||(object.type==='arrow'&&!object.arrow_marker_version)){renderTrendSettings(object);return;}
   if(object.type==='pitchfork'){globalThis.AplusPitchfork?.style(object,document.querySelector('#toolSpecificSettings'));return;}
+  if(globalThis.AplusFibChannelFan?.isTool(object.type)){globalThis.AplusFibChannelFan.style(object,document.querySelector('#toolSpecificSettings'));return;}
   if(object.type==='channel'){renderChannelSettings(object);return;}
   const host=document.querySelector('#toolSpecificSettings');
   if (['fixedVolumeProfile','anchoredVolumeProfile'].includes(object.type)) {

@@ -35,7 +35,8 @@ from .theme import ACCENT, APP_BG, BORDER, CHART_BG, CONTROL_BG, MUTED, PANEL_BG
 DRAWING_LABELS = {**dict(TOOLS), 'text': '文字', 'ruler': '价格范围', 'anchoredVwap': '锚定 VWAP',
                   'pitchfork': '干草叉',
                   'fixedVolumeProfile': '固定范围成交量分布图', 'anchoredVolumeProfile': '锚定成交量分布图',
-                  'dateRange': '日期范围', 'datePriceRange': '日期和价格范围'}
+                  'dateRange': '日期范围', 'datePriceRange': '日期和价格范围',
+                  'fibChannel': '斐波那契通道', 'fibFan': '斐波那契速度阻力扇'}
 MINUTE_UNITS = {'1m': 'm1', '5m': 'm5', '15m': 'm15', '30m': 'm30', '1h': 'm60'}
 TF_LABELS = [('1m', '1分'), ('5m', '5分'), ('15m', '15分'), ('30m', '30分'), ('1h', '1小时'),
              ('daily', '日'), ('weekly', '周'), ('monthly', '月')]
@@ -661,6 +662,23 @@ class ChartWorkspaceDialog:
             self.canvas.create_line(c[0], c[1], b[0]+dx, b[1]+dy, fill=color, width=width, tags=tag)
             self.canvas.create_line(a[0]+dx/2, a[1]+dy/2, b[0]+dx/2, b[1]+dy/2,
                                     fill=color, width=1, dash=(4,4), tags=tag)
+        elif kind == 'fibChannel':
+            a, b, c = points; dx, dy = c[0]-a[0], c[1]-a[1]
+            for ratio in (0, .382, .5, .618, .786, 1):
+                x1, y1 = a[0]+ratio*dx, a[1]+ratio*dy
+                self.canvas.create_line(x1, y1, b[0]+ratio*dx, b[1]+ratio*dy,
+                                        fill=color, width=width, tags=tag)
+                self.canvas.create_text(x1+4, y1-2, text=f'{ratio:g}',
+                                        fill=color, anchor=tk.SW, tags=tag)
+        elif kind == 'fibFan':
+            a, b = points
+            for ratio in (.382, .5, .618):
+                y2 = a[1] + ratio*(b[1]-a[1])
+                self.canvas.create_line(a[0], a[1], x_right,
+                                        a[1] + (y2-a[1])*(x_right-a[0])/max(1, b[0]-a[0]),
+                                        fill=color, width=width, tags=tag)
+                self.canvas.create_text(b[0]+4, y2-2, text=f'{ratio:g}',
+                                        fill=color, anchor=tk.SW, tags=tag)
         elif kind in ('long', 'short'):
             entry, stop, target, edge = points; x1, x2 = entry[0], edge[0]
             green, red = '#1f9d7a', '#e34b56'
@@ -1364,6 +1382,17 @@ class ChartWorkspaceDialog:
                 a,b,c=pts; dx,dy=c[0]-a[0],c[1]-a[1]
                 draw.line((a,b),fill=color,width=width); draw.line((c,(b[0]+dx,b[1]+dy)),fill=color,width=width)
                 draw.line(((a[0]+dx/2,a[1]+dy/2),(b[0]+dx/2,b[1]+dy/2)),fill=color,width=1)
+            elif kind=='fibChannel':
+                a,b,c=pts; dx,dy=c[0]-a[0],c[1]-a[1]
+                for ratio in (0,.382,.5,.618,.786,1):
+                    draw.line(((a[0]+ratio*dx,a[1]+ratio*dy),(b[0]+ratio*dx,b[1]+ratio*dy)),
+                              fill=color,width=width)
+            elif kind=='fibFan':
+                a,b=pts
+                for ratio in (.382,.5,.618):
+                    y2=a[1]+ratio*(b[1]-a[1])
+                    draw.line((a,(right,a[1]+(y2-a[1])*(right-a[0])/max(1,b[0]-a[0]))),
+                              fill=color,width=width)
             elif kind in ('long','short'):
                 entry,stop,target,edge=pts; x1,x2=entry[0],edge[0]
                 draw.rectangle((x1,target[1],x2,entry[1]),fill='#1f9d7a66',outline='#1f9d7a')

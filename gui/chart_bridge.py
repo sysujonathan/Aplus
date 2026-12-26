@@ -22,7 +22,7 @@ PRELOAD_BARS = 500
 _DRAWING_STYLE_TOOLS = frozenset('''fib fibExtension fibTimeZone fibTrendTime long short ray horizontal
     vertical trend rectangle up down arrow path xabcd abcd headShoulders channel text anchoredVwap
     fixedVolumeProfile anchoredVolumeProfile dateRange datePriceRange pitchfork schiffPitchfork
-    modifiedSchiffPitchfork regressionTrend'''.split())
+    modifiedSchiffPitchfork regressionTrend fibChannel fibFan'''.split())
 _STYLE_FIELDS = {
     'color': 'color textColor backgroundColor middleColor targetColor stopColor fibSingleColor',
     'alpha': '''alpha strokeAlpha textAlpha middleAlpha backgroundAlpha targetAlpha stopAlpha regionAlpha
@@ -278,7 +278,7 @@ def drawing_to_frontend(obj, dates, timeframe="daily"):
             value["b"] = dict(value["a"])
         elif len(points) > 1:
             value["b"] = _front_point(points[1], dates, timeframe)
-        if kind in ("channel", "pitchfork") or (kind == "fib" and len(points) == 3):
+        if kind in ("channel", "pitchfork", "fibChannel") or (kind == "fib" and len(points) == 3):
             value["c"] = _front_point(points[2], dates, timeframe)
             if kind == "fib":
                 value["fibExtension"] = True
@@ -331,6 +331,10 @@ def drawing_from_frontend(value, rows):
     elif kind == "pitchfork":
         if not value.get("c"):
             raise ValueError("分叉线需要三个锚点")
+        points = [a, b, _store_point(value["c"], rows)]
+    elif kind == "fibChannel":
+        if not value.get("c"):
+            raise ValueError("Fib 通道需要三个锚点")
         points = [a, b, _store_point(value["c"], rows)]
     elif kind == "channel":
         offset = max(.000001, abs(b[1] - a[1]) * .34)
