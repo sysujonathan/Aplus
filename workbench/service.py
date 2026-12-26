@@ -239,7 +239,20 @@ class Service:
         else:
             result = self._sync_once(job, spec)
         from .status_maintenance import maintain_daily_status
-        return maintain_daily_status(self, job, spec, result)
+        result = maintain_daily_status(self, job, spec, result)
+        if spec.get('chart_history_start') and not (spec.get('force') or spec.get('repair_codes')):
+            from .weekly_chart_history import backfill
+            chart_started = time.monotonic()
+            try:
+                result['chart_history'] = backfill(self, job, spec, result)
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                # A chart-only error must not change scan qualification or
+                # discard already committed ordinary price history.
+                result['chart_history'] = dict(complete=False, errors=[dict(error=str(exc))])
+            result['chart_history']['seconds'] = round(time.monotonic() - chart_started, 3)
+        return result
 
     def _sync_once(self, job,spec):
         source=spec.get('source','baostock')

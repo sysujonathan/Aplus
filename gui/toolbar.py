@@ -183,11 +183,11 @@ def _two_years_ago():
 
 
 def sync_start_date(store, full_history=False, timeframe='daily'):
-    """All sources prepare the same current day/week input, regardless of coverage."""
+    """Frozen scan initialization range, independent of chart-only history."""
     if full_history:
         return "2016-01-01"
-    # Daily needs <=300 bars; weekly needs <=300 completed weeks. Existing
-    # long histories remain available, but cannot trigger an earlier bootstrap.
+    # Keep the existing <=300-bar detector preparation dates byte-for-byte in
+    # behavior. The 2016 chart-only prefix is requested separately below.
     start = _two_years_ago()
     return f'{date.fromisoformat(start).year-5}-01-01' if timeframe == 'weekly' else start
 
@@ -1235,7 +1235,8 @@ class ToolBar(ttk.Frame):
         self._submit_job('premarket', '一键盘前', dict(sources=sources, boards=boards,
             strategies=self._selected_strategies(), timeframe=self._tf_var.get(),
             start=sync_start_date(self.store, self.full_history_var.get(), self._tf_var.get()),
-            full_history=self.full_history_var.get()))
+            full_history=self.full_history_var.get(),
+            chart_history_start="2016-01-01" if not self.full_history_var.get() else None))
 
     def _save_auto_sources(self):
         sources = [s for s, variable in self.auto_source_vars.items() if variable.get()]
@@ -1479,7 +1480,7 @@ class ToolBar(ttk.Frame):
         except Exception as exc:
             self.set_status(f"行情范围保存失败：{exc}")
             return
-        # 三源先准备当前周期所需区间；更早研究历史是显式操作。
+        # 扫描输入范围保持不变；周/月图额外历史独立回填，不进入扫描快照。
         start = sync_start_date(self.store, self.full_history_var.get(),self._tf_var.get())
         spec = {
             "source":market_source(self.store),
@@ -1490,6 +1491,7 @@ class ToolBar(ttk.Frame):
             "scan_timeframe":self._tf_var.get(),
             "resume": True,
             "full_history": self.full_history_var.get(),
+            "chart_history_start": "2016-01-01" if not self.full_history_var.get() else None,
         }
         self._submit_job("sync", "更新行情", spec)
 
@@ -1754,6 +1756,11 @@ class ToolBar(ttk.Frame):
                     text += f"，判断复用 {scan_result['reused']}／新计算 {scan_result.get('calculated',0)}"
                 if scan_result.get('not_scanned_count'):
                     text += f"；{SOURCES[s]}行情未齐未扫描 {scan_result['not_scanned_count']} 只（不代表无信号）"
+                chart = sync_result.get('chart_history', {})
+                if chart and (chart.get('saved') or not chart.get('complete', True)):
+                    text += f"；{SOURCES[s]}周/月图历史 {chart.get('saved',0)+chart.get('reused',0)}/{chart.get('requested',0)}"
+                    if not chart.get('complete', True):
+                        text += '（待续做，不影响扫描）'
                 batch = sync_result.get('daily_batch', {})
                 if batch.get('fallback'):
                     text += f"；{SOURCES[s]}逐股回退 {batch['fallback']} 只"
@@ -1793,6 +1800,13 @@ class ToolBar(ttk.Frame):
             text = f"✗ {kind}失败：{message[:64]}"
         else:
             text = f"{kind}结束（{status}）：{message[:56]}"
+        chart = r.get('chart_history', {})
+        if kind == '更新行情' and chart and (chart.get('saved') or not chart.get('complete', True)):
+            text += f"；周/月图历史 {chart.get('saved',0)+chart.get('reused',0)}/{chart.get('requested',0)}"
+            if chart.get('limited'):
+                text += f"（{chart['limited']}只有较晚实际首日）"
+            if not chart.get('complete', True):
+                text += '（范围受限或待续做，扫描不受影响）'
         auto_started = getattr(self, "_auto_started_at", None)
         if kind == "更新行情" and chain_scan:
             self._auto_sync_elapsed = elapsed

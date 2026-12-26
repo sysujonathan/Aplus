@@ -131,7 +131,11 @@ def run_premarket(service, job, spec):
             proxy.store.execute('UPDATE jobs SET status=?,finished=?,message=?,result=? WHERE id=?',
                                 (status, now(), message, dumps(result), child))
             with notice_lock:
-                summary = {k: result[k] for k in ('asof','success','signals','reused','calculated','stage_reused','daily_batch','batch_fallback_reason','skipped','note','stop_reason','local_io','transport_recovery','status_maintenance_summary','status_maintenance_pending','execution','parallel_decisions') if k in result}
+                summary = {k: result[k] for k in ('asof','success','signals','reused','calculated','stage_reused','daily_batch','batch_fallback_reason','skipped','note','stop_reason','local_io','transport_recovery','status_maintenance_summary','status_maintenance_pending','execution','parallel_decisions','chart_history') if k in result}
+                if result.get('chart_history'):
+                    chart = result['chart_history']
+                    summary['chart_history'] = {k: chart[k] for k in ('requested','saved','reused','limited','complete','deferred','seconds') if k in chart}
+                    summary['chart_history']['error_count'] = len(chart.get('errors', []))
                 if result.get('resume'):
                     summary['resume'] = resume_summary(result['resume'])
                 if kind == 'scan':
@@ -184,6 +188,7 @@ def run_premarket(service, job, spec):
         sync_spec = dict(source=source, boards=list(spec['boards']), start=spec['start'],
                          end=target, force=False, scan_timeframe=spec['timeframe'], resume=True,
                          full_history=spec.get('full_history', False),
+                         chart_history_start=spec.get('chart_history_start'),
                          _defer_daily_status=spec['timeframe'] == 'daily')
         result, status, message = stage('sync', sync_spec, '更新')
         if status in ('failed','cancelled'):
