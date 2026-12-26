@@ -10,7 +10,7 @@
     if (!inputs.length) return [];
     const selected=inputs.map(([,options])=>options.timeframe)
       .filter(unit=>unit!=='chart' && unit!==market.unit);
-    const observesClose=selected.length || inputs.some(([kind,options])=>(kind==='rsi' && options.divergence) || kind==='ichimoku' || kind==='weeklyPivots');
+    const observesClose=selected.length || inputs.some(([kind,options])=>(kind==='rsi' && options.divergence) || kind==='ichimoku' || ['dailyPivots','weeklyPivots','monthlyPivots'].includes(kind));
     const key=JSON.stringify([inputs,market.unit,market.referenceDay,
       observesClose ? market.replayAt || Math.floor(market.now/60000) : null]);
     const refs=[market.calendar,market.external,...selected.flatMap(unit=>{

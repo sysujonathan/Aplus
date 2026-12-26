@@ -172,8 +172,10 @@ def validate_document(value):
             raise ValueError('提醒口径无效')
         if alert['target'] == 'technical':
             alert['study'] = technical_alert_study(alert.get('study'))
-            if alert['study']['kind'] == 'weeklyPivots' and (alert.get('timeframe') != 'daily' or not mainland_symbol(alert.get('code'))):
-                raise ValueError('传统周枢轴仅支持具有交易日历的A股日线')
+            if alert['study']['kind'] in ('dailyPivots', 'weeklyPivots', 'monthlyPivots') and (
+                    alert.get('timeframe') != 'daily' or not mainland_symbol(alert.get('code'))):
+                label = {'dailyPivots': '日', 'weeklyPivots': '周', 'monthlyPivots': '月'}[alert['study']['kind']]
+                raise ValueError(f'传统{label}枢轴仅支持具有交易日历的A股日线')
             valid = (alert['condition'] in RSI_DIVERGENCE_CONDITIONS and float(alert['value']) == 0
                      if alert['study']['plot'] == 'divergence'
                      else alert['condition'] in LINE_ALERT_CONDITIONS

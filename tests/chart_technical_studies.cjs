@@ -255,7 +255,7 @@ const formingI=project('ichimoku',timeBars,ichiCfg,{...asof,referenceDay:'2026-1
 assert.deepEqual(values(formingI,'迟行线（原柱收盘）'),[10,12,null,null,null,null]);
 assert.ok(project('ichimoku',timeBars,ichiCfg,{...asof,external:true}).unavailable);
 
-const cfgP=normalize('weeklyPivots',{}), cal={2026:[['02-15','02-23'],['09-25','09-27']]};
+const cfgP=normalize('weeklyPivots',{}), cal={2026:[['02-15','02-23'],['09-25','09-27'],['10-01','10-07']]};
 const pRows=['02','03','04','05','06','09','10','11','12','13','16','17'].map((d,i)=>{
   const [lo,hi,c]=[[5,11,9],[9,12,11],[10,13,12],[11,15,14],[8,12,10]][i]||[8000+i,8100+i,8070+i];
   return {date:'2026-11-'+d,open:c,high:hi,low:lo,close:c,volume:100};
@@ -292,4 +292,37 @@ assert.equal(mondayAt('09:29:59'),null);
 assert.equal(mondayAt('09:30:00'),10); // prior levels are already known; absolutely no Monday OHLC
 assert.equal(mondayAt('18:59:59'),10);
 const pOracle=pFull.plots.map(p=>({plot:p.label.toLowerCase(),values:p.values}));
-console.log(JSON.stringify({ok:true,parityRows,parity,divergenceRows,divergenceConfig,bullish,pRows,pOracle}));
+// Daily pivots: 2026-11-03 uses only 11-02 (H11 L5 C9): P=25/3, R1=35/3, S1=17/3.
+const dPiv=(series,market=pMarket)=>project('dailyPivots',series,normalize('dailyPivots',{}),market);
+const dFull=dPiv(pRows);
+assert.equal(dFull.plots[0].values[0],null);
+assert.ok(Math.abs(dFull.plots[0].values[1]-25/3)<1e-12);
+assert.ok(Math.abs(dFull.plots[1].values[1]-35/3)<1e-12);
+assert.ok(Math.abs(dFull.plots[2].values[1]-17/3)<1e-12);
+for(let k=1;k<=pRows.length;k++){
+  const pre=dPiv(pRows.slice(0,k));
+  for(let j=0;j<11;j++)assert.deepEqual(pre.plots[j].values,dFull.plots[j].values.slice(0,k));
+}
+assert.equal(dPiv(pRows.filter((_,i)=>i!==1)).plots[0].values[1],null); // prior session missing
+assert.equal(dPiv(pRows.map((r,i)=>i===1?{...r,forming:true}:r)).plots[0].values[2],null);
+assert.ok(dPiv(pRows,{...pMarket,unit:'m5'}).unavailable && dPiv(pRows,{...pMarket,calendar:null}).unavailable);
+// Monthly pivots: every October 2026 weekday present (H15 L5 C10) -> November P=10, R5=35, S5=-15.
+const octRows=[];
+for(let d=8;d<=31;d++){const date='2026-10-'+String(d).padStart(2,'0'); // 10-01..10-07 closed
+  if([0,6].includes(new Date(date+'T00:00:00Z').getUTCDay()))continue;
+  octRows.push({date,open:10,high:15,low:5,close:10,volume:100});}
+const mRows=[...octRows,{date:'2026-11-02',open:10,high:15,low:5,close:10,volume:100}];
+const mPiv=(series,market=pMarket)=>project('monthlyPivots',series,normalize('monthlyPivots',{}),market);
+const mFull=mPiv(mRows);
+assert.deepEqual(Array.from(mFull.plots,p=>p.values.at(-1)),expectedP);
+assert.ok(mFull.plots.every(p=>p.values.slice(0,-1).every(v=>v===null)));
+assert.equal(mPiv(mRows.filter((_,i)=>i!==3)).plots[0].values.at(-1),null); // one October session missing
+assert.equal(mPiv(mRows.map((r,i)=>i===3?{...r,forming:true}:r)).plots[0].values.at(-1),null);
+for(let k=1;k<=mRows.length;k++){
+  const pre=mPiv(mRows.slice(0,k));
+  for(let j=0;j<11;j++)assert.deepEqual(pre.plots[j].values,mFull.plots[j].values.slice(0,k));
+}
+assert.ok(mPiv(mRows,{...pMarket,external:true}).unavailable);
+const dOracle=dFull.plots.map(p=>({plot:p.label.toLowerCase(),values:p.values}));
+const mOracle=mFull.plots.map(p=>({plot:p.label.toLowerCase(),values:p.values}));
+console.log(JSON.stringify({ok:true,parityRows,parity,divergenceRows,divergenceConfig,bullish,pRows,pOracle,dOracle,mRows,mOracle}));
