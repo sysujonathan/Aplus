@@ -66,6 +66,7 @@ def run_premarket(service, job, spec):
 
     # Separate Store caches per source; same durable database and file lock.
     stores = {}
+    post_scan = {}  # Optional chart-only work; all candidate scans take priority.
     for source in spec['sources']:
         child_store = PremarketStore(service.store.root)
         child_store._files_lock = service.store._files_lock
@@ -131,7 +132,11 @@ def run_premarket(service, job, spec):
             proxy.store.execute('UPDATE jobs SET status=?,finished=?,message=?,result=? WHERE id=?',
                                 (status, now(), message, dumps(result), child))
             with notice_lock:
-                summary = {k: result[k] for k in ('asof','success','signals','reused','calculated','stage_reused','daily_batch','batch_fallback_reason','skipped','note','stop_reason','local_io','transport_recovery','status_maintenance_summary','status_maintenance_pending','execution','parallel_decisions') if k in result}
+                summary = {k: result[k] for k in ('asof','success','signals','reused','calculated','stage_reused','daily_batch','batch_fallback_reason','skipped','note','stop_reason','local_io','transport_recovery','status_maintenance_summary','status_maintenance_pending','execution','parallel_decisions','chart_history') if k in result}
+                if result.get('chart_history'):
+                    chart = result['chart_history']
+                    summary['chart_history'] = {k: chart[k] for k in ('requested','saved','reused','limited','complete','deferred','seconds') if k in chart}
+                    summary['chart_history']['error_count'] = len(chart.get('errors', []))
                 if result.get('resume'):
                     summary['resume'] = resume_summary(result['resume'])
                 if kind == 'scan':
@@ -184,6 +189,7 @@ def run_premarket(service, job, spec):
         sync_spec = dict(source=source, boards=list(spec['boards']), start=spec['start'],
                          end=target, force=False, scan_timeframe=spec['timeframe'], resume=True,
                          full_history=spec.get('full_history', False),
+                         chart_history_start=spec.get('chart_history_start'),
                          _defer_daily_status=spec['timeframe'] == 'daily')
         result, status, message = stage('sync', sync_spec, '更新')
         if status in ('failed','cancelled'):
@@ -245,6 +251,7 @@ def run_premarket(service, job, spec):
                 with notice_lock:
                     receipt['scan_status'] = maintenance_status
                 return
+            sync_result = maintained
             # Evidence can qualify an existing snapshot; positive trading
             # evidence can produce a repaired same-source snapshot. Only then
             # run the normal full qualification gate again; cache answers for
@@ -262,6 +269,11 @@ def run_premarket(service, job, spec):
                     result, status, message = stage('scan', dict(source=source, boards=list(spec['boards']),
                         datasets=ids, strategies=list(spec['strategies']), timeframes=['daily'],
                         asof=target), '补扫')
+        if (sync_spec.get('chart_history_start') and status in ('completed', 'partial')
+                and receipt.get('scan_status') in ('completed', 'partial') and not stop.is_set()):
+            with notice_lock:
+                post_scan[source] = (proxy, dict(sync_spec, end=target), sync_result)
+                receipt['chart_history_pending'] = True
         notice(source, '完成' if status=='completed' else '部分完成' if status=='partial' else '已停止' if status=='cancelled' else '未完成',
                message=message, force=True)
 
@@ -269,6 +281,53 @@ def run_premarket(service, job, spec):
         futures = [pool.submit(work, s) for s in spec['sources']]
         for future in futures:
             future.result()
+
+    def chart_work(source):
+        proxy, request, sync_result = post_scan[source]
+        receipt = report['sources'][source]
+        proxy.cancel_flags = {job: stop}
+        # Do not overwrite scan counts/status or duplicate a scan child.
+        # As soon as a source's scan is done its terminal phase is already
+        # published, so the UI can display the candidates during this work.
+        proxy.progress = lambda *_: None
+        try:
+            if stop.is_set():
+                raise InterruptedError('看图历史尚未启动')
+            chart = proxy._chart_history(job, request, sync_result)
+        except InterruptedError:
+            chart = dict(complete=False, deferred='用户已停止，保存的周/月图历史下轮续做')
+        except Exception as exc:
+            chart = dict(complete=False, errors=[dict(error=str(exc))])
+        try:
+            proxy.store.flush_reads()
+        except Exception as exc:
+            chart['complete'] = False
+            chart.setdefault('errors', []).append(dict(error=str(exc)))
+        summary = {k: chart[k] for k in ('requested', 'saved', 'reused', 'limited',
+                   'attempted', 'remaining', 'max_stocks', 'complete', 'deferred', 'seconds') if k in chart}
+        summary['error_count'] = len(chart.get('errors', []))
+        # Full diagnostics stay in an event; only bounded summary in parent.
+        try:
+            proxy.store.event(job, '盘前候选已生成；独立周/月图回填', source=source, chart_history=chart)
+        except Exception:
+            # Do not invalidate committed scans because auxiliary event
+            # recording failed. Parent receipt still exposes the failure.
+            summary['complete'] = False
+            summary['deferred'] = '看图历史诊断未能写入，已提交候选不受影响'
+            summary['error_count'] += 1
+        with notice_lock:
+            receipt['chart_history_pending'] = False
+            receipt.setdefault('sync_result', {})['chart_history'] = summary
+        notice(source, receipt['phase'], message=receipt['message'], force=True)
+
+    # ALL sources, including post-maintenance rescans, are finished before
+    # optional vendor connections are opened. Per-source caps apply only once
+    # per parent, not once for every target-date/resume pass.
+    if post_scan:
+        with ThreadPoolExecutor(max_workers=len(post_scan), thread_name_prefix='premarket-chart-history') as pool:
+            futures = [pool.submit(chart_work, s) for s in post_scan]
+            for future in futures:
+                future.result()
     targets = [i['asof'] for i in report['sources'].values() if i.get('asof')]
     if targets:
         report['asof'] = max(targets)
