@@ -24,7 +24,8 @@ STUDY_INPUTS = {
     'williams': dict(length=14),
     'stochRsi': dict(length=14, window=14, smooth=3, signal=3, source='close'),
     'supertrend': dict(length=10, factor=3),
-    'ichimoku': dict(conversion=9, base=26, spanB=52, displacement=26), 'weeklyPivots': {},
+    'ichimoku': dict(conversion=9, base=26, spanB=52, displacement=26),
+    'dailyPivots': {}, 'weeklyPivots': {}, 'monthlyPivots': {},
 }
 STUDY_STYLE = {
     'rsi': frozenset(('lower', 'upper')),
@@ -46,13 +47,14 @@ STUDY_PLOTS = {
     'bollinger': ('basis', 'upper', 'lower'), 'dmi': ('adx', 'plus', 'minus'),
     'stochRsi': ('k', 'd'), 'supertrend': ('up', 'down'),
     'ichimoku': ('conversion', 'base', 'a', 'b', 'lag'),
-    'weeklyPivots': ('p','r1','s1','r2','s2','r3','s3','r4','s4','r5','s5'),
+    **{k: ('p','r1','s1','r2','s2','r3','s3','r4','s4','r5','s5')
+       for k in ('dailyPivots', 'weeklyPivots', 'monthlyPivots')},
 }
 RSI_DIVERGENCE_CONDITIONS = {'rsi_bullish_divergence': 'bullish', 'rsi_bearish_divergence': 'bearish'}
 
 
 def _valid_field(kind, key, value):
-    if kind in ('ichimoku', 'weeklyPivots') and key in ('timeframe', 'waitClose'):
+    if kind in ('ichimoku', 'dailyPivots', 'weeklyPivots', 'monthlyPivots') and key in ('timeframe', 'waitClose'):
         return value == 'chart' if key == 'timeframe' else value is True
     if key in ('enabled', 'waitClose', 'divergence', 'collapsed'):
         return type(value) is bool
@@ -266,6 +268,9 @@ def _ichimoku(frame, cfg, plot):
     return origin.shift(cfg['displacement']-1)
 
 
+PIVOT_KINDS = ('dailyPivots', 'weeklyPivots', 'monthlyPivots')
+
+
 @lru_cache(maxsize=1024)
 def _prior_sessions(monday):
     for back in range(1, 9):
@@ -282,10 +287,58 @@ def _prior_sessions(monday):
     return None
 
 
-def _weekly_pivots(frame, plot):
-    """Only an earlier exchange week with every open session can feed this week."""
+@lru_cache(maxsize=1024)
+def _prior_day_session(stamp):
+    for back in range(1, 31):
+        d = stamp - timedelta(days=back)
+        opened = is_trading_day(d)
+        if opened is None:
+            return None
+        if opened:
+            return [d]
+    return None
+
+
+@lru_cache(maxsize=1024)
+def _prior_month_sessions(year, month):
+    for back in range(1, 4):
+        total = year*12 + month - 1 - back
+        y, m = divmod(total, 12)
+        m += 1
+        first = date(y, m, 1)
+        following = date(y + (m == 12), m % 12 + 1, 1)
+        sessions = []
+        d = first
+        while d < following:
+            opened = is_trading_day(d)
+            if opened is None:
+                return None
+            if opened:
+                sessions.append(d)
+            d += timedelta(days=1)
+        if sessions:
+            return sessions
+    return None
+
+
+def _pivot_group(kind, stamp):
+    if kind == 'dailyPivots':
+        return stamp, _prior_day_session(stamp)
+    if kind == 'monthlyPivots':
+        return (stamp.year, stamp.month), _prior_month_sessions(stamp.year, stamp.month)
+    monday = stamp - timedelta(days=stamp.weekday())
+    return monday, _prior_sessions(monday)
+
+
+def _pivots(frame, plot, kind):
+    """Only an earlier complete exchange period can feed the current one.
+
+    Daily pivots use the immediately preceding session, weekly pivots the
+    preceding exchange week and monthly pivots the preceding calendar month;
+    every open session of that period must be present and confirmed.
+    """
     result, known = [], {}
-    last = week = levels = None
+    last = group = levels = None
     for row in frame.itertuples(index=False):
         try:
             stamp = date.fromisoformat(row.date)
@@ -293,21 +346,20 @@ def _weekly_pivots(frame, plot):
                 raise ValueError
         except (AttributeError, ValueError, TypeError):
             known.clear()
-            week = levels = None
+            group = levels = None
             result.append(math.nan)
             continue
         if last and stamp < last:
             known.clear()
-            week = levels = None
-        monday = stamp - timedelta(days=stamp.weekday())
-        if monday != week:
-            week, levels = monday, None
-            sessions = _prior_sessions(monday)
+            group = levels = None
+        current, sessions = _pivot_group(kind, stamp)
+        if current != group:
+            group, levels = current, None
             if sessions and len(known) == len(sessions) and all(known.get(d) is not None for d in sessions):
                 basis = [known[d] for d in sessions]
                 h,l,c = max(r.high for r in basis), min(r.low for r in basis), basis[-1].close
                 p = (h+l+c)/3
-                levels = dict(zip(STUDY_PLOTS['weeklyPivots'], (
+                levels = dict(zip(STUDY_PLOTS[kind], (
                     p,2*p-l,2*p-h,p+h-l,p-h+l,2*p+h-2*l,2*p-2*h+l,
                     3*p+h-3*l,3*p-3*h+l,4*p+h-4*l,4*p-4*h+l), strict=True))
             known.clear()
@@ -325,8 +377,8 @@ def technical_alert_values(frame, study):
     kind, plot, settings = (study[key] for key in ('kind', 'plot', 'settings'))
     if kind == 'ichimoku':
         return _ichimoku(frame, settings, plot)
-    if kind == 'weeklyPivots':
-        return _weekly_pivots(frame, plot)
+    if kind in PIVOT_KINDS:
+        return _pivots(frame, plot, kind)
     if kind == 'atr':
         previous = frame.close.shift()
         span = pd.concat([frame.high-frame.low, (frame.high-previous).abs(),

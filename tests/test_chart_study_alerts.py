@@ -41,6 +41,17 @@ def test_alert_formulas_match_chart_display():
                 assert pd.isna(actual)
             else:
                 assert actual == pytest.approx(expected)
+    for kind, rows_key, oracle_key in (('dailyPivots', 'pRows', 'dOracle'),
+                                       ('monthlyPivots', 'mRows', 'mOracle')):
+        frame = pd.DataFrame(oracle[rows_key])
+        for case in oracle[oracle_key]:
+            snap = technical_alert_study(dict(kind=kind, plot=case['plot'], settings={}))
+            result = technical_alert_values(frame, snap)
+            for actual, expected in zip(result, case['values'], strict=True):
+                if expected is None:
+                    assert pd.isna(actual), (kind, case['plot'])
+                else:
+                    assert actual == pytest.approx(expected), (kind, case['plot'])
     frame = pd.DataFrame(oracle['divergenceRows'])
     study = technical_alert_study(dict(kind='rsi', plot='divergence', settings=oracle['divergenceConfig']))
     events = rsi_divergences(frame, technical_alert_values(frame, study), study['settings'])
@@ -133,6 +144,50 @@ def test_weekly_pivot_alert_real_bridge_closed_sessions_and_exact_coverage(tmp_p
         with pytest.raises(ValueError,match='周枢轴'):
             create_alert(name='不支持',code=code,source='test',adjustment='qfq',timeframe=unit,
                          target='technical',condition='above',value=1,frame=frame,study=study)
+
+
+def test_daily_and_monthly_pivot_hand_checked_complete_periods_only():
+    # Hand check, daily: prior session H=15, L=5, C=10 -> P=(15+5+10)/3=10,
+    # R1=2P-L=15, S1=2P-H=5, R5=4P+H-4L=35, S5=4P-4H+L=-15.
+    days = ['2026-09-' + d for d in ('21', '22', '23', '24', '28')]  # 25th closed
+    frame = pd.DataFrame(dict(date=days, open=10., high=15., low=5., close=10., volume=100))
+    for plot, expected in (('p', 10), ('r1', 15), ('s1', 5), ('r5', 35), ('s5', -15)):
+        values = technical_alert_values(frame, dict(kind='dailyPivots', plot=plot, settings={}))
+        assert pd.isna(values.iloc[0]) and values.iloc[1:].eq(expected).all(), plot
+        # Replay prefix: truncating never changes earlier values (no look-ahead).
+        for k in range(1, len(frame) + 1):
+            prefix = technical_alert_values(frame.iloc[:k], dict(kind='dailyPivots', plot=plot, settings={}))
+            pd.testing.assert_series_equal(prefix, values.iloc[:k])
+    daily = dict(kind='dailyPivots', plot='p', settings={})
+    # Missing prior session (23rd) leaves the 24th blank; no older day substitutes.
+    assert pd.isna(technical_alert_values(frame.drop(index=2), daily).iloc[2])
+    # A forming prior session is not evidence either.
+    assert pd.isna(technical_alert_values(
+        frame.assign(forming=[False, True, False, False, False]), daily).iloc[2])
+    # Hand check, monthly: complete October 2026 with H=15, L=5, last C=10
+    # gives the same levels as above for November.
+    from datetime import date, timedelta
+    from workbench.exchange_calendar import is_trading_day
+    october = [date(2026, 10, 1) + timedelta(days=i) for i in range(31)]
+    sessions = [d.isoformat() for d in october if is_trading_day(d) is True]
+    month = pd.DataFrame(dict(date=[*sessions, '2026-11-02'], open=10., high=15.,
+                              low=5., close=10., volume=100))
+    monthly = dict(kind='monthlyPivots', plot='r5', settings={})
+    values = technical_alert_values(month, monthly)
+    assert values.iloc[:-1].isna().all() and values.iloc[-1] == 35
+    for k in range(1, len(month) + 1):
+        prefix = technical_alert_values(month.iloc[:k], monthly)
+        pd.testing.assert_series_equal(prefix, values.iloc[:k])
+    # One missing October session blanks the whole of November.
+    assert pd.isna(technical_alert_values(month.drop(index=3), monthly).iloc[-1])
+    assert pd.isna(technical_alert_values(
+        month.assign(forming=[i == 3 for i in range(len(month))]), monthly).iloc[-1])
+    # Alert gate mirrors weekly pivots, with per-period wording.
+    for kind, label in (('dailyPivots', '日枢轴'), ('monthlyPivots', '月枢轴')):
+        with pytest.raises(ValueError, match=label):
+            create_alert(name='不支持', code='us.AAPL', source='test', adjustment='qfq',
+                         timeframe='daily', target='technical', condition='above', value=1,
+                         frame=frame, study=dict(kind=kind, plot='p', settings={}))
 
 
 def test_cci_negative_threshold_fires_once_at_close():
