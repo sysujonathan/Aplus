@@ -381,8 +381,22 @@ def workspace_boot(store, context):
         if context.get("embedded") and context.get("context_kind") == "candidate":
             frame = frame.tail(PRELOAD_BARS)
     frame = frame.reset_index(drop=True)
-    rows = _bars(frame)
     record = context.get("record") or {}
+    timeframe = str(context.get("timeframe") or "daily")
+    deep_frame = None
+    # Price-only chart series. Do not enlarge the detector frame, daily
+    # display or daily history paging. For an observation, stop at its
+    # exact existing final bar even if a newer prefix/cache is available.
+    cutoff = str(frame.date.iloc[-1])[:10] if len(frame) else None
+    if (timeframe in HISTORY_PERIOD_RULES or timeframe == "daily") and not context.get("external_series") and cutoff:
+        from workbench.weekly_chart_history import extended_daily
+        deep_frame = extended_daily(store, record, cutoff)
+        if deep_frame is not None and deep_frame.empty:
+            deep_frame = None
+    if deep_frame is not None and timeframe in HISTORY_PERIOD_RULES:
+        frame = _resample(deep_frame, HISTORY_PERIOD_RULES[timeframe])
+        frame = frame.loc[frame.date <= cutoff]
+    rows = _bars(frame)
     source = str(record.get("source") or "unknown")
     adjustment = str(record.get("adjustment") or "unknown")
     key = identity(str(context["code"]), source, adjustment)
@@ -432,7 +446,11 @@ def workspace_boot(store, context):
     except ValueError:
         price_step = None  # Unknown instruments cannot borrow a stock tick.
     series = dict(external_series) if external_series else {timeframe: rows}
-    if timeframe == "daily" and not external_series:
+    if deep_frame is not None:
+        for unit, rule in HISTORY_PERIOD_RULES.items():
+            if unit != timeframe:
+                series[unit] = _bars(_resample(deep_frame, rule))
+    elif timeframe == "daily" and not external_series:
         for unit, rule in HISTORY_PERIOD_RULES.items():
             aggregated = _bars(_resample(frame, rule))
             # With an earlier snapshot prefix, the first bucket could be

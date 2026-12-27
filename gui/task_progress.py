@@ -24,6 +24,8 @@ def premarket_progress(sources, ended, total, fallback=''):
             if '整日回退逐股' in item.get('message', ''):
                 detail += '（逐股更新）'
             parts.append(f'{name}正在{action}：{detail}{tail}')
+        elif item.get('chart_history_pending'):
+            parts.append(f'{name}候选已生成，独立补齐周/月图历史（单轮有上限）')
         else:
             parts.append(f'{name}：{phase}' + (f'，{item["message"][:75]}'
                          if phase in ('失败', '等待续做') and item.get('message') else ''))
