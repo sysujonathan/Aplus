@@ -53,12 +53,16 @@
       ['smooth','%K 平滑',3,lengths],['signal','%D 平滑',3,lengths],sourceInput,color(),otherColor]},
     ichimoku:{label:'Ichimoku 一目均衡表',fields:[['conversion','转换线周期',9,lengths],['base','基准线周期',26,lengths],
       ['spanB','先行 B 周期',52,lengths],['displacement','位移计数（含原柱，26 = 25 个间隔）',26,lengths],color(),otherColor]},
+    dailyPivots:{label:'Pivot Points 日枢轴',fields:[color('#edc779')]},
     weeklyPivots:{label:'Pivot Points 周枢轴',fields:[color('#edc779')]},
+    monthlyPivots:{label:'Pivot Points 月枢轴',fields:[color('#edc779')]},
     supertrend:{label:'Supertrend 超级趋势',fields:[inputLength('ATR 周期',10),factor('ATR 倍数',3),color('#48b59b'),otherColor]},
   });
-  const timed=kind=>kind==='ichimoku'||kind==='weeklyPivots';
+  const pivotKinds=['dailyPivots','weeklyPivots','monthlyPivots'];
+  const timed=kind=>kind==='ichimoku'||pivotKinds.includes(kind);
+  const pivotBasis={dailyPivots:'A股日线 · 上一完整交易日',weeklyPivots:'A股日线 · 上一完整交易周',monthlyPivots:'A股日线 · 上一完整交易月'};
   const fields=kind=>[...definitions[kind].fields,...(timed(kind)
-    ? [['timeframe','计算周期','chart',{chart:kind==='weeklyPivots'?'A股日线 · 上一完整交易周':'图表周期 · 已确认柱'}]]
+    ? [['timeframe','计算周期','chart',{chart:pivotKinds.includes(kind)?pivotBasis[kind]:'图表周期 · 已确认柱'}]]
     : [['timeframe','计算周期','chart',timeframes],['waitClose','等待高周期收盘',true]]), ['paneOrder','副图顺序（上至下）',Object.keys(definitions).indexOf(kind)+1,[1,64]],
     ['collapsed','收起副图（保留读数）',false],['scalePct','独立纵轴放大（%）',100,[25,400]]];
 
@@ -300,17 +304,46 @@
     }
     return null;
   }
-  function weeklyPivots(rows,calendar,cfg) {
+  function priorDay(stamp,calendar) {
+    for(let back=1;back<=30;back++){
+      const d=stamp-back*day, state=openDay(d,calendar);
+      if(state===null)return null;
+      if(state)return [d];
+    }
+    return null;
+  }
+  function priorMonth(stamp,calendar) {
+    const at=new Date(stamp);
+    for(let back=1;back<=3;back++){
+      const first=Date.UTC(at.getUTCFullYear(),at.getUTCMonth()-back,1);
+      const following=Date.UTC(at.getUTCFullYear(),at.getUTCMonth()-back+1,1);
+      const sessions=[];
+      for(let d=first;d<following;d+=day){
+        const state=openDay(d,calendar);
+        if(state===null)return null;
+        if(state)sessions.push(d);
+      }
+      if(sessions.length)return sessions;
+    }
+    return null;
+  }
+  const pivotPeriod={dailyPivots:'传统日枢轴 · A股日线',weeklyPivots:'传统周枢轴 · A股日线',monthlyPivots:'传统月枢轴 · A股日线'};
+  function pivots(kind,rows,calendar,cfg) {
     const ids=['P','R1','S1','R2','S2','R3','S3','R4','S4','R5','S5'];
     const values=ids.map(()=>[]),known=new Map();
-    let last=-Infinity,week=null,levels=null;
+    let last=-Infinity,group=null,levels=null;
     for(const row of rows){
       const t=dayStamp(row.date);
-      if(!finite(t)||t<last){known.clear();week=null;levels=null;}
-      const monday=finite(t)?t-(new Date(t).getUTCDay()+6)%7*day:null;
-      if(monday!==week && monday!==null){
-        week=monday;
-        const want=priorWeek(week,calendar);
+      if(!finite(t)||t<last){known.clear();group=null;levels=null;}
+      let current=null,want=null;
+      if(finite(t)){
+        if(kind==='dailyPivots'){current=t;want=priorDay(t,calendar);}
+        else if(kind==='monthlyPivots'){
+          const at=new Date(t);current=at.getUTCFullYear()*12+at.getUTCMonth();want=priorMonth(t,calendar);
+        }else{current=t-(new Date(t).getUTCDay()+6)%7*day;want=priorWeek(current,calendar);}
+      }
+      if(current!==group && current!==null){
+        group=current;
         levels=null;
         if(want && known.size===want.length && want.every(d=>known.get(d))){
           const basis=want.map(d=>known.get(d)),h=Math.max(...basis.map(r=>r.high)),
@@ -326,14 +359,14 @@
       values.forEach((v,j)=>v.push(anchor&&levels?levels[j]:null));
       if(finite(t))last=Math.max(last,t);
     }
-    return {period:'传统周枢轴 · A股日线',sessionLevels:true,
+    return {period:pivotPeriod[kind],sessionLevels:true,
       plots:ids.map((id,j)=>line(id,values[j],j===0?cfg.color:(j%2?'#dc8c93':'#51b99d')))};
   }
 
   function compute(kind,rows,config,closed=rows.length,calendar) {
     if(timed(kind)){
       const known=rows.map((r,i)=>i<closed&&r.forming!==true?r:{date:r.date,pivotAnchor:i<closed&&r.pivotAnchor!==false});
-      return kind==='ichimoku'?ichimoku(known,config):weeklyPivots(known,calendar,config);
+      return kind==='ichimoku'?ichimoku(known,config):pivots(kind,known,calendar,config);
     }
     if (kind==='atr') return {floor:0,plots:[line('ATR',atr(rows,config.length,config.method),config.color)]};
     if (kind==='stochastic') {
@@ -410,7 +443,7 @@
     };
     if(timed(kind)){
       const unsupported=unit!==market.unit||market.external||
-        (kind==='weeklyPivots'&&(market.unit!=='daily'||!market.calendar));
+        (pivotKinds.includes(kind)&&(market.unit!=='daily'||!market.calendar));
       // Like workbench.chart_workspace.bar_close_time: domestic daily/weekly/monthly
       // observations are confirmed at 19:00 Shanghai, not at the 15:00 bell.
       const watermark=minutes[unit]>=1440?19*60:closeMinute;
@@ -419,7 +452,7 @@
         if(unsupported)return {date:row.date};
         const item=record(row),end=time(row.closeDate||market.closeDates?.[unit]?.[row.date]||row.date,watermark);
         const confirmed=!item.forming && finite(end) && end<=asOf;
-        if(kind==='weeklyPivots'){
+        if(pivotKinds.includes(kind)){
           // Current session is only an x-coordinate; not one byte of its OHLC
           // is needed for the level, and it is not a source until confirmed.
           const opened=time(row.date,570);
@@ -428,8 +461,8 @@
         return confirmed ? row : {date:row.date};
       });
       const result=compute(kind,visible,config,visible.length,market.calendar);
-      if(unsupported)return {...result,unavailable:true,notice:kind==='weeklyPivots'?'仅支持有交易日历的A股日线':'当前市场未验证收盘口径'};
-      if(kind==='weeklyPivots'&&!finite(result.plots[0].values.at(-1)))result.notice='前周行情或交易日历未齐';
+      if(unsupported)return {...result,unavailable:true,notice:pivotKinds.includes(kind)?'仅支持有交易日历的A股日线':'当前市场未验证收盘口径'};
+      if(pivotKinds.includes(kind)&&!finite(result.plots[0].values.at(-1)))result.notice={dailyPivots:'前一交易日行情或交易日历未齐',weeklyPivots:'前周行情或交易日历未齐',monthlyPivots:'前月行情或交易日历未齐'}[kind];
       return result;
     }
     if (unit===market.unit) {
