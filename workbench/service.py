@@ -239,7 +239,28 @@ class Service:
         else:
             result = self._sync_once(job, spec)
         from .status_maintenance import maintain_daily_status
-        return maintain_daily_status(self, job, spec, result)
+        result = maintain_daily_status(self, job, spec, result)
+        # One-click premarket schedules chart-only work after its final
+        # scan(s). Never let initial long history delay candidate generation,
+        # including a resync when the target trading date advances.
+        if (spec.get('chart_history_start') and not spec.get('premarket_parent')
+                and not (spec.get('force') or spec.get('repair_codes'))):
+            result['chart_history'] = self._chart_history(job, spec, result)
+        return result
+
+    def _chart_history(self, job, spec, sync_result):
+        from .weekly_chart_history import backfill
+        chart_started = time.monotonic()
+        try:
+            report = backfill(self, job, spec, sync_result)
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            # A chart-only error must not change scan qualification or
+            # discard already committed ordinary price history.
+            report = dict(complete=False, errors=[dict(error=str(exc))])
+        report['seconds'] = round(time.monotonic() - chart_started, 3)
+        return report
 
     def _sync_once(self, job,spec):
         source=spec.get('source','baostock')

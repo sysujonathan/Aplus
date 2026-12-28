@@ -164,3 +164,21 @@ def test_multiple_source_progress_does_not_claim_failed_source_completed():
     assert '本次共2个数据源，已结束1个' in text
     assert 'BaoStock：失败，限制访问' in text
     assert 'TickFlow正在策略扫描' in text
+
+
+def test_candidate_refresh_happens_before_optional_chart_fill_without_ending_job():
+    bar = toolbar()
+    bar._on_job_finished = Mock()
+    item = dict(phase='完成', progress=10, total=10, scan_status='completed',
+                scan_result=dict(asof='2026-12-25'), chart_history_pending=True)
+    result = {'sources': {'tickflow': item}}
+    snapshot = running(progress=1,total=1,result=json.dumps(result))
+    reply(bar,snapshot)
+    bar._on_job_finished.assert_called_once_with('一键盘前','completed',result)
+    assert '候选已生成' in bar.set_status.call_args[0][0]
+    assert '独立补齐周/月图历史' in bar.set_status.call_args[0][0]
+    assert bar._job_id == 'job' and not bar._finish_job.called
+    # Repeated status polling cannot reload the candidate list repeatedly.
+    reply(bar,snapshot)
+    bar._on_job_finished.assert_called_once()
+    assert not bar.store.rows.called

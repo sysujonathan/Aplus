@@ -246,4 +246,12 @@ def sync_stock(store, provider, code, start, end, job=None, force=False, source=
         right = min(right, frame.date.max())
         save_coverage(store,code,did,left,right,source)
         store.event(job, '保存同步进度', code=code, start=left, end=right, dataset=did, outcome=action)
+    if action == 'refreshed':
+        from .weekly_chart_history import invalidate_prefix
+        try:
+            invalidate_prefix(store, source, code)
+        except Exception as exc:
+            # Chart-only bookkeeping must never roll back a saved price tail.
+            # The rendering overlap check also fails closed if this write fails.
+            store.event(job, '看图历史复权状态未更新', code=code, source=source, error=str(exc))
     return did, action

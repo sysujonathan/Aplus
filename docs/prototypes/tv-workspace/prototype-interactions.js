@@ -37,7 +37,8 @@ const toolNames = {
   arrow: '箭头标记', path: '路径', xabcd: 'XABCD 形态', abcd: 'ABCD 形态', headShoulders:'头肩形态', channel: '平行通道', text: '文字', ruler: '测量',
   anchoredVwap: '锚定 VWAP', fixedVolumeProfile: '固定范围成交量分布图', anchoredVolumeProfile: '锚定成交量分布图',
   fibTimeZone:'斐波那契时区', fibTrendTime:'斐波那契趋势时间',
-  dateRange: '日期范围', datePriceRange: '日期和价格范围'
+  dateRange: '日期范围', datePriceRange: '日期和价格范围',
+  gannFan: '江恩扇', gannBox: '江恩箱'
 };
 toolNames.regressionTrend='回归趋势通道';
 Object.assign(toolNames,globalThis.AplusFibChannelFan?.labels);
@@ -1867,6 +1868,17 @@ function drawUserObject(ctx, view, object, draft = false) {
   if (draft && globalThis.AplusPitchfork?.isTool(activeDrawingTool)) { globalThis.AplusPitchfork.preview(ctx,view); return; }
   if (object.type === 'pitchfork') { globalThis.AplusPitchfork?.paint(ctx,view,object,draft); return; }
   if (globalThis.AplusFibChannelFan?.isTool(object.type)) { globalThis.AplusFibChannelFan.paint(ctx,view,object,draft); return; }
+  if (object.type === 'gannFan' || object.type === 'gannBox') {
+    ctx.save();
+    ctx.strokeStyle = object.color || '#2962ff'; ctx.fillStyle = object.color || '#2962ff';
+    ctx.lineWidth = object.width || 2; ctx.setLineDash(dashPattern(object.dash));
+    ctx.globalAlpha = (draft ? .65 : 1) * (object.strokeAlpha ?? object.alpha ?? 1);
+    globalThis.AplusGann?.paint(ctx, view, object, draft, registerSegment, registerRect);
+    if (object.id === selectedId && !draft)
+      drawSelectionHandles(ctx, object, view.xGlobal(object.a.index), view.y(object.a.value),
+                           view.xGlobal(object.b.index), view.y(object.b.value));
+    ctx.restore(); return;
+  }
   const ax = xGlobal(object.a.index);
   const ay = y(object.a.value);
   const b = object.b || object.a;
