@@ -28,7 +28,7 @@ GROUPS = {
               ('通道',),('平行通道','channel'),('回归趋势','regressionTrend'),('平顶/平底',None),('不相交通道',None),
               ('分叉线',),('分叉线',None),('希夫干草叉',None),('改良希夫干草叉',None),('内部分叉线',None)],
     'fib': [('斐波那契',),('斐波那契回撤','fib'),('斐波那契趋势扩展','fibExtension'),
-            ('斐波那契通道',None),('斐波那契时区','fibTimeZone'),('斐波那契速度阻力扇',None),
+            ('斐波那契通道','fibChannel'),('斐波那契时区','fibTimeZone'),('斐波那契速度阻力扇','fibFan'),
             ('斐波那契趋势时间','fibTrendTime'),('斐波那契圈',None),('斐波那契螺旋',None),
             ('斐波那契速度阻力弧',None),('斐波那契楔形',None),('倾斜扇形',None),
             ('江恩',),('江恩箱',None),('固定江恩正方',None),('江恩正方',None),('江恩扇',None)],
@@ -60,6 +60,7 @@ _GANN_TOOLS = {'江恩箱': ('江恩箱', 'gannBox'), '江恩扇': ('江恩扇',
 GROUPS['fib'] = [_GANN_TOOLS.get(row[0], row) if len(row) == 2 and row[1] is None else row
                  for row in GROUPS['fib']]
 FAVORITE_CHOICES += tuple((tool, label) for label, tool in _GANN_TOOLS.values())
+FAVORITE_CHOICES += (('fibChannel','斐波那契通道'),('fibFan','斐波那契速度阻力扇'))
 
 
 class WorkspaceQuickSearch(simpledialog.Dialog):

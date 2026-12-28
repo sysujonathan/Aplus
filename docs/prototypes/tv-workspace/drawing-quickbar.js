@@ -9,6 +9,7 @@ window.AplusDrawingQuickbar = (() => {
     up:['lineColor','textColor'], down:['lineColor','textColor'],
     arrow:['fillColor','textColor'], path:['lineColor','width','dash'],
     channel:['lineColor','backgroundColor','textColor','width'],
+    fibChannel:['lineColor','width','dash'], fibFan:['lineColor','width','dash'],
     anchoredVwap:['lineColor','width','dash'],
     fixedVolumeProfile:['lineColor','width','dash'],
     anchoredVolumeProfile:['lineColor','width','dash'],
