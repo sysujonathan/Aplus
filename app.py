@@ -21,6 +21,7 @@ from workbench.service import Service, demo_data, import_csv
 from workbench.sources import SOURCES
 from workbench.store import ROOT, Store
 from workbench.strategies import catalog, prepare, register, set_active, verify_frozen
+from workbench.manual_review_registry import manual_review_catalog
 
 st.set_page_config(page_title='A · PA 交易工作台', page_icon='◈', layout='wide')
 
@@ -340,8 +341,12 @@ def registry_page():
     st.title('策略工厂')
     st.write('开发 → 注册到研究区 → 验证 → 回测 → 人工决定启用。回测好看不会自动替你启用策略。')
     st.success('原策略及计算依赖的文件校验已通过；第一阶段不提供修改原策略按钮。')
-    st.dataframe([{'策略':s.name,'编号':s.id,'用途':'日常扫描' if s.state=='active' else '仅研究',
-                   '周期':' / '.join(TF[t] for t in s.timeframes),'版本':s.version[:12]} for s in entries.values()],hide_index=True,width='stretch')
+    rows = [{'策略':s.name,'编号':s.id,'用途':'日常扫描' if s.state=='active' else '仅研究',
+             '周期':' / '.join(TF[t] for t in s.timeframes),'版本':s.version[:12]} for s in entries.values()]
+    rows.extend({'策略':s.name,'编号':s.id,'用途':'仅人工复核（实验）',
+                 '周期':TF[s.timeframe],'版本':s.id} for s in manual_review_catalog().values())
+    st.dataframe(rows,hide_index=True,width='stretch')
+    st.caption('WDP 人工复核是独立内置注册，不加入日常扫描、固定价回测或人工计划。桌面从盘前策略菜单选择 WDP 实验，再点策略扫描。')
     with st.expander('注册自己的新策略 / 新参数版本'):
         st.warning('策略文件是可执行 Python 代码，拥有当前用户的本机权限。只注册你自己开发或已经审查、信任的文件；这不是隔离沙箱。')
         st.download_button('下载新策略接口示例',(ROOT/'examples/new_strategy.py').read_bytes(),'new_strategy.py')
