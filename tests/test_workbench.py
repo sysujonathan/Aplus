@@ -288,3 +288,7 @@ def test_ui_pages_no_exceptions(tmp_path,monkeypatch):
         app.sidebar.radio[0].set_value(page).run()
         assert not app.exception, (page,list(app.exception))
         assert not app.error, (page,[e.value for e in app.error])
+        if page == '策略工厂':
+            table = app.dataframe[0].value
+            wdp = table[table['编号'] == 'WDP-R1']
+            assert len(wdp) == 1 and wdp.iloc[0]['用途'] == '仅人工复核（实验）'

@@ -1,4 +1,4 @@
-"""Opt-in WDP daily review for the after-hours desktop. Tk stays on the main thread."""
+"""Opt-in WDP daily review from the premarket/after-hours desktop. Tk stays on the main thread."""
 
 import json
 import queue
@@ -10,7 +10,8 @@ from pathlib import Path
 import ttkbootstrap as ttk
 
 from workbench.chart_indicators import configured_ema
-from workbench.wdp_review import REVISION, scan, review_frame
+from workbench.wdp_review import REVISION
+from workbench.manual_review_registry import manual_review_catalog
 from .theme import (
     ANNOTATION,
     AVERAGE,
@@ -23,13 +24,24 @@ from .theme import (
 )
 
 
-def open_review(parent, store):
-    for child in parent.winfo_children():
-        if isinstance(child, Review):
-            child.deiconify()
-            child.lift()
-            return child
-    return Review(parent, store.root)
+def open_review(parent, store, *, key=REVISION, autostart=False):
+    spec = manual_review_catalog()[key]
+    owner = parent.winfo_toplevel()
+    # Both ordinary desktop entry points share a window for the same runtime
+    # and revision, even if the original parent is another workspace page.
+    windows = getattr(owner, '_manual_review_windows', None)
+    if windows is None:
+        windows = owner._manual_review_windows = {}
+    identity = (str(store.root), spec.id)
+    window = windows.get(identity)
+    if window is None or not window.winfo_exists():
+        window = windows[identity] = Review(parent, store.root, spec)
+    else:
+        window.deiconify()
+        window.lift()
+    if autostart:
+        window.start()
+    return window
 
 
 def summary(r):
@@ -111,13 +123,13 @@ def draw(canvas, frame, item):
         canvas.create_text(max(47, x(i)), height - 15, text=dates[i], fill=MUTED)
 
 
-def worker(root, messages, stop):
+def worker(root, spec, messages, stop):
     def check():
         if stop.is_set():
             raise InterruptedError
 
     try:
-        report = scan(root, lambda *p: messages.put(("progress", p)), check)
+        report = spec.run(root, lambda *p: messages.put(("progress", p)), check)
         check()
         messages.put(("done", report))
     except InterruptedError:
@@ -127,10 +139,11 @@ def worker(root, messages, stop):
 
 
 class Review(tk.Toplevel):
-    def __init__(self, parent, root):
+    def __init__(self, parent, root, spec):
         super().__init__(parent)
         self.root_path = root
-        self.title("WDP · 日线三推人工复核")
+        self.spec = spec
+        self.title(spec.name)
         self.geometry(
             f"{min(1260,self.winfo_screenwidth()-40)}x{min(790,self.winfo_screenheight()-90)}"
         )
@@ -153,7 +166,7 @@ class Review(tk.Toplevel):
         )
         self.save_button.pack(side="right")
         ttk.Label(
-            nav, text=f"{REVISION}   实验 · 沪深主板 · 本地最新 TickFlow 前复权日线"
+            nav, text=f"{self.spec.id}   实验 · {self.spec.scope} · 本地最新 TickFlow 前复权日线"
         ).pack(side="left", padx=6)
         self.status = tk.StringVar(
             value="先在盘前同步收盘数据。独立匹配整个主板，不受回测范围影响。"
@@ -216,7 +229,7 @@ class Review(tk.Toplevel):
         self.cancel_button.configure(state="normal")
         self.status.set("正在核验本地快照…")
         threading.Thread(
-            target=worker, args=(self.root_path, self.messages, self.stop), daemon=True
+            target=worker, args=(self.root_path, self.spec, self.messages, self.stop), daemon=True
         ).start()
         self.timer = self.after(80, self.poll)
 
@@ -260,7 +273,7 @@ class Review(tk.Toplevel):
     def save(self):
         path = filedialog.asksaveasfilename(
             parent=self,
-            initialfile=f"{REVISION}-{self.report['asof']}.json",
+            initialfile=f"{self.spec.id}-{self.report['asof']}.json",
             defaultextension=".json",
         )
         if path:
@@ -288,7 +301,7 @@ class Review(tk.Toplevel):
         self.radius.configure(values=[])
         item = self.report["items"][self.pick.current()]
         try:
-            self.frame = review_frame(self.root_path, item, self.report["asof"])
+            self.frame = self.spec.frame_loader(self.root_path, item, self.report["asof"])
         except (OSError, ValueError, KeyError) as exc:
             self.notes.set("无法显示该快照 · " + str(exc))
             return
@@ -312,7 +325,8 @@ class Review(tk.Toplevel):
             legs
             + "\n"
             + f"末峰确认 {r['visible']}    首次上试 {r['first']}    回落 {r['pull']}    △ 再上试 {r['again']}    三推耗时 {r['lengths']} 根\n"
-            f"{'前置上涨保持' if r['bull'] else '前置上涨待核，不能确认牛旗'} · 相近结构 {r['support']} 档（非胜率） · 白涨蓝跌 · 橙线 EMA20 · 虚线为暂定第三腿 · 无成交或交易计划"
+            f"{'前置上涨保持' if r['bull'] else '前置上涨待核，不能确认牛旗'} · 相近结构 {r['support']} 档（非胜率）\n"
+            f"{'第三谷低于第二谷' if r['lower'] else '第三谷未跌破第二谷'} · {'边界收敛' if r['converging'] else '未见严格收敛'} · 白涨蓝跌 · 橙线 EMA20 · 虚线为暂定第三腿 · 无成交或交易计划"
         )
         self.draw()
 

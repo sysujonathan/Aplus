@@ -259,6 +259,11 @@ class ToolBar(ttk.Frame):
         self.strategy_vars = {
             key: tk.BooleanVar(value=True) for key in self._available_strategies
         }
+        # Opt-in manual reviewers deliberately do not join the frozen active
+        # scope, saved settings, or one-click/preflight pipeline.
+        from workbench.manual_review_registry import manual_review_catalog
+        self._manual_reviews = manual_review_catalog()
+        self._manual_review_key = tk.StringVar(value='')
 
         self.configure(padding=(10, 8))
         self._all_years = []
@@ -398,6 +403,15 @@ class ToolBar(ttk.Frame):
                 variable=variable,
                 command=self._on_strategy_change,
             )
+        strategy_menu.add_separator()
+        strategy_menu.add_command(label="实验 · 仅手动人工复核（不加入一键）", state=tk.DISABLED)
+        for key, spec in self._manual_reviews.items():
+            strategy_menu.add_radiobutton(
+                label=f"{key} · TickFlow {spec.scope}日线",
+                variable=self._manual_review_key, value=key,
+                command=self._on_manual_review_change,
+            )
+        strategy_menu.add_command(label="返回正式策略（保留原勾选）", command=self._on_strategy_change)
         self.strategy_scope_button.configure(menu=strategy_menu)
         self.strategy_scope_button.pack(side=tk.LEFT, padx=(0, 5))
         self.btn_scan = ttk.Button(
@@ -642,7 +656,13 @@ class ToolBar(ttk.Frame):
             variable.set(bool(selected))
         self._on_strategy_change()
 
+    def _on_manual_review_change(self):
+        key = self._manual_review_key.get()
+        self.strategy_scope_button.configure(text=f"策略：{key} 实验")
+        self.set_status(f"{key}：点击策略扫描，独立复核最新 TickFlow 主板日线；不纳入一键盘前或正式计划")
+
     def _on_strategy_change(self):
+        self._manual_review_key.set('')
         strategies = self._selected_strategies()
         self.strategy_scope_button.configure(
             text=format_strategy_scope(strategies, self._available_strategies)
@@ -1212,6 +1232,9 @@ class ToolBar(ttk.Frame):
         if self._job_id:
             self.set_status(f"已有{self._job_kind}运行中，请等待或终止后再试")
             return
+        if self._manual_review_key.get():
+            self.set_status("WDP 实验只支持手动策略扫描；请点策略扫描，或重新选择正式策略再使用一键")
+            return
         if not self._selected_strategies():
             self.set_status("一键盘前未开始：请至少选择一个扫描策略")
             return
@@ -1495,11 +1518,27 @@ class ToolBar(ttk.Frame):
         }
         self._submit_job("sync", "更新行情", spec)
 
-    def _on_scan(self):
+    def _on_scan(self, *, allow_manual_review=True):
         if self._source_pending:
             self.set_status('正在切换来源，请切换完成后再扫描')
             return
         self._auto_scan_after_sync = False
+        if allow_manual_review and self._manual_review_key.get():
+            if self._job_id or self._desktop_sync_running:
+                self.set_status("行情或策略任务运行中；完成后再进行 WDP 人工复核")
+                return
+            if self.store is None:
+                self.set_status("请先连接本地行情并同步 TickFlow 收盘数据")
+                return
+            from .wdp_review import open_review
+            key = self._manual_review_key.get()
+            try:
+                open_review(self, self.store, key=key, autostart=True)
+            except Exception as exc:
+                self.set_status(f"{key} 人工复核未开始：{exc}")
+                return
+            self.set_status(f"{key} 独立匹配最新 TickFlow 主板日线，结果及覆盖见复核窗口")
+            return
         if self.service is None:
             self.set_status("后端未连接：扫描需接 service")
             return
@@ -1879,7 +1918,8 @@ class ToolBar(ttk.Frame):
             return
         self._auto_scan_after_sync = False
         self.set_status("✓ 行情更新完成，正在自动准备策略扫描…")
-        self._on_scan()
+        # Even a queued one-click handoff must never launch a review-only strategy.
+        self._on_scan(allow_manual_review=False)
         if self._job_id is None:
             self._auto_started_at = None
             self._auto_sync_elapsed = None
