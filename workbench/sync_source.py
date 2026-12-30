@@ -89,6 +89,8 @@ def write_sync_source(store, asof=None, out_dir=None):
                         snapshot_sha256=snapshot['sha256'], directories=directories,
                         calendar={'path': calendar_path, 'sha256': digest(calendar_content)},
                         universe_date=universe_date)
+        from .wdp_delivery import attach_review
+        attach_review(store.root, manifest)
         manifest['sha256'] = snapshot_digest(manifest)
         (temporary / 'manifest.json').write_text(dumps(manifest), encoding='utf-8')
         temporary.rename(out)

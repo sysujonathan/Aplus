@@ -1266,6 +1266,9 @@ class AplusMainWindow(ttk.Window):
     def _candidate_context(self, event, code, observation_id):
         if self.store is None or not observation_id:
             return
+        if str(observation_id).startswith('wdp:'):
+            self._status_text.set('WDP 仅供人工复核，不写入交易计划')
+            return
         menu = tk.Menu(self, tearoff=0)
         menu.add_command(
             label=f"加入关注（{code}）",

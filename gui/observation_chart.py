@@ -24,6 +24,11 @@ def load_shape_chart(store, item, options, *, check=lambda: None):
                    timeframe='daily', payload={}, metadata={}, strategy_type='', context_kind='pinned' if pinned else 'shape',
                    shape=dict(label=shape.get('label'), score=shape.get('score'),
                               start=shape.get('start'), end=shape['end']))
+    review = shape.get('kind') == 'review'
+    if review:
+        from .wdp_chart import checked_evidence
+        context.update(strategy_type='WDP-R1', strategy=None,
+                       payload={'wdp': checked_evidence(view, frame, shape)})
     check()
     image = boot = None
     if options['interactive']:
@@ -36,10 +41,16 @@ def load_shape_chart(store, item, options, *, check=lambda: None):
         bars['ema20'] = frame.close.ewm(span=20, adjust=False).mean().tail(300)
         with _preview_lock:
             check()
-            image = render_chart(bars, {}, '', {}, code=item.code)
+            if review:
+                image = render_chart(bars, context['payload'], '', {}, code=item.code, view_bars=220,
+                                     strategy_type='WDP-R1')
+            else:
+                image = render_chart(bars, {}, '', {}, code=item.code)
     check()
     title = (f"{item.code} {item.name} · {shape.get('label','形态模板')}"
              f" · 相似 {shape.get('score',100):.1f} · 截至 {shape['end']} · 研究")
+    if review:
+        title = f"{item.code} {item.name} · WDP 实验 · {shape['end']} · 仅人工复核"
     if pinned:
         title=f"{item.code} · 布局绑定行情快照 · 截至 {shape['end']}（固定，不自动续接）"
     return dict(context=context, image=image, title=title, boot=boot)

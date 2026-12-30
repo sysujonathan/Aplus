@@ -146,7 +146,14 @@ def match_rows(root, context, check=lambda: None):
             try: templates = {t['id']:t['name'] for t in view.shape_templates()}
             except ValueError as exc: templates,error = {},str(exc)
         check()
-        return dict(rows=groups,all_rows=all_rows,templates=templates,error=error,source=source,
+        from workbench.wdp_delivery import synced_review
+        review, status = synced_review(view, timeframe, source, asof)
+        if review:
+            from .data import code_names
+            names = code_names(view)
+            for row in review:
+                row['name'] = names.get(row['code'], '')
+        return dict(rows=groups,all_rows=all_rows+review,review_status=status,templates=templates,error=error,source=source,
                     cache=(key,deepcopy((groups,all_rows,templates,error))) if not error else None)
 
 

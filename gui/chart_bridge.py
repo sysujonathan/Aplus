@@ -429,7 +429,9 @@ def workspace_boot(store, context):
              "holding": "当前持仓", "closed": "已清仓"}.get(context_kind, "图表分析")
     if context_kind == 'pinned':
         title = '布局绑定行情快照（固定）'
-    if context_kind == 'shape':
+    if context.get('strategy_type') == 'WDP-R1':
+        title = 'WDP 实验 · 谷后再上试 · 仅人工复核'
+    elif context_kind == 'shape':
         match = context.get('shape') or {}
         title = f"形态研究 · {match.get('label','')} · 相似 {match.get('score',100):.1f} · {match.get('start','')}—{match.get('end','')}"
     latest = rows[-1]

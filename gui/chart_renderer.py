@@ -386,6 +386,9 @@ def render_chart(frame, payload, title, meta, *, strategy=None, strategy_type=""
             for label in legend.get_texts():
                 label.set_color(TEXT)
         dates = visible.date.astype(str).str[:10].tolist()
+        if strategy_type == 'WDP-R1' and payload.get('wdp'):
+            from .wdp_chart import draw_static
+            draw_static(ax, dates, payload['wdp'])
         for mark in research_overlay:
             if mark['date'] > str(visible.date.iloc[-1])[:10]:
                 continue
