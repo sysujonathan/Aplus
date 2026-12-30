@@ -18,6 +18,7 @@ class MatchList(CandidateTabs):
         for child in self.winfo_children():
             if isinstance(child,ttk.Label):
                 child.configure(text='匹配列表')
+        self._review_status = None
         self.origin = '全部'
         self._filter_key = None
         self._all_rows = []
@@ -122,10 +123,18 @@ class MatchList(CandidateTabs):
         key = (str(store.root), tuple(asof_filter or ()), source, timeframe,
                receipts, repr(shape_receipts), artifacts, data_inputs(store), engine_inputs(), tuple(self._labels.items()),
                snapshot_inputs())
+        from workbench.wdp_delivery import synced_review
+        from .background_status import display_store
+        review, self._review_status = synced_review(display_store(store), timeframe, source, asof_filter)
+        if review:
+            review_names = code_names(store)
+            for row in review:
+                row['name'] = review_names.get(row['code'], '')
         cached = getattr(self, '_pipeline_cache', None)
         if cached is not None and cached[0] == key:
             from copy import deepcopy
             self._rows, self._all_rows, self._template_labels, self._shape_error = deepcopy(cached[1])
+            self._all_rows.extend(review)
             self._refresh_filters()
             self._choose(self._filter_key, notify=notify)
             self._show_shape_error()
@@ -152,6 +161,7 @@ class MatchList(CandidateTabs):
             from copy import deepcopy
             self._pipeline_cache = (key, deepcopy((self._rows, self._all_rows,
                                                   self._template_labels, self._shape_error)))
+        self._all_rows.extend(review)
         self._refresh_filters()
         self._choose(self._filter_key,notify=notify)
         self._show_shape_error()
@@ -168,6 +178,7 @@ class MatchList(CandidateTabs):
             self._read_error=True;self.summary_label.configure(cursor='hand2')
             self.summary.set(f'策略匹配读取失败，原列表保留；点击此处重试：{error}')
             record('candidates.failed',error_type=type(error).__name__);return
+        self._review_status=value.get('review_status')
         self._rows,self._all_rows=value['rows'],value['all_rows']
         self._template_labels,self._shape_error=value['templates'],value['error']
         self._pipeline_cache,self._source=value['cache'],value['source']
@@ -196,6 +207,8 @@ class MatchList(CandidateTabs):
         counts = {}
         if self.origin in ('全部','量化策略'):
             counts.update((('quant',key),[name,0]) for key,name in self._labels.items())
+            if self._review_status:
+                counts[('review','WDP-R1')] = ['WDP 实验',0]
         if self.origin in ('全部','形态捕手'):
             counts.update((('shape',key),[name,0]) for key,name in self._template_labels.items())
         for row in rows:
@@ -206,6 +219,8 @@ class MatchList(CandidateTabs):
         self._filter_values = {'全部策略／模板':None}
         for key,(name,count) in counts.items():
             label = f"{'形态' if key[0]=='shape' else '策略'} · {name} ({count})"
+            if key[0]=='review' and not count:
+                label = 'WDP 实验 · '+self._review_status
             self._filter_values[label] = key
         self.filter_box.configure(values=list(self._filter_values))
         selected = next((label for label,key in self._filter_values.items() if key==self._filter_key),'全部策略／模板')
@@ -216,7 +231,7 @@ class MatchList(CandidateTabs):
 
     def _source_rows(self):
         kind = {'量化策略':'quant','形态捕手':'shape'}.get(self.origin)
-        return [row for row in self._all_rows if kind is None or row['kind']==kind]
+        return [row for row in self._all_rows if kind is None or row['kind']==kind or (kind=='quant' and row['kind']=='review')]
 
     def set_source(self, label):
         if label not in SOURCES:
@@ -260,6 +275,9 @@ class MatchList(CandidateTabs):
         else:
             self.detail.set('该交易日没有此来源的已保存匹配结果')
             self.summary.set('该日暂无此来源结果')
+            if key == ('review','WDP-R1') and self._review_status:
+                self.summary.set('WDP · '+self._review_status)
+                self.detail.set('WDP 人工复核 · '+self._review_status)
             if notify:self.callback(None,None)
         if not notify:self.after_idle(self._unmute)
 
@@ -276,7 +294,10 @@ class MatchList(CandidateTabs):
         selection = self.tree.selection()
         row = self._row_by_iid.get(selection[0]) if selection else None
         if row:
-            if row['kind']=='shape':
+            if row['kind']=='review':
+                self.detail.set(f"WDP 实验 · {self._review_status}\n谷后再上试 · 末谷可刷新 · 仅供人工复核")
+                self.summary.set('WDP 实验 · '+row['date'])
+            elif row['kind']=='shape':
                 mode = '事后历史回放' if row['scan_mode']=='replay' else '当时保存'
                 self.detail.set(f"{row['label']} · 相似 {row['score']:.1f} · {row['window']} BAR\n"
                                 f"{row['start']}—{row['end']} · {mode} · 非交易信号\n"

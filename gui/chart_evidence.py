@@ -54,6 +54,8 @@ def strategy_evidence(context):
     strategy = context.get('strategy')
     kind = context.get('strategy_type') or ''
     payload = context.get('payload') or {}
+    if kind == 'WDP-R1' and payload.get('wdp'):
+        return payload['wdp']
     if kind == 'MTR_MASTER':
         from .mtr_chart import mtr_evidence
         decimals = payload.get('price_decimals', 2)

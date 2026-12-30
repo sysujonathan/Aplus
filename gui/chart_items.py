@@ -33,7 +33,7 @@ def chart_items(rows, mode: ChartMode):
         value: Mapping = row
         observation_id = value.get("observation_id")
         manual = mode == 'watch' and bool(value.get('manual'))
-        shape = dict(value) if value.get('kind') == 'shape' else None
+        shape = dict(value) if value.get('kind') in ('shape','review') else None
         if not observation_id and not manual and not shape:
             continue
         result.append(
